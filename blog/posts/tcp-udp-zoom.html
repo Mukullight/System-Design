@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TCP or UDP for Zoom?</title>
+<meta name="description" content="Why Zoom sends video over UDP, with a lab that runs the same call over TCP and UDP, plus why HTTP/3 moved to UDP, distributed SQL and the life of a query in TiDB, a compare-and-swap queue lab, and a tutoring video app on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#v-svg,#q-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.v-leg{font-size:12px;margin:0 0 6px}
+.q-log{font:12.5px/1.6 var(--fm);min-height:8em;margin:10px 0 0;padding-left:1.4em}
+.q-log li{margin:2px 0}
+</style>
+</head>
+<body data-root="../" data-post="tcp-udp-zoom">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>24</span></nav>
+<h1>TCP or UDP for Zoom?</h1>
+<p class="lead">Which protocol does Zoom use for video, TCP or UDP? This page answers that with a lab that sends the same video call over both and shows what packet loss does to each. Then it covers the other items in the issue: why HTTP/3 moved to UDP, distributed SQL and the life of a query in TiDB, and blocking versus non-blocking queues built with compare-and-swap. It ends with a tutoring video app on AWS and Azure.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Video call lab</span><span class="chip">CAS queue lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep13-tcp-or-udp-for-zoom-also">Original post · Jul 2, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="diff"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The differences</p>
+<h2 id="diff-h" data-toc="TCP and UDP side by side">TCP and UDP side by side</h2>
+<div class="cols">
+<div class="prose">
+<h3>Connection-based or connectionless</h3>
+<p>The main difference is that TCP is connection-based and UDP is connectionless.</p>
+<ul>
+<li><b>Connection-based</b> means every message arrives, and arrives in the right order. TCP numbers the bytes it sends, the receiver acknowledges them, and anything not acknowledged is sent again.</li>
+<li><b>Connectionless</b> means no promise about order or completeness. A UDP datagram is sent once. It may arrive, arrive late, arrive out of order, or not arrive at all.</li>
+</ul>
+<h3>Why UDP is faster</h3>
+<ul>
+<li>UDP doesn't need an ACK message back.</li>
+<li>UDP has no flow control, so the sender never pauses for the receiver.</li>
+<li>The receiving end doesn't check for duplicates.</li>
+<li>The header is shorter.</li>
+</ul>
+<p>UDP gives up correctness for speed. People on a video call would rather have smooth video than every pixel of every frame, so UDP is the default choice for Zoom.</p>
+</div>
+<div class="prose">
+<h3>The headers</h3>
+<table class="stack">
+<thead><tr><th>Field</th><th>TCP</th><th>UDP</th></tr></thead>
+<tbody>
+<tr><td>Source and destination port</td><td>yes</td><td>yes</td></tr>
+<tr><td>Sequence number</td><td>yes, to put bytes in order</td><td>no</td></tr>
+<tr><td>Acknowledgment number</td><td>yes</td><td>no</td></tr>
+<tr><td>Flags (SYN, ACK, FIN, RST…)</td><td>yes, for the connection</td><td>no</td></tr>
+<tr><td>Window size</td><td>yes, for flow control</td><td>no</td></tr>
+<tr><td>Length</td><td>no, implied</td><td>yes</td></tr>
+<tr><td>Checksum</td><td>yes</td><td>yes</td></tr>
+<tr><td>Options</td><td>up to 40 bytes</td><td>no</td></tr>
+<tr><td><b>Header size</b></td><td><b>20 to 60 bytes</b></td><td><b>8 bytes</b></td></tr>
+</tbody>
+</table>
+<p class="muted">Field lists from RFC 9293 (TCP) and RFC 768 (UDP).</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Video call lab">Video call lab: one lost packet, two outcomes</h2>
+<p class="lead">Six seconds of video at 30 frames a second, 180 frames, sent once over UDP and once over TCP with the same packets lost. Each frame is drawn at a fixed time after it was sent: the one-way delay plus a playout buffer. A frame that isn't there by then is missed: the picture freezes or glitches.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Same call, same losses</span><span id="v-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Packet loss <b id="v-lv">1%</b></span><input type="range" id="v-l" min="0" max="5" step="1" value="2"></label>
+<label class="rng"><span>Round trip time <b id="v-rv">100 ms</b></span><input type="range" id="v-r" min="0" max="4" step="1" value="2"></label>
+<label class="rng"><span>Playout buffer <b id="v-bv">120 ms</b></span><input type="range" id="v-b" min="0" max="4" step="1" value="2"></label>
+<svg id="v-svg" viewBox="0 0 1000 190" role="img" aria-label="Frame strips for the same call over UDP and over TCP"></svg>
+<p class="muted v-leg">Blue: shown on time. Red outline: lost, never arrived. Solid red: arrived, but too late to show. ▼ marks a lost packet.</p>
+<div class="kv" id="v-kv"></div>
+<p id="v-txt"></p>
+<p class="muted">Simplified: one packet per frame; a lost TCP segment is noticed after three duplicate ACKs and the resend always gets through; TCP's congestion control, which also slows down after a loss, is left out. The packets lost are fixed, so you can compare settings.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="zoom"><div class="in">
+<p class="eyebrow"><span class="tri"></span>In practice</p>
+<h2 id="zoom-h" data-toc="What Zoom does, and HTTP/3">What Zoom does, and why HTTP/3 moved to UDP</h2>
+<div class="cols">
+<div class="prose">
+<h3>Zoom</h3>
+<p>Zoom sends media over UDP. Some networks block UDP, though, so the client can fall back to TCP, including port 443, the port ordinary web traffic uses. Zoom's own network guide says TCP adds overhead that can hurt audio and video quality. The lab shows why: TCP waits for a lost packet before it hands over anything after it.</p>
+<p>That waiting is called head-of-line blocking. For a file download it costs nothing, because the file is only useful once all of it is there. For a live call, a frame that arrives late is as useless as a frame that never arrives.</p>
+</div>
+<div class="prose">
+<h3>Over to you: why is HTTP/3 on UDP?</h3>
+<p>HTTP/3 runs over QUIC, and QUIC runs over UDP. QUIC still gives reliable, ordered delivery, but it builds it itself, on top of UDP:</p>
+<ul>
+<li><b>No head-of-line blocking between streams.</b> HTTP/2 sends many requests over one TCP connection, so one lost packet holds up all of them. QUIC orders each stream separately; a loss only delays its own stream.</li>
+<li><b>Faster setup.</b> QUIC does the transport and TLS 1.3 handshakes together, in one round trip, and can send data in the first packet when resuming.</li>
+<li><b>Connection migration.</b> A QUIC connection is named by a connection ID, not by IP and port, so it can survive a phone moving from Wi-Fi to mobile data.</li>
+<li><b>It can ship.</b> TCP lives in operating system kernels and is inspected by middleboxes, so changing it takes years. UDP passes almost everywhere, and QUIC can live in the application.</li>
+</ul>
+<p>More in <a href="http-versions.html">HTTP/1 to HTTP/3</a>.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="kafka"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="kafka-h" data-toc="Why is Kafka fast?">Why is Kafka fast?</h2>
+<div class="cols">
+<p class="lead">The issue pointed to two videos on Kafka's speed. They cover two techniques: sequential I/O and zero-copy.</p>
+<div class="card"><h3>Read the full walkthrough</h3><p><a href="kafka-fast.html">Why is Kafka fast?</a> animates both: appending to the log on disk in order, and sending data from the page cache to the network card without copying it through the application.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="dsql"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Databases</p>
+<h2 id="dsql-h" data-toc="Distributed SQL and TiDB">Distributed SQL, and the life of a query in TiDB</h2>
+<div class="cols">
+<div class="prose">
+<p>Google's Spanner made the term "distributed SQL" popular in 2012. A distributed SQL database replicates data across many nodes automatically and stays strongly consistent. Paxos or Raft is commonly used to reach consensus between the nodes.</p>
+<p>The post's examples: Google Spanner, Amazon Aurora, CockroachDB, YugabyteDB and TiDB. The author met TiDB's CTO, Ed Huang, and members of the team, then read TiDB's documentation and source code, and uses TiDB as the case study.</p>
+</div>
+<div class="prose">
+<table class="stack">
+<thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>OLTP</td><td>Online transaction processing: many short reads and writes of a few rows each.</td></tr>
+<tr><td>OLAP</td><td>Online analytical processing: few large queries that scan and aggregate many rows.</td></tr>
+<tr><td>HTAP</td><td>Hybrid transaction/analytical processing: both, on the same data, in one system.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+<figure id="f-tidb" style="margin-top:28px"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>Over to you: are OLTP and OLAP still useful terms?</h3>
+<p>They still describe two different access patterns, and storage is still built for one or the other: rows for OLTP, columns for OLAP. What has changed is that one system can now hold both, as TiDB does with TiKV and TiFlash, so the line is less about which database you buy and more about which engine runs a query.</p>
+</div>
+<div class="prose">
+<h3>Distributed SQL or a traditional database?</h3>
+<p>A single primary with replicas is simpler and has lower latency per transaction, because a commit doesn't wait for a consensus round between nodes. Choose distributed SQL when the writes or the data outgrow one primary, when sharding by hand would push joins and transactions into the application, or when you need strongly consistent writes in several regions.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="queue"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Concurrency</p>
+<h2 id="queue-h" data-toc="Blocking vs non-blocking queues">Blocking vs non-blocking queues</h2>
+<p class="lead">How do you build a non-blocking queue, and how do blocking and non-blocking algorithms differ? The terms are easy to mix up, so first the terms.</p>
+<div class="cols">
+<table class="stack">
+<thead><tr><th>Term</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td>Blocking</td><td>Uses locks. Thread A takes the lock first. If A is suspended while holding it, thread B may wait for an arbitrarily long time, and can starve.</td></tr>
+<tr><td>Non-blocking</td><td>No locks. Thread A gets to the queue and must finish in a certain number of steps. Thread B is told its attempt was rejected instead of being made to wait, though it can still starve if it keeps being rejected.</td></tr>
+<tr><td>Starvation-free</td><td>No thread is ever stuck unable to reach a shared resource and go on.</td></tr>
+<tr><td>Wait-free</td><td>Every thread finishes in a finite number of steps. Wait-free = non-blocking + starvation-free.</td></tr>
+</tbody>
+</table>
+<div class="prose">
+<h3>The difference in one line</h3>
+<p>A blocking algorithm makes thread B wait until the lock is released. A non-blocking algorithm tells thread B its access was rejected, and B decides what to do next.</p>
+<h3>Benefits of non-blocking</h3>
+<ol>
+<li><b>No thread suspension.</b> Thread B gets an answer at once, so its latency drops.</li>
+<li><b>No deadlocks.</b> Neither thread waits for a lock, so they can't deadlock.</li>
+</ol>
+</div>
+</div>
+<h3 style="margin-top:28px">A non-blocking enqueue with compare-and-swap</h3>
+<p>Compare-and-swap (CAS) is a single atomic instruction: <em>if this memory still holds the value I read, replace it with my new value; otherwise change nothing and tell me.</em> In the post's diagram:</p>
+<ol class="prose">
+<li>Threads A and B both try to add a node. Both record the tail pointer, X.</li>
+<li>A does its compare-and-swap first, and the tail now points to A's new node, Y.</li>
+<li>When B tries its compare-and-swap, it sees that the tail is Y, not the X it recorded. B starts its enqueue again.</li>
+</ol>
+<p>Each pointer also carries a <b>count</b> that goes up on every change. Without it, a tail that moved from X to Y and back to X would look unchanged to B. This is the ABA problem, and the counted pointer comes from Michael and Scott's 1996 queue.</p>
+<div class="sim" style="margin-top:20px">
+<div class="sim-h"><span class="label">Two threads, one queue</span><span id="q-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Algorithm"><span class="muted">Algorithm</span><button type="button" class="tb" data-qm="cas" aria-pressed="true">Non-blocking, CAS</button><button type="button" class="tb" data-qm="lock" aria-pressed="false">Blocking, lock</button></div>
+<div class="ctl"><button type="button" class="tb pri" id="q-a">A: read tail</button><button type="button" class="tb pri" id="q-b">B: read tail</button><label class="chk"><input type="checkbox" id="q-sus"> Suspend thread A</label></div>
+<div class="ctl"><button type="button" class="tb" id="q-demo">Play the post's example</button><button type="button" class="tb" id="q-reset">Reset</button></div>
+<svg id="q-svg" viewBox="0 0 1000 250" role="img" aria-label="The queue, its tail pointer, and what each thread holds"></svg>
+<div class="kv" id="q-kv"></div>
+<ol class="q-log" id="q-log"></ol>
+<p class="muted">The lab treats linking the new node and moving the tail as one atomic step, as the post's diagram does. Michael and Scott's queue does it with two compare-and-swaps, and a thread that finds an enqueue half done finishes it before trying its own.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: a tutoring video app</h2>
+<p class="lead">Tendai's team runs a tutoring service: students book a tutor, then meet in a video call in the browser. Everything that must arrive goes over TCP; the video goes over UDP; and bookings live in TiDB, which also answers the monthly reports.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Two transports in one call.</b> Signaling, such as joining a room or swapping connection details, must arrive in order, so it goes over a WebSocket on TCP. Audio and video go over UDP straight to the media servers.</li>
+<li><b>Media servers keep their own addresses.</b> A call is pinned to one forwarding server, so each server gets its own public IP and the signaling service tells the browser which one to use. The UDP port range is opened in the security group or network security group.</li>
+<li><b>TiDB on Kubernetes.</b> PingCAP's TiDB Operator runs the cluster on EKS or AKS, with TiKV and TiFlash on managed disks spread over three zones.</li>
+<li><b>Watch the loss.</b> The app reports packet loss and jitter for every call as custom metrics, so the team can see when a school's network forces calls onto TCP.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For transport, database and concurrency questions.</p></div>
+<ol class="steps">
+<li><p>Split the traffic: what must arrive complete and in order (TCP), and what is only useful if it arrives on time (UDP).</p></li>
+<li><p>Say what happens when UDP is blocked, and what TCP's head-of-line blocking does to live media.</p></li>
+<li><p>For a new web protocol stack, mention QUIC and HTTP/3: per-stream ordering, faster setup, connection migration.</p></li>
+<li><p>Pick distributed SQL only when one primary isn't enough; say what the consensus round costs per commit.</p></li>
+<li><p>Keep OLTP and OLAP on different storage, even when one system holds both.</p></li>
+<li><p>For shared data structures, compare locks with CAS: suspension, deadlock, retries, and the ABA problem.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why is UDP faster than TCP?</summary><div><p>It needs no ACK back, has no flow control, does no duplicate check at the receiver, and has a shorter header: 8 bytes against at least 20.</p></div></details>
+<details class="qa"><summary>Why does a single lost packet hurt a video call more over TCP?</summary><div><p>TCP holds back everything after the lost packet until the resend arrives. With a playout deadline, the lost frame and the frames behind it all miss their time. Over UDP only the lost frame is missed.</p></div></details>
+<details class="qa"><summary>Why is HTTP/3 built on UDP?</summary><div><p>QUIC, under HTTP/3, implements reliability per stream on top of UDP, which removes head-of-line blocking between streams, combines the transport and TLS handshakes, lets connections migrate between networks, and can be changed without touching operating system kernels.</p></div></details>
+<details class="qa"><summary>What does the placement driver do in an OLTP query in TiDB?</summary><div><p>TiDB asks PD where the data is, and PD answers with the data placement and a timestamp. TiDB then runs the query on the TiKV servers holding the rows.</p></div></details>
+<details class="qa"><summary>Why does TiDB have both TiKV and TiFlash?</summary><div><p>TiKV stores rows, which suits OLTP. TiFlash stores columns, which suits OLAP scans and aggregates. Having both lets one system serve HTAP.</p></div></details>
+<details class="qa"><summary>What happens to thread B in a blocking queue if thread A is suspended while holding the lock?</summary><div><p>B waits until A runs again and releases the lock, which can take arbitrarily long. B may starve.</p></div></details>
+<details class="qa"><summary>What does B do when its compare-and-swap fails?</summary><div><p>It knows another thread changed the tail since B read it, so it reads the tail again and redoes its enqueue.</p></div></details>
+<details class="qa"><summary>What is the count next to the tail pointer for?</summary><div><p>It changes on every update, so a pointer that changed and then changed back still fails the comparison. That avoids the ABA problem.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep13-tcp-or-udp-for-zoom-also">“EP13: TCP or UDP for Zoom? Also...”</a> (Jul 2, 2022), ByteByteGo newsletter, with the items on TCP and UDP, why Kafka is fast, distributed SQL and TiDB, and blocking and non-blocking queues. Also used: <a href="https://www.rfc-editor.org/rfc/rfc9293">RFC 9293</a> (TCP), <a href="https://www.rfc-editor.org/rfc/rfc768">RFC 768</a> (UDP), <a href="https://www.rfc-editor.org/rfc/rfc9000">RFC 9000</a> (QUIC), <a href="https://www.rfc-editor.org/rfc/rfc9114">RFC 9114</a> (HTTP/3), Zoom's guide to <a href="https://library.zoom.com/admin-corner/network-management/quality-of-service-and-network-best-practices-explainer/configuring-network-components-for-zoom">configuring network components for Zoom</a>, and PingCAP's TiDB Operator guide for <a href="https://docs.pingcap.com/tidb-in-kubernetes/dev/deploy-on-azure-aks">AKS</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+
+/* hero: TCP and UDP sequence diagrams */
+{
+const N={c1:{x:120,y:80,w:120,h:52,k:'app',t:'Client'},s1:{x:440,y:80,w:120,h:52,k:'svc',t:'Server'},c2:{x:660,y:80,w:120,h:52,k:'app',t:'Client'},s2:{x:980,y:80,w:120,h:52,k:'svc',t:'Server'}};
+const pt=(id,x,y)=>{N[id]={x,y,k:'txt',t:''}};
+const E={};
+const ar=(id,a,ax,ay,b,bx,by,t)=>{pt(id+'a',ax,ay);pt(id+'b',bx,by);E[id]={a:id+'a',b:id+'b',t,ly:-10}};
+[150,255,360].forEach((y,i)=>{ar('t'+(i+1),'',120,y,'',440,y+25,'segment '+(i+1));ar('k'+(i+1),'',440,y+40,'',120,y+65,'ACK '+(i+1))});
+[150,200,250].forEach((y,i)=>ar('u'+(i+1),'',660,y,'',980,y+25,'datagram '+(i+1)));
+ar('r1','',980,320,'',660,345,'reply 1');ar('r3','',980,375,'',660,400,'reply 3');
+Flow($('#f-main'),{w:1100,h:510,minw:860,label:'TCP and UDP compared: over TCP each segment the client sends is acknowledged by the server; over UDP the client sends three datagrams without waiting, and replies come back for only two of them',
+regions:[{x:20,y:15,w:520,h:480,t:'TCP'},{x:560,y:15,w:520,h:480,t:'UDP'}],nodes:N,edges:E,
+notes:[{x:280,y:470,t:'every segment acknowledged; lost ones sent again',c:'m'},{x:820,y:450,t:'no reply for 2: UDP never says what happened to it',c:'m'}],
+steps:[{e:['t1','k1'],n:['c1','s1'],t:'TCP: send and acknowledge',d:'The client sends a segment and the server acknowledges it. A segment that isn\'t acknowledged in time is sent again. The drawing sends one at a time; real TCP keeps a window of segments in flight.',p:'seg 1'},
+{e:['t2','k2','t3','k3'],n:[],t:'Everything, in order',d:'Segments carry sequence numbers, so the receiver puts them back in order and drops duplicates. The application gets every byte, in the order it was sent.',p:'seg'},
+{e:['u1','u2','u3'],n:['c2','s2'],t:'UDP: just send',d:'No connection, no acknowledgments, no flow control. The client sends datagrams as soon as it has them.',p:'dgram'},
+{e:['r1','r3'],n:[],t:'No promises',d:'Replies come back for 1 and 3. Nothing tells the client what happened to 2: it may be lost or late, and UDP won\'t send it again. For a video call that is the right trade: a missing frame is better than a frozen call.',p:'reply'}]});
+const sv=$('#f-main svg');
+if(sv){const g=document.createElementNS('http://www.w3.org/2000/svg','g');g.innerHTML=[120,440,660,980].map(x=>'<line x1="'+x+'" y1="110" x2="'+x+'" y2="'+(x<500?440:420)+'" stroke="rgba(15,15,15,.45)" stroke-width="1.5"/>').join('');const d=sv.querySelector('defs');d.after(g)}
+}
+
+/* video call lab */
+{
+const LS=[0,0.5,1,2,5,10],RS=[20,50,100,200,300],BS=[40,80,120,200,400],N=180,F=1000/30;
+const mb=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const rnd=mb(40),RV=[...Array(N)].map(rnd);
+const ms=v=>Math.round(v)+' ms';
+function run(loss,rtt,buf){
+  const owd=rtt/2,lost=RV.map(v=>v<loss/100);
+  const udp=lost.map(l=>l?'lost':'ok');
+  let prev=0;const tcp=[],late=[];
+  for(let i=0;i<N;i++){const t=i*F;let a=t+owd;
+    if(lost[i]){const rs=i+3<N?(i+3)*F+rtt:t+Math.max(200,2*rtt);a=rs+owd}
+    const d=Math.max(a,prev);prev=d;const dl=t+owd+buf;tcp.push(d<=dl?'ok':'late');if(lost[i])late.push(d-dl)}
+  return {udp,tcp,lost,late,owd}}
+const run1=a=>{let m=0,c=0;a.forEach(s=>{if(s==='ok')c=0;else{c++;m=Math.max(m,c)}});return m};
+function draw(){
+  const L=LS[+$('#v-l').value],R=RS[+$('#v-r').value],Bf=BS[+$('#v-b').value];
+  $('#v-lv').textContent=L+'%';$('#v-rv').textContent=R+' ms';$('#v-bv').textContent=Bf+' ms';
+  const r=run(L,R,Bf),X=i=>70+i*5.1;
+  let s='';
+  [['UDP',r.udp,30],['TCP',r.tcp,100]].forEach(([n,a,y])=>{s+=T(14,y+22,n,'font:600 12px var(--fm);fill:var(--ink)');
+    a.forEach((st,i)=>{s+='<rect x="'+X(i).toFixed(1)+'" y="'+y+'" width="4" height="34" fill="'+(st==='ok'?'var(--blue)':st==='late'?'var(--red)':'#fff')+'" stroke="'+(st==='ok'?'none':'var(--red)')+'" stroke-width="1"/>'})});
+  r.lost.forEach((l,i)=>{if(l)s+='<path d="M'+(X(i)+2).toFixed(1)+' 92 l-4 -7 h8 z" fill="var(--red)"/>'});
+  for(let k=0;k<=6;k++){const x=X(k*30)-0.5;s+='<line x1="'+x+'" y1="142" x2="'+x+'" y2="148" stroke="var(--rule-strong)"/>'+T(x,164,k+' s','font:11px var(--fm);fill:var(--muted)','middle')}
+  s+='<line x1="'+X(0)+'" y1="142" x2="'+X(N)+'" y2="142" stroke="var(--rule-strong)"/>';
+  $('#v-svg').innerHTML=s;
+  const nl=r.lost.filter(Boolean).length,uo=r.udp.filter(x=>x==='ok').length,to=r.tcp.filter(x=>x==='ok').length,uf=run1(r.udp)*F,tf=run1(r.tcp)*F,delay=r.owd+Bf;
+  $('#v-kv').innerHTML='<div><b>'+uo+' of 180</b><span>UDP frames on time</span></div><div><b>'+to+' of 180</b><span>TCP frames on time</span></div><div><b>'+(uf?ms(uf):'none')+'</b><span>longest UDP freeze</span></div><div><b>'+(tf?ms(tf):'none')+'</b><span>longest TCP freeze</span></div><div><b>'+ms(delay)+'</b><span>delay before a frame shows</span></div>';
+  let t='';
+  if(!nl)t='No packet is lost, so both show every frame on time. The difference only shows up when something goes missing.';
+  else{
+    t=nl>1?nl+' packets are lost. Over UDP each one costs its own frame: '+(180-uo)+' frames missed. ':'1 packet is lost. Over UDP it costs exactly one frame. ';
+    const wl=Math.max(...r.late);
+    if(180-to===0)t+='Over TCP every resend arrives within the '+Bf+' ms buffer, so all 180 frames are shown. ';
+    else t+='Over TCP nothing is lost, but a resend takes three more frames to be noticed plus a round trip'+(wl>0?', arriving up to '+ms(wl)+' after its frame was due':'')+'. The frames behind it are held until it arrives, so '+(180-to)+' frames miss their time and the longest freeze is '+ms(tf)+'. ';
+    if(Bf>=200)t+='A '+Bf+' ms buffer hides more of the resends, but every frame now shows '+ms(delay)+' after it was captured. ITU-T G.114 suggests keeping one-way delay for conversation under about 150 ms; past that, people start talking over each other.';
+  }
+  $('#v-txt').textContent=t.trim();
+  const st=$('#v-st');const bad=180-to,cls=!nl?'ok':(bad>(180-uo)?'bad':'wait');st.className='st '+(delay>150&&cls==='ok'?'wait':cls);
+  st.textContent=!nl?'no loss':'UDP misses '+(180-uo)+' · TCP misses '+bad;
+}
+['#v-l','#v-r','#v-b'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* TiDB: OLTP and OLAP paths */
+Flow($('#f-tidb'),{w:1120,h:600,minw:900,label:'TiDB architecture: an application sends MySQL queries to stateless TiDB servers, which get data placement and a timestamp from the placement driver and run the query on TiKV row storage; TiFlash keeps a column copy for OLAP; TiSpark runs Spark SQL over the same storage',
+regions:[{x:180,y:225,w:240,h:210,t:'TiDB cluster'},{x:440,y:225,w:250,h:350,t:'Storage cluster'},{x:760,y:225,w:180,h:210,t:'TiSpark'}],
+nodes:{app:{x:90,y:330,w:130,h:64,k:'dark',t:'Application\nMySQL protocol'},
+tidb:{x:330,y:330,w:150,h:64,k:'svc',t:'TiDB servers',s:'stateless SQL layer'},
+pd:{x:330,y:90,w:220,h:60,k:'svc',t:'PD cluster',s:'placement driver: metadata'},
+tikv:{x:590,y:330,w:160,t:'TiKV',s:'row storage, OLTP',k:'db'},
+tiflash:{x:590,y:490,w:160,t:'TiFlash',s:'column storage, OLAP',k:'db'},
+tsp:{x:850,y:330,w:150,h:64,k:'svc',t:'Spark driver',s:'and workers'},
+sql:{x:1050,y:330,w:110,h:64,k:'pink',t:'Spark SQL'}},
+edges:{o1:{a:'app',b:'tidb',t:'1 · query',o:-14,ly:-12},o6:{a:'tidb',b:'app',t:'6 · result',o:-14,ly:14},
+o2:{a:'tidb',b:'pd',t:'2 · where is the data?',o:-12,lx:-84},o3:{a:'pd',b:'tidb',t:'3 · placement + timestamp',o:-12,lx:98},
+o4:{a:'tidb',b:'tikv',t:'4 · execute',o:-14,ly:-12},o5:{a:'tikv',b:'tidb',t:'5 · rows',o:-14,ly:14},
+md:{a:'pd',b:'tikv',ap:[442,105],via:[[590,105]],bp:[590,296],t:'metadata',both:true,lx:38,ly:44},rl:{a:'tikv',b:'tiflash',t:'Raft learner',lx:50},
+q1:{a:'sql',b:'tsp',t:'1',ly:-12},q0:{a:'tsp',b:'pd',ap:[850,296],via:[[850,75]],bp:[442,75],t:'data location',both:true,lx:-74,ly:-10},q2:{a:'tsp',b:'tiflash',t:'2 · DistSQL API',lx:40,ly:10}},
+steps:[{e:['o1'],n:['app','tidb'],t:'A MySQL query',d:'The client sends a MySQL query. TiDB, a stateless SQL layer that speaks the MySQL protocol, interprets it. Any TiDB server can take any query, so more servers means more SQL throughput.',p:'SELECT'},
+{e:['o2','o3','md'],n:['pd'],t:'Ask the placement driver',d:'TiDB asks the placement driver (PD) where the data is. PD answers with the data placement and a timestamp for the transaction.',p:'where?'},
+{e:['o4'],n:['tikv'],t:'Run it on TiKV',d:'TiDB runs the query on the TiKV servers holding the rows. TiKV is row-based storage, suited to OLTP.',p:'execute'},
+{e:['o5','o6'],n:['app'],t:'Results back',d:'The results go back through TiDB to the client. These are the blue steps 1 to 6 in the post.',p:'rows'},
+{e:['rl'],n:['tiflash'],t:'A column copy',d:'TiFlash keeps a column-based copy of the data for OLAP. It replicates from TiKV as a Raft learner, a member that receives the log but doesn\'t vote, so analytics don\'t slow the transactions.',p:'log'},
+{e:['q1','q0','q2'],n:['sql','tsp'],t:'A complex OLAP query',d:'The yellow path: Spark SQL sends a query to TiSpark\'s Spark cluster, which gets the data location from PD and reads the storage cluster through the DistSQL API.',p:'scan'}]});
+
+/* CAS queue lab */
+{
+let mode='cas',Q,tail,th,lock,log,playing=0;
+function reset(){Q=['n1','n2','n3'];tail={p:'n3',c:0};lock=null;log=[];th={A:{ph:mode==='cas'?'read':'lock',snap:null,k:1,done:0,retry:0,wait:0},B:{ph:mode==='cas'?'read':'lock',snap:null,k:1,done:0,retry:0,wait:0}}}
+const cur=k=>k+th[k].k;
+const L=t=>{log.push(t);if(log.length>8)log.shift()};
+function step(k){const s=th[k],o=k==='A'?'B':'A';
+  if(mode==='cas'){
+    if(s.ph==='read'){s.snap={...tail};s.ph='cas';L(k+' reads the tail: '+tail.p+', count '+tail.c+', and prepares node '+cur(k)+'.')}
+    else if(tail.p===s.snap.p&&tail.c===s.snap.c){const n=cur(k);Q.push(n);tail={p:n,c:tail.c+1};s.done++;s.k++;s.ph='read';s.snap=null;L(k+'\'s compare-and-swap succeeds: the tail was still what '+k+' read, so it now points to '+n+', count '+tail.c+'.')}
+    else{s.retry++;L(k+'\'s compare-and-swap fails: '+k+' read '+s.snap.p+', count '+s.snap.c+', but the tail is now '+tail.p+', count '+tail.c+'. '+k+' is rejected at once and redoes its enqueue.');s.ph='read';s.snap=null}}
+  else{
+    if(s.ph==='lock'){if(lock===null){lock=k;s.ph='append';L(k+' takes the lock.')}else{s.wait++;L(k+' tries the lock, but '+lock+' holds it. '+k+' is blocked'+(th[lock]&&lock==='A'&&$('#q-sus').checked?', and A is suspended, so B can wait indefinitely.':' until '+lock+' releases it.'))}}
+    else if(s.ph==='append'){const n=cur(k);Q.push(n);tail={p:n,c:tail.c+1};s.ph='unlock';L(k+' appends '+n+' and moves the tail.')}
+    else{lock=null;s.done++;s.k++;s.ph='lock';L(k+' releases the lock.')}}
+  draw()}
+function lab(k){const s=th[k];if(mode==='cas')return k+(s.ph==='read'?': read tail':': compare-and-swap');
+  return k+(s.ph==='lock'?(lock&&lock!==k?': try the lock again':': take the lock'):s.ph==='append'?': append':': release the lock')}
+function draw(){
+  const sus=$('#q-sus').checked;
+  $('#q-a').textContent=lab('A')+(sus?' (suspended)':'');$('#q-a').disabled=sus||!!playing;$('#q-b').textContent=lab('B');$('#q-b').disabled=!!playing;
+  const vis=Q.slice(-7),off=Q.length-vis.length,X=i=>60+i*128;
+  let s='<defs><marker id="q-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink)"/></marker></defs>';
+  if(off)s+=T(22,78,'…','font:600 16px var(--fm);fill:var(--muted)','middle');
+  vis.forEach((n,i)=>{const x=X(i),isT=n===tail.p,who=n[0]==='A'?'A':n[0]==='B'?'B':'';
+    s+='<rect x="'+x+'" y="48" width="100" height="56" fill="'+(isT?'var(--tint)':'#fff')+'" stroke="'+(isT?'var(--blue)':'rgba(15,15,15,.38)')+'"/>'+T(x+50,72,n,'font:600 13px var(--fm);fill:var(--ink)','middle')+T(x+50,92,who?'from thread '+who:'value','font:10.5px var(--fm);fill:var(--muted)','middle');
+    if(i<vis.length-1)s+='<line x1="'+(x+100)+'" y1="76" x2="'+(x+126)+'" y2="76" stroke="var(--ink)" marker-end="url(#q-ar)"/>';
+    const rd=['A','B'].filter(k=>mode==='cas'&&th[k].snap&&th[k].snap.p===n);if(rd.length)s+=T(x+50,38,rd.join(' and ')+' read this','font:10.5px var(--fm);fill:var(--blue)','middle')});
+  const ti=vis.indexOf(tail.p);if(ti>=0){const x=X(ti)+50;s+='<line x1="'+x+'" y1="146" x2="'+x+'" y2="108" stroke="var(--blue)" stroke-width="1.5" marker-end="url(#q-ar)"/><rect x="'+(x-60)+'" y="146" width="120" height="30" fill="#fff" stroke="var(--blue)"/>'+T(x,166,'tail · count '+tail.c,'font:12px var(--fm);fill:var(--blue)','middle')}
+  if(!off){const x=X(0)+50;s+='<line x1="'+x+'" y1="146" x2="'+x+'" y2="108" stroke="var(--ink)" stroke-width="1.2" marker-end="url(#q-ar)"/><rect x="'+(x-35)+'" y="146" width="70" height="30" fill="#fff" stroke="rgba(15,15,15,.38)"/>'+T(x,166,'head','font:12px var(--fm);fill:var(--ink)','middle')}
+  const desc=k=>{const t=th[k];if(k==='A'&&sus)return 'suspended'+(lock==='A'?', holding the lock':'');
+    if(mode==='cas')return t.snap?'read tail '+t.snap.p+' (count '+t.snap.c+'), has node '+cur(k)+' ready':'about to read the tail';
+    if(lock===k)return 'holds the lock';return t.ph==='lock'&&lock&&t.wait?'blocked, waiting for the lock':'not holding the lock'};
+  s+=T(60,214,'Thread A: '+desc('A'),'font:12px var(--fm);fill:var(--ink)')+T(560,214,'Thread B: '+desc('B'),'font:12px var(--fm);fill:var(--ink)');
+  if(mode==='lock')s+=T(60,238,'Lock: '+(lock?'held by '+lock:'free'),'font:600 12px var(--fm);fill:'+(lock?'var(--red)':'var(--green-deep)'));
+  $('#q-svg').innerHTML=s;
+  $('#q-kv').innerHTML='<div><b>'+th.A.done+'</b><span>enqueued by A</span></div><div><b>'+th.B.done+'</b><span>enqueued by B</span></div><div><b>'+(mode==='cas'?th.A.retry+th.B.retry:th.A.wait+th.B.wait)+'</b><span>'+(mode==='cas'?'rejected compare-and-swaps':'times blocked on the lock')+'</span></div><div><b>'+tail.c+'</b><span>tail count</span></div>';
+  $('#q-log').innerHTML=log.length?log.map(l=>'<li>'+esc(l)+'</li>').join(''):'<li>Press a thread\'s button to run its next step, in any order you like.</li>';
+  const st=$('#q-st');
+  if(mode==='lock'&&lock==='A'&&sus&&th.B.ph==='lock'){st.className='st bad';st.textContent='B stuck behind A'}
+  else if(mode==='lock'&&lock&&th[lock==='A'?'B':'A'].ph==='lock'&&th[lock==='A'?'B':'A'].wait){st.className='st wait';st.textContent=(lock==='A'?'B':'A')+' waiting'}
+  else{st.className='st ok';st.textContent=mode==='cas'?'no locks':'lock '+(lock?'held by '+lock:'free')}
+}
+$$('[data-qm]').forEach(bt=>bt.addEventListener('click',()=>{if(playing)return;mode=bt.dataset.qm;press('[data-qm]',bt);reset();draw()}));
+$('#q-a').addEventListener('click',()=>step('A'));$('#q-b').addEventListener('click',()=>step('B'));
+$('#q-sus').addEventListener('input',()=>{L($('#q-sus').checked?'A is suspended by the scheduler'+(lock==='A'?' while holding the lock.':'.'):'A runs again.');draw()});
+$('#q-reset').addEventListener('click',()=>{if(playing)return;reset();draw()});
+$('#q-demo').addEventListener('click',()=>{if(playing)return;mode='cas';press('[data-qm]',$('[data-qm="cas"]'));$('#q-sus').checked=false;reset();
+  const seq=['A','B','A','B','B','B'];playing=1;draw();let i=0;const go=()=>{if(i>=seq.length){playing=0;draw();return}step(seq[i++]);setTimeout(go,900)};setTimeout(go,300)});
+reset();draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1200,h:600,minw:940,label:{aws:'Tutoring video app on AWS: signaling over an API Gateway WebSocket API, media over UDP to EC2 media servers with public IPs, a TURN relay on TCP 443, call metrics in CloudWatch, and bookings in TiDB on Amazon EKS with TiKV and TiFlash on EBS',az:'Tutoring video app on Azure: signaling over Azure Web PubSub, media over UDP to a Virtual Machine Scale Set with public IPs, a TURN relay on TCP 443, call metrics in Azure Monitor, and bookings in TiDB on AKS with TiKV and TiFlash on managed disks'},
+nodes:{stu:{x:70,y:270,k:'user',any:['Student, tutor','browsers','the student\'s and tutor\'s browsers']},
+sig:{x:310,y:110,w:180,h:56,k:'svc',aws:['Signaling','API Gateway WebSocket','the signaling service, an API Gateway WebSocket API with Lambda'],az:['Signaling','Web PubSub','the signaling service, Azure Web PubSub with Azure Functions'],r:'Signaling over TCP'},
+sfu:{x:310,y:420,w:180,h:56,k:'dark',aws:['Media servers','EC2 · public IPs','the media servers, EC2 instances with their own public IPs'],az:['Media servers','VM Scale Set · public IPs','the media servers, a Virtual Machine Scale Set with a public IP per instance'],r:'Media over UDP',n:'Forward each stream; never decode it.'},
+turn:{x:310,y:545,w:180,aws:['TURN relay','EC2 · TCP 443','a TURN relay on EC2 that takes TCP and TLS on port 443'],az:['TURN relay','VM · TCP 443','a TURN relay on a VM that takes TCP and TLS on port 443'],r:'Fallback when UDP is blocked'},
+mon:{x:590,y:270,w:170,aws:['CloudWatch','custom metrics','CloudWatch custom metrics'],az:['Azure Monitor','custom metrics','Azure Monitor custom metrics'],r:'Call quality metrics'},
+tidb:{x:590,y:110,w:170,h:56,k:'svc',aws:['TiDB servers','on Amazon EKS','the TiDB servers on Amazon EKS'],az:['TiDB servers','on AKS','the TiDB servers on AKS'],r:'SQL layer'},
+pd:{x:860,y:50,w:160,h:48,any:['PD','placement driver','PD, the placement driver']},
+tikv:{x:860,y:180,w:160,k:'db',aws:['TiKV','EBS gp3 volumes','TiKV, on EBS gp3 volumes'],az:['TiKV','Premium SSD disks','TiKV, on Premium SSD managed disks'],r:'Row storage'},
+tif:{x:860,y:370,w:160,k:'db',aws:['TiFlash','EBS volumes','TiFlash'],az:['TiFlash','managed disks','TiFlash'],r:'Column storage'},
+rep:{x:1090,y:370,w:140,k:'svc',any:['Reports','hours per tutor','the monthly reports job']}},
+edges:{c1:{a:'stu',b:'sig',t:'WebSocket · TCP',lx:-52,ly:-4},c2:{a:'sig',b:'tidb',t:'booking?',ly:-12},c3:{a:'tidb',b:'pd',t:'placement',lx:-6,ly:-12},c4:{a:'tidb',b:'tikv',t:'rows',lx:4,ly:12},
+c5:{a:'tikv',b:'tif',t:'Raft learner',lx:52},c6:{a:'rep',b:'tif',t:'scan',ly:-12},
+c7:{a:'stu',b:'sfu',t:'audio, video · UDP',both:true,lx:-44,ly:22},c9:{a:'stu',b:'mon',t:'loss, jitter, RTT',ly:-12},
+c10:{a:'stu',b:'turn',ap:[70,330],via:[[70,545]],bp:[218,545],t:'TCP 443',lx:66,ly:-10},c11:{a:'turn',b:'sfu',t:'relay',lx:28}},
+steps:[{e:['c1','c2','c3','c4'],n:['sig','tidb','tikv'],t:'Join the lesson',d:'The student opens the lesson. The browser connects to {sig} over a WebSocket, which runs on TCP: a message like "join room 42" has to arrive, and in order. The signaling code checks the booking: {tidb} asks {pd} where the row lives and reads it from {tikv}.',p:'join'},
+{e:['c7'],n:['sfu'],t:'Video over UDP',d:'The browsers send audio and video over UDP to {sfu}, which forward each stream to the other side. A lost packet is skipped: the picture glitches for a frame and the lesson goes on.',p:'RTP'},
+{e:['c9'],n:['mon'],t:'Measure the call',d:'Every few seconds the app sends packet loss, jitter and round trip time to {mon}. The team gets an alert when loss for one school stays high.',p:'stats'},
+{e:['c10','c11'],n:['turn'],t:'UDP blocked',d:'A school firewall drops UDP. The browser falls back to {turn} over TCP on port 443, and the relay passes the media to {sfu}. The call works, but a lost packet now holds up the video until it is resent, as in the lab above.',p:'TCP'},
+{e:['c5','c6'],n:['tif','rep'],t:'Monthly reports',d:'{tif} keeps a column copy of the bookings, fed from TiKV as a Raft learner. {rep} adds up the hours each tutor taught from the columns, so the big scan never slows the booking page.',p:'scan'}],
+extra:[['Media port range','Security group rule, UDP','Network security group rule, UDP','Only the media servers accept UDP from the internet.'],
+['Running TiDB','TiDB Operator on EKS','TiDB Operator on AKS','PingCAP documents both; spread TiKV over three zones.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Top caching strategies</title>
+<meta name="description" content="Cache aside, read through, write around, write back and write through: who talks to the database, how they pair up, where each is used on AWS and Azure, and the business cases each fits.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.st-tabs{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:clamp(28px,3.5vw,44px)}
+.st-tabs .label{margin:0 2px 0 0}
+.st-tabs .label:not(:first-child){margin-left:14px}
+.st-tabs .tb[aria-pressed=true]{background:#fff;color:#000;border-color:#fff}
+.hero-fig.st-fig{margin-top:16px}
+.sim .ctl .label{min-width:44px}
+</style>
+</head>
+<body data-root="../" data-post="caching-strategies">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>38</span></nav>
+<h1>Top caching strategies</h1>
+<p class="lead">The original post asks a short question: what are the top caching strategies? It answers with one diagram of five. Two are for reads: cache aside and read through. Three are for writes: write around, write back and write through. The post adds that some of them can be used together, and that a lot of detail was left out to keep it short. This page fills in that detail: who talks to the database in each strategy, how they combine, where each one is used on AWS, on Azure and in well-known software, what goes wrong, and which business problems each one fits.</p>
+<div class="meta"><span class="chip">22 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Strategy lab</span><a class="chip" href="https://blog.bytebytego.com/p/top-caching-strategies">Original post · Mar 3, 2022</a></div>
+<div class="st-tabs" id="st-tabs" role="group" aria-label="Caching strategy"><span class="label">Read</span><button type="button" class="tb" data-st="aside" aria-pressed="true">Cache aside</button><button type="button" class="tb" data-st="through" aria-pressed="false">Read through</button><span class="label">Write</span><button type="button" class="tb" data-st="around" aria-pressed="false">Write around</button><button type="button" class="tb" data-st="back" aria-pressed="false">Write back</button><button type="button" class="tb" data-st="wthrough" aria-pressed="false">Write through</button></div>
+<figure class="hero-fig st-fig" id="f-aside" data-st="aside"></figure>
+<figure class="hero-fig st-fig" id="f-through" data-st="through" hidden></figure>
+<figure class="hero-fig st-fig" id="f-around" data-st="around" hidden></figure>
+<figure class="hero-fig st-fig" id="f-back" data-st="back" hidden></figure>
+<figure class="hero-fig st-fig" id="f-wthrough" data-st="wthrough" hidden></figure>
+</header>
+
+<section class="sec" id="overview"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The five strategies</p>
+<h2 id="two-questions" data-toc="Two questions behind every strategy">Two questions behind every strategy</h2>
+<p>The post sorts the five strategies into two groups. Cache aside and read through describe how data gets into the cache when it is read. Write around, write back and write through describe what happens when data is written.</p>
+<p>Each group answers one question. For reads: on a cache miss, who goes to the database, the application or the cache? For writes: where does new data go first, and when does it reach the database?</p>
+<p>The numbers on the diagram above follow the post's diagram, step for step. Pick a strategy to play it.</p>
+<p>A read strategy and a write strategy are usually picked together, so a real system runs a pair, such as cache aside with write around. The sections below take the read strategies first, then the writes, then the pairs.</p>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Strategy</th><th>Who talks to the database</th><th>Database up to date?</th><th>Main risk</th></tr></thead>
+<tbody>
+<tr><td><b>Cache aside</b></td><td>The application, on a miss</td><td>Yes</td><td>Stale cache entries until they expire or are deleted</td></tr>
+<tr><td><b>Read through</b></td><td>The cache, on a miss</td><td>Yes</td><td>Same as cache aside; the cache must know how to load data</td></tr>
+<tr><td><b>Write around</b></td><td>The application writes to the database only</td><td>Yes</td><td>A cached old copy stays until it expires; the first read after a write misses</td></tr>
+<tr><td><b>Write back</b></td><td>The cache, once in a while</td><td>No, it lags</td><td>Writes not yet flushed are lost if the cache fails</td></tr>
+<tr><td><b>Write through</b></td><td>The cache, on every write</td><td>Yes</td><td>Slower writes; data that is never read still fills the cache</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="sec soft" id="reads"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Read strategies</p>
+<h2 id="read-strategies" data-toc="Cache aside and read through">Cache aside and read through</h2>
+<p class="lead">Both strategies fill the cache only when data is read, so only data that someone asks for is cached. They differ in who does the work on a miss.</p>
+<div class="cols">
+<div class="card">
+<span class="label">Read · the application does the work</span>
+<h3 style="margin-top:0">Cache aside</h3>
+<p>The cache sits beside the application, not in front of the database. The post's steps:</p>
+<ol>
+<li>The application reads from the cache.</li>
+<li>Cache miss: the cache doesn't have the data.</li>
+<li>The application reads from the database.</li>
+<li>The database returns the data.</li>
+<li>The application writes the data into the cache, so the next read is a hit.</li>
+</ol>
+<p>It is also called lazy loading. The cache is a plain key-value store such as Redis, Valkey or Memcached, and knows nothing about the database. If the cache goes down, reads still work; they just all go to the database.</p>
+</div>
+<div class="card">
+<span class="label">Read · the cache does the work</span>
+<h3 style="margin-top:0">Read through</h3>
+<p>The cache sits in front of the database, and the application talks only to the cache. The post's steps:</p>
+<ol>
+<li>The application reads from the cache.</li>
+<li>Cache miss.</li>
+<li>The cache reads from the database.</li>
+<li>The database returns the data to the cache.</li>
+<li>The cache stores it and returns it to the application.</li>
+</ol>
+<p>The loading code lives in the cache: a loader function in a library such as Caffeine's <code>LoadingCache</code>, a provider in NCache, or a managed service such as DynamoDB Accelerator (DAX). A CDN is a read-through cache too: on a miss, the edge fetches from the origin.</p>
+</div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div>
+<h3 style="margin-top:0">Cache aside in code</h3>
+<pre class="code"><span class="c"># Python with redis-py, product page</span>
+def get_product(pid):
+    key = f"product:{pid}"
+    hit = r.get(key)  <span class="c"># 1. read from cache</span>
+    if hit is not None:
+        return json.loads(hit)
+    <span class="c"># 2. miss, so 3. read the db</span>
+    row = db.fetch_one(
+        "SELECT * FROM products WHERE id = %s", pid)
+    if row is None:
+        <span class="c"># remember "not found" briefly</span>
+        r.set(key, "null", ex=60)
+        return None
+    <span class="c"># 5. update cache, TTL 10 min</span>
+    r.set(key, json.dumps(row), ex=600)
+    return row</pre>
+</div>
+<div>
+<h3 style="margin-top:0">Read through in code</h3>
+<pre class="code"><span class="c">// Java with Caffeine: the loader is part of the cache</span>
+LoadingCache&lt;Long, Product&gt; products =
+    Caffeine.newBuilder()
+        .maximumSize(100_000)
+        .expireAfterWrite(Duration.ofMinutes(10))
+        <span class="c">// 3-4. on a miss, the cache reads the db</span>
+        .build(id -&gt; productDao.find(id));
+
+<span class="c">// 1. the app only asks the cache</span>
+Product p = products.get(8812L);</pre>
+<p>Two threads that miss on the same key at once trigger one load in Caffeine; the second waits for the first. With cache aside you have to build that yourself, or both threads hit the database.</p>
+</div>
+</div>
+<table class="stack">
+<thead><tr><th></th><th>Cache aside</th><th>Read through</th></tr></thead>
+<tbody>
+<tr><td><b>Where the miss logic lives</b></td><td>In every service that reads</td><td>Once, in the cache or its loader</td></tr>
+<tr><td><b>Cache outage</b></td><td>Reads fall back to the database</td><td>Reads fail unless the client has a fallback</td></tr>
+<tr><td><b>Data shape in the cache</b></td><td>Anything: a row, a rendered page, a joined result</td><td>Usually what the loader returns, often one item per key</td></tr>
+<tr><td><b>First read of a key</b></td><td>A miss</td><td>A miss, unless the cache is warmed in advance</td></tr>
+<tr><td><b>Typical tools</b></td><td>ElastiCache, Azure Managed Redis, Memcached</td><td>CDNs, DAX, Cosmos DB integrated cache, Caffeine, NCache</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec" id="writes"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Write strategies</p>
+<h2 id="write-strategies" data-toc="Write around, write back, write through">Write around, write back and write through</h2>
+<p class="lead">A write strategy decides two things: whether the cache sees the new value, and whether the database has it before the caller hears "done".</p>
+<div class="cols3">
+<div class="card">
+<span class="label">Write · skip the cache</span>
+<h3 style="margin-top:0">Write around</h3>
+<p>The post's diagram pairs it with cache-aside reads:</p>
+<ol>
+<li>The application writes to the database.</li>
+<li>It reads from the cache if the data is there.</li>
+<li>If not (3.1), it reads from the database, and (3.2) updates the cache.</li>
+</ol>
+<p>Writes never go through the cache, so data that is written once and rarely read, such as logs or uploaded files, doesn't push hot data out.</p>
+<p>A cached copy of the key stays old until it expires. Most systems therefore delete the key after writing to the database.</p>
+</div>
+<div class="card">
+<span class="label">Write · the cache first, the database later</span>
+<h3 style="margin-top:0">Write back</h3>
+<ol>
+<li>The application writes to the cache, constantly.</li>
+<li>The cache writes to the database once in a while.</li>
+</ol>
+<p>Also called write behind. Writes return as fast as the cache. Many writes to one key become one database write, and the database sees batches instead of a stream.</p>
+<p>Until a flush, the only copy of the new data is in the cache. If the cache node dies, those writes are gone. CPU caches, the Linux page cache and RAID controllers with battery-backed memory all work this way.</p>
+</div>
+<div class="card">
+<span class="label">Write · the cache and the database together</span>
+<h3 style="margin-top:0">Write through</h3>
+<ol>
+<li>The application writes to the cache.</li>
+<li>The cache writes to the database immediately.</li>
+</ol>
+<p>The write returns only after both have the data, so the cache and the database agree and a read right after a write is a hit with the new value.</p>
+<p>Each write pays for two stores. Every written item goes into the cache, even if nobody reads it, so it is usually paired with a TTL. DAX and the Cosmos DB integrated cache both work this way.</p>
+</div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3 style="margin-top:0">Why delete the key instead of updating it</h3>
+<p>With cache aside, a write could either update the cached value or delete it. Updating looks faster, but two writers can race: writer A updates the database to 10, writer B updates it to 11, then B updates the cache to 11 and A, running late, sets it to 10. The cache now holds 10 until it expires, while the database holds 11.</p>
+<p>Deleting avoids that: whichever writer deletes last, the next read loads the current value from the database. Facebook's memcache paper (2013) describes the same rule: update the database, then delete the key from the cache.</p>
+</div>
+<div>
+<pre class="code"><span class="c"># write around, then delete the cached copy</span>
+def set_price(pid, cents):
+    <span class="c"># 1. write db</span>
+    db.execute(
+        "UPDATE products SET price_cents = %s"
+        " WHERE id = %s", cents, pid)
+    <span class="c"># next read loads the new price</span>
+    r.delete(f"product:{pid}")
+
+<span class="c"># write back: 1. write to cache, constantly</span>
+r.incr(f"views:{pid}")
+
+<span class="c"># flush job, every 60 s:</span>
+<span class="c"># 2. write db once in a while</span>
+for key in r.scan_iter("views:*"):
+    n = int(r.getdel(key))  <span class="c"># take and reset</span>
+    pid = key.split(":")[1]
+    db.execute(
+        "UPDATE products SET views = views + %s"
+        " WHERE id = %s", n, pid)</pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="combine"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Using them together</p>
+<h2 id="pairs" data-toc="Read and write pairs">Read and write pairs</h2>
+<p class="lead">The post notes that some of the strategies can be used together. Every cached system has a read side and a write side, so in practice each one runs a pair. Some pairs are common; one rarely makes sense.</p>
+<table class="stack">
+<thead><tr><th>Pair</th><th>How it behaves</th><th>Where you see it</th></tr></thead>
+<tbody>
+<tr><td><b>Cache aside + write around</b></td><td>The application owns both paths. Writes go to the database and delete the key; reads fill the cache. The post's write-around diagram shows exactly this pair.</td><td>Most web applications with Redis or Memcached in front of a SQL database. Facebook's memcache tier.</td></tr>
+<tr><td><b>Read through + write through</b></td><td>The application talks only to the cache. Reads load on a miss, writes go through to the database. The cache and the database stay in step.</td><td>DynamoDB Accelerator (DAX); the Cosmos DB integrated cache; Ehcache with a loader-writer.</td></tr>
+<tr><td><b>Read through + write back</b></td><td>The cache does everything and flushes later. Fastest for writes, with the most to lose.</td><td>CPU caches; the Linux page cache; NCache and Oracle Coherence write-behind; storage controllers.</td></tr>
+<tr><td><b>Read through + write around</b></td><td>The cache loads on reads, but writes go elsewhere and the cache learns of them only by expiry or a purge.</td><td>CDNs: files are uploaded to the origin bucket and the edge picks them up after the TTL or an invalidation.</td></tr>
+<tr><td><b>Cache aside + write through</b></td><td>The application writes to the database and also sets the new value in the cache. Read-after-write hits, but the race described above can leave an old value behind.</td><td>Session data and user settings that are read right after being saved.</td></tr>
+<tr><td><b>Cache aside + write back</b></td><td>The application writes to the cache and a separate job flushes it. Only works when the cached value is the source of truth for a while, such as a counter.</td><td>View counts, likes and rate-limit counters in Redis.</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">The rule behind the pairs</span><p>If losing a write would be a business problem, the database must have it before you say "done". That rules out write back for money, orders and anything you can't recompute.</p></div>
+</div></section>
+
+<section class="sec" id="where"><div class="in">
+<p class="eyebrow"><span class="tri"></span>In the wild</p>
+<h2 id="where-used" data-toc="Where each strategy is used">Where each strategy is used</h2>
+<p class="lead">The same five ideas show up at every layer, from a CPU core to a CDN. The table maps each one to managed services on AWS and Azure and to software you may already run.</p>
+<table class="stack">
+<thead><tr><th>Strategy</th><th>Use it when</th><th>AWS</th><th>Azure</th><th>Elsewhere</th></tr></thead>
+<tbody>
+<tr><td><b>Cache aside</b></td><td>Reads far outnumber writes, a little staleness is fine, and the app must survive a cache outage</td><td>ElastiCache (Valkey, Redis OSS or Memcached) in front of RDS, Aurora or DynamoDB</td><td>Azure Managed Redis in front of Azure SQL, PostgreSQL or Cosmos DB</td><td>Facebook's memcache; Rails and Django cache helpers; most Redis setups</td></tr>
+<tr><td><b>Read through</b></td><td>Many services read the same data and you want the loading logic in one place</td><td>CloudFront; DAX for DynamoDB</td><td>Front Door caching; Cosmos DB integrated cache</td><td>DNS resolvers; Caffeine and Guava loading caches; nginx <code>proxy_cache</code></td></tr>
+<tr><td><b>Write around</b></td><td>Written data is large or rarely read soon after, such as uploads, logs and audit trails</td><td>Uploads to S3 with presigned URLs while CloudFront serves reads</td><td>Uploads to Blob Storage with SAS tokens while Front Door serves reads</td><td><code>O_DIRECT</code> writes that skip the page cache; log pipelines</td></tr>
+<tr><td><b>Write back</b></td><td>Writes are frequent, small and can be merged, and losing a few is acceptable or the cache is durable</td><td>ElastiCache counters flushed by Lambda; MemoryDB when the in-memory copy must be durable; S3 File Gateway's local cache</td><td>Azure Managed Redis counters flushed by Functions; Azure File Sync with cloud tiering</td><td>CPU caches; the Linux page cache; RAID controller caches</td></tr>
+<tr><td><b>Write through</b></td><td>Data is read soon after it is written and must not be stale</td><td>DAX for DynamoDB</td><td>Cosmos DB integrated cache, through the dedicated gateway</td><td>Ehcache loader-writer; Hazelcast map store in write-through mode</td></tr>
+</tbody>
+</table>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3 style="margin-top:0">One request, several caches</h3>
+<p>A single page view can pass through four of these at once. The browser's HTTP cache and the CDN are read through. The application uses cache aside with Redis. The database has its own buffer pool, a read-through cache of disk pages, and the operating system's page cache under it writes back to disk.</p>
+<p>Each layer has its own expiry and invalidation rules. When a user reports an old price, the first job is to find which layer served it.</p>
+</div>
+<div class="prose">
+<h3 style="margin-top:0">The page cache as a write-back cache</h3>
+<p>On Linux, <code>write()</code> returns once data is in the page cache. The kernel flushes dirty pages later: by default it wakes every 5 seconds (<code>vm.dirty_writeback_centisecs = 500</code>) and writes pages dirty for more than 30 seconds (<code>vm.dirty_expire_centisecs = 3000</code>). That is why databases call <code>fsync</code> before they confirm a commit: it forces the write back to finish.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="strategy-lab" data-toc="Strategy lab">Strategy lab</h2>
+<p class="lead">Run 10,000 requests against 1,000 products, where a few products get most of the traffic. Pick a read and a write strategy, then compare hit ratio, latency, database load and stale reads. With write back, crash the cache and count the writes that are lost.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">10,000 requests · 1,000 keys · LRU cache</span><span id="c-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="c-read"><span class="label">Read</span><button type="button" class="tb" data-r="aside" aria-pressed="true">Cache aside</button><button type="button" class="tb" data-r="through" aria-pressed="false">Read through</button></div>
+<div class="ctl" id="c-write"><span class="label">Write</span><button type="button" class="tb" data-w="around" aria-pressed="false">Write around</button><button type="button" class="tb" data-w="del" aria-pressed="true">Write around + delete key</button><button type="button" class="tb" data-w="through" aria-pressed="false">Write through</button><button type="button" class="tb" data-w="back" aria-pressed="false">Write back</button></div>
+<div class="cols">
+<div>
+<label class="rng" for="c-rp">Reads <b id="c-rpv"></b><input type="range" id="c-rp" min="50" max="99" value="90"></label>
+<label class="rng" for="c-sz">Cache size <b id="c-szv"></b><input type="range" id="c-sz" min="1" max="100" value="10"></label>
+<label class="rng" for="c-sk">Skew (Zipf exponent) <b id="c-skv"></b><input type="range" id="c-sk" min="0" max="16" value="10"></label>
+</div>
+<div>
+<label class="rng" for="c-ttl">TTL <b id="c-ttlv"></b><input type="range" id="c-ttl" min="0" max="5" value="3"></label>
+<label class="rng" for="c-fl">Write-back flush every <b id="c-flv"></b><input type="range" id="c-fl" min="1" max="60" value="10"></label>
+<p class="muted" style="margin:6px 0 0">100 requests a second, so 10,000 requests are 100 seconds. Cache 1 ms, database read 10 ms, database write 12 ms.</p>
+</div>
+</div>
+<div class="ctl"><button type="button" class="tb pri" id="c-run">Run 10,000 more</button><button type="button" class="tb" id="c-crash">Crash the cache</button><button type="button" class="tb" id="c-reset">Reset</button></div>
+<div class="kv" id="c-kv"></div>
+<div class="bars" id="c-bars"></div>
+<div class="log" id="c-log" aria-live="polite"></div>
+</div>
+</div>
+<p class="muted">Things to try: switch from "write around + delete key" to plain "write around" and watch stale reads jump. With plain write around, shorten the TTL and see stale reads fall along with the hit ratio. Pick write back, then crash the cache: the writes since the last flush are lost.</p>
+</div></section>
+
+<section class="sec" id="business"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Business use cases</p>
+<h2 id="use-cases" data-toc="Business use cases">Which strategy fits which business problem</h2>
+<p class="lead">The choice comes down to what a stale read or a lost write costs the business. Nine common cases:</p>
+<div class="cols3">
+<div class="card"><span class="label">Retail · cache aside + delete on write</span><h4>Product catalog</h4><p>Millions of product views, a few price changes an hour. Cache each product for 10 minutes and delete the key when the seller edits it. Checkout reads the price from the database, never from the cache.</p></div>
+<div class="card"><span class="label">Banking · no write back</span><h4>Balances and payments</h4><p>A lost or stale balance is a real loss. Writes go to the database first; balances after a payment are read from the primary. Statements and transaction history, which don't change, can use cache aside.</p></div>
+<div class="card"><span class="label">Social · write back</span><h4>Likes and view counters</h4><p>Thousands of increments a second on a popular post. Count in Redis and flush totals every minute. Losing a few seconds of likes in a crash is acceptable; a database row lock on every like is not.</p></div>
+<div class="card"><span class="label">Media · read through + write around</span><h4>Video and image delivery</h4><p>Viewers read through a CDN that keeps segments at the edge. Creators upload straight to object storage, which skips the CDN. A new version gets a new file name, so no edge serves the old one.</p></div>
+<div class="card"><span class="label">Gaming · cache as the primary</span><h4>Live leaderboards</h4><p>A Redis sorted set ranks players in memory. Scores are written to it first and snapshotted to the database on a schedule, which is write back. MemoryDB or Redis persistence shrinks the window for loss.</p></div>
+<div class="card"><span class="label">SaaS · read through, short TTL</span><h4>Feature flags and tenant config</h4><p>Read on every request, changed a few times a day. An in-process loading cache with a 30-second TTL takes them off the database; a change shows up within 30 seconds everywhere.</p></div>
+<div class="card"><span class="label">News · read through at the edge</span><h4>Breaking-news pages</h4><p>A story goes viral and every reader asks for the same page. A CDN with a short TTL serves it, and request collapsing at the edge sends one request to the origin instead of thousands.</p></div>
+<div class="card"><span class="label">Travel · cache aside for search only</span><h4>Seat and room availability</h4><p>Search results can be a minute old. The booking step never trusts the cache: it checks and reserves inventory in the database, inside a transaction.</p></div>
+<div class="card"><span class="label">E-commerce · write through</span><h4>Shopping carts and sessions</h4><p>Read right after every change, and annoying to lose. Write through, as DAX or the Cosmos DB integrated cache provide, keeps the cache and the database in step, so the next page shows the new cart.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="pitfalls"><div class="in">
+<p class="eyebrow"><span class="tri"></span>What the post left out</p>
+<h2 id="problems" data-toc="Problems every cache runs into">Problems every cache runs into</h2>
+<p class="lead">The post says it left out a lot of detail. Most of that detail is about what happens when the simple diagrams meet real traffic.</p>
+<table class="stack">
+<thead><tr><th>Problem</th><th>What happens</th><th>Common fixes</th></tr></thead>
+<tbody>
+<tr><td><b>Stale set after a delete</b></td><td>A reader misses and loads the old row. A writer updates the row and deletes the key. The reader, running late, sets the old row into the cache.</td><td>Always set a TTL. Leases, as in Facebook's memcache, where a set is accepted only from the reader the cache handed a token to. Invalidate from the database's change stream (DynamoDB Streams, the Cosmos DB change feed, Debezium).</td></tr>
+<tr><td><b>Stampede</b></td><td>A hot key expires and thousands of requests miss at once, all hitting the database for the same row.</td><td>Let one request load while the rest wait (single flight). Refresh early, before expiry, with some randomness. Serve the stale value while one request refreshes it.</td></tr>
+<tr><td><b>Penetration</b></td><td>Requests for keys that don't exist always miss and always reach the database, by accident or as an attack.</td><td>Cache "not found" for a short time. Check a Bloom filter of real keys first.</td></tr>
+<tr><td><b>Avalanche</b></td><td>Many keys loaded at the same moment expire at the same moment.</td><td>Add random jitter to TTLs. Warm the cache before it takes traffic.</td></tr>
+<tr><td><b>Cold start</b></td><td>After a restart or failover the cache is empty and every read goes to the database.</td><td>Warm it from a list of hot keys. Use replicas so a failover keeps the data. Size the database for a cold cache, at least for a while.</td></tr>
+<tr><td><b>Eviction</b></td><td>The cache is full. Which key goes?</td><td>LRU for most workloads; LFU when a few keys stay hot for a long time. Redis's own default is <code>noeviction</code>, which rejects writes when memory is full, so set <code>maxmemory-policy</code>.</td></tr>
+<tr><td><b>Lost write-back data</b></td><td>The cache node dies before a flush.</td><td>Keep the window short. Replicate the cache. Use a durable in-memory store such as MemoryDB, or write to a log first and apply it later.</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">An online store where all five strategies have a job. Noah browses a product, adds it to his cart and checks out, while a seller changes the same product's photo and price. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Five strategies, five places.</b> The CDN is read through, product pages are cache aside, the cart is read and write through, view counts are write back, and seller uploads and orders are write around.</li>
+<li><b>DAX and the Cosmos DB integrated cache.</b> DAX serves eventually consistent reads from its cache; strongly consistent reads go straight to DynamoDB. The Cosmos DB integrated cache is used only for reads with session or eventual consistency that go through the dedicated gateway.</li>
+<li><b>Versioned image names.</b> The CDN keeps an object until its TTL ends. Rather than invalidate, the seller's new photo gets a new name (<code>8812-v3.jpg</code>) and the product record points to it.</li>
+<li><b>Counters are allowed to be wrong.</b> A crash of the cache node can lose up to 60 seconds of view counts. That is fine for a "viewed 1,204 times" label, and the reason the same pattern is never used for stock or payments.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Name the read strategy and the write strategy separately, then say what a stale read or a lost write would cost.</p></div>
+<ol class="steps">
+<li><p>Reads: cache aside (the app loads on a miss) or read through (the cache loads).</p></li>
+<li><p>Writes: around (database only), back (cache now, database later) or through (both, synchronously).</p></li>
+<li><p>Invalidation: update the database, then delete the key; always set a TTL.</p></li>
+<li><p>Hot keys: single flight, early refresh with jitter, serve stale while refreshing.</p></li>
+<li><p>Durability: write back only for data you can afford to lose or recompute.</p></li>
+<li><p>Sizing: hit ratio depends on skew and cache size; pick LRU or LFU and set the eviction policy.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>In cache aside and read through, the steps are the same five. What actually differs?</summary><div><p>Who goes to the database on a miss. In cache aside the application reads the database and fills the cache. In read through the cache does it, so the application has one client and the loading code lives in one place.</p></div></details>
+<details class="qa"><summary>A seller changes a price, but shoppers see the old one for 10 minutes. Which write strategy is in use, and what is the smallest fix?</summary><div><p>Write around without invalidation: the database has the new price, and the cached copy lives until its 10-minute TTL ends. Delete the key right after the database write.</p></div></details>
+<details class="qa"><summary>Why do most systems delete the cached key on a write instead of setting the new value?</summary><div><p>Two concurrent writers can set the cache in the opposite order from their database writes, leaving the older value cached. A delete can't leave a wrong value behind: the next read loads whatever the database holds.</p></div></details>
+<details class="qa"><summary>Write back cuts database writes for a like counter from 5,000 a second to one an hour per post. What is the cost?</summary><div><p>Increments not yet flushed exist only in the cache. If the node fails, they are lost. For likes that is acceptable; for an account balance it is not.</p></div></details>
+<details class="qa"><summary>Write through keeps the cache consistent. Why not use it for everything?</summary><div><p>Every write pays for the cache and the database, and every written item goes into the cache whether or not it is read, pushing out hot data. For write-heavy data that is rarely read, such as logs, write around is better.</p></div></details>
+<details class="qa"><summary>A popular product's key expires and the database CPU jumps to 100%. What happened and what helps?</summary><div><p>A stampede: every request missed at the same moment and went to the database. Let one request refresh while the others wait or get the old value, refresh before expiry, and add jitter to TTLs.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/top-caching-strategies">“Top caching strategies”</a> (Mar 3, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the simulator drawn for this blog. Lab latencies are round numbers, not measurements.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's five diagrams */
+{
+const base=(sa,sc,sd)=>({app:{x:150,y:140,w:170,k:'app',t:'Application',s:sa},cache:{x:650,y:140,w:200,k:'svc',t:'Cache',s:sc},db:{x:650,y:360,w:200,k:'db',t:'Database',s:sd}});
+const E={
+ rd:t=>({a:'app',b:'cache',o:-8,t,ly:-12}),
+ bk:t=>({a:'cache',b:'app',o:-8,t,ly:18}),
+ up:t=>({a:'app',b:'cache',c:-100,t,ly:-8}),
+ dbr:t=>({a:'app',b:'db',via:[[120,372]],ap:[120,167],bp:[547,372],t,lx:210,ly:16}),
+ dbr2:t=>({a:'app',b:'db',via:[[180,345]],ap:[180,167],bp:[547,345],t,lx:190,ly:-12}),
+ dbg:t=>({a:'db',b:'app',via:[[180,345]],ap:[547,345],bp:[180,167],t,lx:190,ly:-12}),
+ cd:t=>({a:'cache',b:'db',o:-8,t,lx:70}),
+ dc:t=>({a:'db',b:'cache',o:-8,t,lx:-62})};
+const fig=(id,label,nodes,edges,steps,cap)=>Flow($('#'+id),{w:900,h:440,minw:700,label,nodes,edges,steps,cap});
+fig('f-aside','Cache aside, the post\'s five steps',base('your code','key-value store','source of truth'),
+ {rd:E.rd('1. read'),bk:E.bk('2. cache miss'),dbr:E.dbr('3. read db'),dbg:E.dbg('4. get data'),up:E.up('5. update cache')},
+ [{e:['rd'],t:'1. Read from the cache',d:'The application asks the cache for <code>product:8812</code>.',p:'GET'},
+  {e:['bk'],t:'2. Cache miss',d:'The key isn\'t there. The cache only says so; it doesn\'t know where the data lives.',p:'miss'},
+  {e:['dbr'],t:'3. Read from the database',d:'The application runs the query itself.',p:'SELECT'},
+  {e:['dbg'],t:'4. Get the data',d:'The database returns the row to the application.',p:'row'},
+  {e:['up'],t:'5. Update the cache',d:'The application stores the row under the key with a TTL, so the next read is a hit.',p:'SET'},
+  {e:['rd','bk'],t:'The next read is a hit',d:'The next request for the same product is answered by the cache in about a millisecond, without touching the database.',p:'hit'}],
+ 'Cache aside: the application talks to both the cache and the database.');
+fig('f-through','Read through, the post\'s five steps',base('your code','loads on a miss','source of truth'),
+ {rd:E.rd('1. read'),bk:E.bk('data'),cd:E.cd('3. read db'),dc:E.dc('4. get data')},
+ [{e:['rd'],t:'1. Read from the cache',d:'The application asks the cache for <code>product:8812</code>. It has no database client at all.',p:'GET'},
+  {e:[],n:['cache'],t:'2. Cache miss',d:'The key isn\'t there. Instead of reporting a miss, the cache loads the data itself.'},
+  {e:['cd'],t:'3. The cache reads the database',d:'The cache\'s loader runs the query. The application is still waiting on its one request.',p:'SELECT'},
+  {e:['dc'],t:'4. Get the data',d:'The database returns the row to the cache.',p:'row'},
+  {e:[],n:['cache'],t:'5. Update the cache',d:'The cache stores the row under the key.'},
+  {e:['bk'],t:'Return it',d:'Only now does the application get its answer. It never talked to the database.',p:'row'}],
+ 'Read through: the application talks only to the cache, which loads from the database on a miss.');
+fig('f-around','Write around, the post\'s steps 1, 2, 3.1 and 3.2',base('your code','old copies expire','gets every write'),
+ {dbr:E.dbr('1. write db'),dbr2:E.dbr2('3.1 read db'),rd:E.rd('2. read cache'),bk:E.bk('hit, or miss'),up:E.up('3.2 update cache')},
+ [{e:['dbr'],t:'1. Write to the database',d:'An update to product 8812 goes straight to the database. The cache is not touched, so a copy of 8812 already in the cache is now old.',p:'UPDATE'},
+  {e:['rd','bk'],t:'2. Read from the cache, if the data is there',d:'Reads try the cache first. If the key is there, that is the answer, even if it is the old copy. This is why most systems also delete the key in step 1.',p:'GET'},
+  {e:['dbr2','-dbr2'],t:'3.1 Read from the database, if it isn\'t',d:'On a miss, the application reads the database, which has the new value.',p:'SELECT'},
+  {e:['up'],t:'3.2 Update the cache',d:'The application stores what it read, as in cache aside.',p:'SET'}],
+ 'Write around: writes skip the cache; reads work as in cache aside.');
+fig('f-back','Write back, the post\'s two steps',base('your code','holds dirty data','behind the cache'),
+ {rd:E.rd('1. write to cache'),bk:E.bk('ok'),cd:E.cd('2. write to db\nonce in a while')},
+ [{e:['rd','bk'],t:'1. Write to the cache',d:'A page view runs <code>INCR views:8812</code>. The cache answers at once; the database doesn\'t know yet.',p:'+1'},
+  {e:['rd','bk'],t:'1. Constantly',d:'More views arrive, hundreds a second. Each one changes only the cache. The key is now dirty: newer than the database.',p:'+1'},
+  {e:['cd','-cd'],t:'2. Write to the database once in a while',d:'Every 60 seconds a flush writes the total, say +1,204, in one statement. Hundreds of writes became one.',p:'+1,204'},
+  {e:[],n:['cache'],t:'The risk',d:'If the cache node fails between flushes, the views counted since the last flush are lost. That is the price of fast writes.'}],
+ 'Write back: the cache takes the writes and passes them to the database later.');
+fig('f-wthrough','Write through, the post\'s two steps',base('your code','always current','always current'),
+ {rd:E.rd('1. write to cache'),bk:E.bk('ok'),cd:E.cd('2. write to db\nimmediately'),dc:E.dc('ok')},
+ [{e:['rd'],t:'1. Write to the cache',d:'Noah adds an item to his cart. The application sends the write to the cache.',p:'PUT'},
+  {e:['cd'],t:'2. Write to the database immediately',d:'The cache writes it to the database before answering.',p:'PUT'},
+  {e:['dc','bk'],t:'Both have it',d:'Only after the database confirms does the application hear "done". The cache and the database now hold the same cart.',p:'ok'},
+  {e:['rd','bk'],t:'Read right after the write',d:'The next page reads the cart from the cache and gets the new version: a hit, and not stale.',p:'hit'}],
+ 'Write through: every write goes through the cache to the database before it returns.');
+$('#st-tabs').addEventListener('click',e=>{const b=e.target.closest('[data-st]');if(!b)return;const k=b.dataset.st;
+  $$('#st-tabs [data-st]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));$$('figure.st-fig').forEach(f=>f.hidden=f.dataset.st!==k)});
+}
+
+/* strategy lab */
+{
+const g=id=>$('#'+id),NK=1000,RUN=10000,DT=0.01,TTLS=[0,10,30,60,300,600];
+let R='aside',W='del',seed=7,cdf,st,last=null;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
+const fN=n=>Math.round(n).toLocaleString('en-US'),pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'0%';
+const logl=h=>{const l=g('c-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+function cfg(){const rp=+g('c-rp').value/100,cap=+g('c-sz').value*10,s=+g('c-sk').value/10,ttl=TTLS[+g('c-ttl').value],fl=+g('c-fl').value;
+  g('c-rpv').textContent=Math.round(rp*100)+'% reads, '+Math.round(100-rp*100)+'% writes';g('c-szv').textContent=fN(cap)+' keys ('+g('c-sz').value+'%)';
+  g('c-skv').textContent=s.toFixed(1)+(s===0?' (uniform)':'');g('c-ttlv').textContent=ttl?ttl+' s':'off';g('c-flv').textContent=fl+' s'+(W==='back'?'':' (write back only)');
+  return{rp,cap,s,ttl,fl}}
+function zipf(s){let a=[],t=0;for(let i=0;i<NK;i++){t+=1/Math.pow(i+1,s);a.push(t)}return a.map(x=>x/t)}
+function pick(){const u=rnd();let lo=0,hi=NK-1;while(lo<hi){const m=(lo+hi)>>1;if(cdf[m]<u)lo=m+1;else hi=m}return lo}
+function reset(){const c=cfg();seed=7;cdf=zipf(c.s);
+  st={c,t:0,next:c.fl*0.37,latest:new Int32Array(NK),dbv:new Int32Array(NK),cache:new Map(),lost:0,runs:0};g('c-log').innerHTML='';
+  logl(`<span class="b">${{aside:'Cache aside',through:'Read through'}[R]} + ${{around:'write around',del:'write around + delete key',through:'write through',back:'write back'}[W]}</span>, cache of ${fN(c.cap)} keys, TTL ${c.ttl?c.ttl+' s':'off'}`)}
+function run(){const c=st.c,ca=st.cache,L=st.latest,D=st.dbv;
+  const m={reads:0,writes:0,hits:0,rl:0,wl:0,dbr:0,dbw:0,stale:0,flush:0};
+  const evict=()=>{while(ca.size>c.cap){const k=ca.keys().next().value,e=ca.get(k);ca.delete(k);if(e.dirty){D[k]=e.v;m.dbw++}}};
+  const put=(k,v,dirty)=>{ca.delete(k);ca.set(k,{v,exp:c.ttl?st.t+c.ttl:Infinity,dirty});evict()};
+  for(let i=0;i<RUN;i++){st.t+=DT;
+    if(W==='back'&&st.t>=st.next){let n=0;for(const[k,e]of ca)if(e.dirty){D[k]=e.v;e.dirty=false;n++}m.dbw+=n;m.flush++;st.next+=c.fl}
+    const k=pick();
+    if(rnd()<c.rp){m.reads++;let e=ca.get(k);
+      if(e&&e.exp<=st.t){if(e.dirty){D[k]=e.v;m.dbw++}ca.delete(k);e=null}
+      if(e){m.hits++;m.rl+=1;ca.delete(k);ca.set(k,e);if(e.v<L[k])m.stale++}
+      else{m.dbr++;m.rl+=R==='aside'?12:11;put(k,D[k],false);if(D[k]<L[k])m.stale++}}
+    else{m.writes++;const v=++L[k];
+      if(W==='back'){const e=ca.get(k);if(e&&e.exp>st.t){e.v=v;e.dirty=true;ca.delete(k);ca.set(k,e)}else{if(e&&e.dirty){D[k]=e.v;m.dbw++}put(k,v,true)}m.wl+=1}
+      else{D[k]=v;m.dbw++;if(W==='del'){ca.delete(k);m.wl+=13}else if(W==='through'){put(k,v,false);m.wl+=13}else m.wl+=12}}}
+  st.runs++;last=m;
+  logl(`run ${st.runs}: hit ratio <span class="g">${pct(m.hits,m.reads)}</span>, ${fN(m.dbr)} database reads, ${fN(m.dbw)} database writes`+(m.stale?`, <span class="y">${fN(m.stale)} stale reads</span>`:'')+(W==='back'?`, ${m.flush} flushes`:''));
+  draw()}
+function unflushed(){let n=0;for(const[k,e]of st.cache)if(e.dirty)n+=st.latest[k]-st.dbv[k];return n}
+function draw(){const m=last;if(!m)return;const uf=unflushed();
+  g('c-kv').innerHTML=[[pct(m.hits,m.reads),'Hit ratio'],[(m.rl/Math.max(1,m.reads)).toFixed(1)+' ms','Average read'],[(m.wl/Math.max(1,m.writes)).toFixed(1)+' ms','Average write'],
+    [pct(m.stale,m.reads),'Stale reads ('+fN(m.stale)+')'],[fN(uf),'Unflushed writes'],[fN(st.lost),'Lost in crashes']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const rows=[['Database reads',m.dbr,1],['Database reads, no cache',m.reads,0],['Database writes',m.dbw,1],['Database writes, no cache',m.writes,0]],mx=Math.max(...rows.map(r=>r[1]),1);
+  g('c-bars').innerHTML=rows.map(([l,v,on])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${on?'g':''}" style="width:${Math.max(.8,v/mx*100)}%"></span></span><span class="v">${fN(v)}</span></div>`).join('');
+  const s=g('c-st'),sp=m.reads?m.stale/m.reads:0;
+  if(st.lost){s.className='st bad';s.textContent=fN(st.lost)+' acknowledged writes lost'}
+  else if(sp>0.01){s.className='st wait';s.textContent=pct(m.stale,m.reads)+' of reads were stale'}
+  else{s.className='st ok';s.textContent='Hit ratio '+pct(m.hits,m.reads)}}
+function crash(){let n=0,keys=0;for(const[k,e]of st.cache)if(e.dirty){n+=st.latest[k]-st.dbv[k];st.latest[k]=st.dbv[k];keys++}
+  const size=st.cache.size;st.cache.clear();st.lost+=n;
+  if(n)logl(`<span class="r">cache crashed</span>: ${fN(size)} keys gone, ${fN(keys)} of them dirty. <span class="r">${fN(n)} writes</span> were acknowledged but never reached the database.`);
+  else logl(`<span class="r">cache crashed</span>: ${fN(size)} keys gone. The database has every write, so nothing is lost; expect misses until the cache warms up.`);
+  draw()}
+const again=()=>{reset();run()};
+g('c-read').addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(!b)return;R=b.dataset.r;$$('#c-read [data-r]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));again()});
+g('c-write').addEventListener('click',e=>{const b=e.target.closest('[data-w]');if(!b)return;W=b.dataset.w;$$('#c-write [data-w]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));again()});
+['c-rp','c-sz','c-sk','c-ttl','c-fl'].forEach(i=>g(i).addEventListener('input',cfg));
+['c-rp','c-sz','c-sk','c-ttl','c-fl'].forEach(i=>g(i).addEventListener('change',again));
+g('c-run').addEventListener('click',run);g('c-crash').addEventListener('click',crash);g('c-reset').addEventListener('click',again);
+again();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:600,minw:900,label:{aws:'Online store on AWS using all five caching strategies',az:'Online store on Azure using all five caching strategies'},
+nodes:{noah:{x:80,y:270,k:'user',any:['Noah','shopper']},
+seller:{x:1040,y:80,k:'user',any:['Seller','store admin']},
+cdn:{x:280,y:110,w:180,k:'svc',aws:['CloudFront','edge cache','Amazon CloudFront'],az:['Front Door','edge cache','Azure Front Door (caching)'],r:'Edge cache · read through',n:'Product images, 24-hour TTL. New photos get new file names.'},
+img:{x:600,y:110,w:200,k:'db',aws:['S3','product-images','Amazon S3 (product-images bucket)'],az:['Blob Storage','product-images','Azure Blob Storage (product-images container)'],r:'Image storage · write around',n:'Sellers upload here directly with a signed URL.'},
+api:{x:600,y:280,w:200,k:'svc',aws:['Store API','ECS on Fargate','Amazon ECS on AWS Fargate'],az:['Store API','Container Apps','Azure Container Apps'],r:'Application',n:'Holds the cache-aside and invalidation logic.'},
+dax:{x:900,y:280,w:190,k:'svc',aws:['DAX','read and write through','DynamoDB Accelerator (DAX)'],az:['Integrated cache','dedicated gateway','Azure Cosmos DB integrated cache (dedicated gateway)'],r:'Cart cache · read and write through',n:'Eventually consistent reads come from the cache.'},
+ddb:{x:900,y:450,w:200,k:'db',aws:['DynamoDB','carts table','Amazon DynamoDB (carts table)'],az:['Cosmos DB','carts container','Azure Cosmos DB for NoSQL (carts container)'],r:'Cart store',n:'One item per cart.'},
+redis:{x:280,y:450,w:220,k:'svc',aws:['ElastiCache','Valkey · pages, counters','Amazon ElastiCache for Valkey'],az:['Azure Managed Redis','pages, counters','Azure Managed Redis'],r:'Cache aside · write back',n:'product:<id> with a 10-minute TTL; views:<id> counters.'},
+rds:{x:600,y:450,w:220,k:'db',aws:['Aurora PostgreSQL','products · prices · orders','Amazon Aurora PostgreSQL'],az:['PostgreSQL','products · prices · orders','Azure Database for PostgreSQL flexible server'],r:'Main database',n:'The source of truth for prices, stock and orders.'},
+fn:{x:440,y:560,w:190,h:48,k:'svc',aws:['Lambda','every minute','AWS Lambda on an EventBridge Scheduler schedule'],az:['Functions','timer, every minute','Azure Functions timer trigger'],r:'Flush job',n:'Moves view counts from the cache to the database.'}},
+edges:{n1:{a:'noah',b:'cdn',t:'images',lx:-20},n2:{a:'cdn',b:'img',t:'on a miss',ly:-12},n3:{a:'noah',b:'api',t:'pages · cart · checkout',ly:-12},
+a1:{a:'api',b:'redis',t:'GET · SET · DEL · INCR',lx:-40,ly:-8},a2:{a:'api',b:'rds',t:'SQL',lx:24},a3:{a:'api',b:'dax',t:'cart',ly:-12},a4:{a:'dax',b:'ddb',t:'write through',lx:56},
+f1:{a:'fn',b:'redis',t:'GETDEL',lx:-38},f2:{a:'fn',b:'rds',t:'UPDATE',lx:38},
+s1:{a:'seller',b:'img',t:'upload photo',ly:-12},s2:{a:'seller',b:'api',t:'new price',lx:20,ly:8}},
+steps:[{e:['n1','n2','-n2','-n1'],t:'Images: read through',d:'Noah opens product 8812. The browser asks {cdn} for <code>8812-v2.jpg</code>. The first request at this edge location misses, so the CDN fetches the file from {img}, keeps it for 24 hours and returns it. Image traffic never reaches the application.',p:'jpg'},
+{e:['n3','a1','-a1'],t:'Product page: cache aside, miss',d:'The {api} asks {redis} for <code>product:8812</code>. Nobody has viewed it in the last 10 minutes, so the key isn\'t there.',p:'GET'},
+{e:['a2','-a2','a1'],t:'Load and fill',d:'The API reads the product from {rds} and stores it with <code>SET product:8812 … EX 600</code>, a 10-minute TTL.',p:'SET'},
+{e:['n3','a1','-a1','-n3'],t:'The next shopper hits',d:'For the next 10 minutes every view of product 8812 is served from the cache in about a millisecond, and the database doesn\'t see them.',p:'hit'},
+{e:['a1'],t:'View counter: write back',d:'Each page view also runs <code>INCR views:8812</code> on the cache. Nothing goes to the database yet.',p:'+1'},
+{e:['f1','f2'],t:'Flush once a minute',d:'{fn} takes each counter with GETDEL and adds it to the products table: one UPDATE per product per minute instead of one per view.',p:'+37'},
+{e:['n3','a3','a4','-a4','-a3'],t:'Add to cart: write through',d:'Noah adds the item. The API writes the cart through {dax}, which writes it to {ddb} and keeps the new version before answering.',p:'cart'},
+{e:['a3','-a3'],t:'Cart page: read through',d:'The cart page reads the cart through {dax}. It is already cached, so the read doesn\'t reach {ddb}.',p:'hit'},
+{e:['s1'],t:'New photo: write around',d:{aws:'The seller uploads a new photo straight to {img} with a presigned URL. It skips the API and the CDN. The file is named <code>8812-v3.jpg</code>, so no edge has an old copy under that name.',az:'The seller uploads a new photo straight to {img} with a SAS URL. It skips the API and the CDN. The file is named <code>8812-v3.jpg</code>, so no edge has an old copy under that name.'},p:'v3.jpg'},
+{e:['s2','a2','a1'],t:'Price change: write, then delete',d:'The seller lowers the price. The API updates {rds} first, then runs <code>DEL product:8812</code>. The next page view misses and loads the new price.',p:'price'},
+{e:['n3','a2','-a2','-n3'],t:'Checkout reads the database',d:'At checkout the API reads the price and stock from {rds}, never from the cache, and writes the order there. Orders skip the cache, and order history is read from the database when Noah asks for it.',p:'order'}],
+extra:[['Cache keys and TTLs','product:<id> with EX 600; views:<id> with no TTL','The same keys on Azure Managed Redis','Delete product:<id> after every product update.'],
+['Flush schedule','EventBridge Scheduler, rate(1 minute)','Timer trigger, 0 */1 * * * *','Up to a minute of view counts can be lost in a crash.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

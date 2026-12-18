@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proximity service: find what's nearby</title>
+<meta name="description" content="Search nearby businesses with geohashes, quadtrees, read replicas and caching. Includes a live geohash explorer and a quadtree builder.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.geo svg{width:100%;height:auto;display:block;background:#fff;border:1px solid var(--rule)}
+.geo .cellr{fill:none;stroke:rgba(15,15,15,.18)}
+.geo .cell9{fill:rgba(16,24,235,.04);stroke:var(--blue);stroke-dasharray:4 3}
+.geo .cellc{fill:var(--tint);stroke:var(--blue);stroke-width:1.5}
+.geo .gl{font:11px var(--fm);fill:var(--blue)}
+.geo .rad{fill:rgba(131,255,137,.18);stroke:var(--green-deep);stroke-width:1.5}
+.bits{font:13px/1.9 var(--fm);word-break:break-all}
+.bits .lo{color:var(--blue)}.bits .la{color:var(--ink)}
+.bits .grp{display:inline-block;margin:0 8px 6px 0;padding:2px 6px;border:1px solid var(--rule);text-align:center}
+.bits .grp b{display:block;font-weight:500;color:var(--green-deep);border-top:1px solid var(--rule)}
+.qg{display:grid;gap:2px;margin:8px 0 14px;font:500 13px var(--fm)}.qg span{background:var(--tint);padding:10px 0;text-align:center}.qg span.hl{background:var(--blue);color:#fff}
+.q2{grid-template-columns:repeat(2,70px)}.q4{grid-template-columns:repeat(4,70px)}
+</style>
+</head>
+<body data-root="../" data-post="proximity-service">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Location</span><span>/</span><span>12</span></nav>
+<h1>Proximity service: find what's nearby</h1>
+<p class="lead">How do Yelp and Google Maps find the restaurants near you? The first of two original posts splits the system into a business service and a location-based service, and explains geohash. The second explains the quadtree, an in-memory alternative. This page covers both, with a simulator for each and a walk through one search.</p>
+<div class="meta"><span class="chip">19 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Geohash and quadtree simulators</span><a class="chip" href="https://blog.bytebytego.com/p/proximity-service">Original post · Dec 16, 2021</a> <a class="chip" href="https://blog.bytebytego.com/p/how-quadtree-works">Original post · Dec 21, 2021</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="scale"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The design</p>
+<h2 id="requirements" data-toc="Two services">Two services</h2>
+<p>The post puts two services behind one load balancer.</p>
+<p><b>Business service</b> (<code>/businesses/{:id}</code>). Owners add, delete and update restaurant information, and customers view restaurant details.</p>
+<p><b>Location-based service</b>, or LBS (<code>/search/nearby</code>). Given a location and a radius, it returns a list of nearby restaurants.</p>
+<p>The business service writes to the primary database. The LBS only reads, from replicas that the primary keeps up to date. Searches far outnumber edits, so the LBS scales out while the business service stays small, and a new restaurant can take a while to show up in search.</p>
+</div>
+<div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>100M</b><span>Daily active users</span></div>
+<div class="stat"><b>200M</b><span>Businesses</span></div>
+<div class="stat"><b>~5,800</b><span>Search QPS (5 per user per day)</span></div>
+<div class="stat"><b>~3 GB</b><span>Geo index (fits in memory)</span></div>
+</div>
+<p class="muted">Numbers used for the estimates on this page. The 200 million businesses figure is from the quadtree post. 100M × 5 ÷ 86,400 s ≈ 5,800 QPS. Index: 200M rows × (8-byte geohash + 8-byte id) ≈ 3.2 GB.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="naive"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Why it's hard</p>
+<h2 id="two-d" data-toc="Why a plain index fails">Why a plain index fails</h2>
+<div class="cols">
+<div class="prose">
+<p>The obvious query is a bounding box:</p>
+<pre class="code"><span class="k">SELECT</span> id <span class="k">FROM</span> business
+ <span class="k">WHERE</span> lat <span class="k">BETWEEN</span> :lat - d <span class="k">AND</span> :lat + d
+   <span class="k">AND</span> lng <span class="k">BETWEEN</span> :lng - d <span class="k">AND</span> :lng + d;</pre>
+<p>With an index on <code>lat</code> and one on <code>lng</code>, the database finds a thin horizontal strip around the world and a thin vertical strip, then intersects them. Each strip holds millions of rows. A composite index helps only for the first column.</p>
+<p>The fix: map 2-D points to 1-D keys such that points close on the map usually have close keys.</p>
+</div>
+<table class="stack"><thead><tr><th>Approach</th><th>Idea</th><th>Notes</th></tr></thead><tbody>
+<tr><td>Even grid</td><td>Fixed-size cells</td><td>Cities overcrowd cells, oceans waste them</td></tr>
+<tr><td><b>Geohash</b></td><td>Recursive halving, base32 string</td><td>Prefix = containing cell; easy to shard and cache</td></tr>
+<tr><td><b>Quadtree</b></td><td>Split a square into 4 until each has ≤ k points</td><td>Adapts to density; in-memory tree</td></tr>
+<tr><td>Google S2</td><td>Sphere → cube → Hilbert curve</td><td>Arbitrary region covering; used by large map services</td></tr>
+<tr><td>R-tree / PostGIS</td><td>Nested bounding rectangles</td><td>Great inside one database; harder to shard</td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="sec" id="geohash"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="geohash-lab" data-toc="Geohash explorer">Geohash explorer</h2>
+<div class="cols">
+<div class="prose">
+<p>The post builds a geohash from quadrants. Longitude from -180 to 0 is 0 and from 0 to 180 is 1. Latitude from -90 to 0 is 0 and from 0 to 90 is 1. Put the two bits together and the world becomes four cells: 00, 01, 10 and 11.</p>
+<p>Each cell is split into four again by adding one more longitude bit and one more latitude bit, so 01 becomes 0100, 0101, 0110 and 0111. Keep going and the cells get as small as you like.</p>
+<p>The codes go into a <code>geohash_index</code> table. Since every cell inside 01 starts with 01, finding businesses in that area is a prefix query: <code>WHERE geohash LIKE '01%'</code>.</p>
+<p>The post also names the limitation: the grid is the same everywhere. A downtown cell can hold thousands of businesses while a cell over the ocean holds none. More complicated algorithms, like the quadtree below, deal with that.</p>
+</div>
+<div><span class="label">First two bits, then four</span>
+<div class="qg q2"><span>01</span><span>11</span><span>00</span><span>10</span></div>
+<div class="qg q4"><span class="hl">0101</span><span class="hl">0111</span><span>1101</span><span>1111</span><span class="hl">0100</span><span class="hl">0110</span><span>1100</span><span>1110</span><span>0001</span><span>0011</span><span>1001</span><span>1011</span><span>0000</span><span>0010</span><span>1000</span><span>1010</span></div>
+<p class="muted" style="font-size:14px">Top-left quarter of the world (01) split into four. Real geohashes keep alternating bits and write every 5 bits as one base32 character.</p></div>
+</div>
+<p class="lead">In the explorer, each bit halves the world: longitude first, then latitude, alternating. Every 5 bits become one base32 character. A longer hash means a smaller cell. Search the user's cell plus its 8 neighbors, then filter by exact distance.</p>
+<div class="sim geo">
+<div class="sim-h"><span class="label">Geohash · <span id="g-hash"></span></span><span class="label" id="g-dim"></span></div>
+<div class="sim-b">
+<div class="ctl" id="g-cities"></div>
+<div class="cols3">
+<label class="rng" for="g-prec">Precision (characters) <b id="g-precv"></b><input type="range" id="g-prec" min="4" max="8" value="6"></label>
+<label class="rng" for="g-r">Search radius <b id="g-rv"></b><input type="range" id="g-r" min="0" max="5" value="1"></label>
+<label class="chk"><input type="checkbox" id="g-auto" checked> Pick precision from radius</label>
+</div>
+<div class="cols">
+<div id="g-svg"></div>
+<div><span class="label">Interleaved bits (blue = longitude, black = latitude)</span><div class="bits" id="g-bits"></div><div class="kv" id="g-kv"></div><p class="muted" style="font-size:14px">Faint dots are outside the 9 cells and never read. Blue rings were read but are too far. Green dots are the results.</p></div>
+</div>
+</div>
+</div>
+<div class="callout warn"><span class="label">Boundary problem</span><p>Two points 7 meters apart, either side of the Greenwich meridian in London, get <code>u10hb52</code> and <code>gcpuzgr</code>: not one character in common. That's why you always search the 8 neighbors, never just the user's cell.</p></div>
+</div></section>
+
+<section class="sec soft" id="quadtree"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="quadtree-lab" data-toc="Quadtree builder">Quadtree builder</h2>
+<div class="cols">
+<div class="prose">
+<p>A quadtree is an in-memory data structure, not a database. It runs on each LBS server and is built when the server starts. The root is the whole world map. Any node with more than 100 businesses is split into four children, and splitting continues until no leaf holds more than 100. Dense downtowns end up with tiny squares; the ocean stays one big square. The simulator uses a small <i>k</i> so you can see the splits.</p>
+<p><b>Search.</b> Walk from the root to the leaf that contains the search origin. If that leaf has 100 businesses, return them. If not, add businesses from its neighbors until there are enough.</p>
+<p><b>Updates.</b> With about 200 million businesses, building the tree takes a few minutes, and the server can't serve requests while it builds. So a new release goes out to a small subset of servers at a time. Restarting them all at once would take a large part of the fleet offline, a brownout.</p>
+<p>Geohash suits "radius" searches and is easy to store in any database. Quadtree suits "the 20 nearest" when density varies wildly.</p>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">Quadtree · click to add a cluster</span><span class="label" id="q-h"></span></div>
+<div class="sim-b">
+<label class="rng" for="q-k">Max businesses per leaf (k) <b id="q-kv"></b><input type="range" id="q-k" min="1" max="30" value="6"></label>
+<div id="q-svg" style="cursor:crosshair"></div>
+<div class="ctl" style="margin-top:12px"><button class="tb" id="q-new" type="button">New city</button></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="data"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Data model and cache</p>
+<h2 id="schema" data-toc="Tables and cache keys">Tables and cache keys</h2>
+<div class="cols">
+<div>
+<pre class="code"><span class="k">CREATE TABLE</span> business (
+  id <span class="k">BIGINT PRIMARY KEY</span>, name <span class="k">TEXT</span>, address <span class="k">TEXT</span>,
+  lat <span class="k">DOUBLE</span>, lng <span class="k">DOUBLE</span>, category <span class="k">TEXT</span>, …
+);
+
+<span class="c">-- one row per (cell, business); rows are tiny</span>
+<span class="k">CREATE TABLE</span> geohash_index (
+  geohash <span class="k">CHAR(6)</span>, business_id <span class="k">BIGINT</span>,
+  <span class="k">PRIMARY KEY</span> (geohash, business_id)
+);
+
+<span class="c">-- radius search: 9 point lookups, not a scan</span>
+<span class="k">SELECT</span> business_id <span class="k">FROM</span> geohash_index
+ <span class="k">WHERE</span> geohash <span class="k">IN</span> (:center, :n, :ne, :e, :se, :s, :sw, :w, :nw);</pre>
+</div>
+<div>
+<table class="stack"><thead><tr><th>Cache key</th><th>Value</th><th>Size</th></tr></thead><tbody>
+<tr><td><code>geohash:9q8yym</code></td><td>List of business ids in that cell</td><td>~200M ids × 8 B × 3 precisions ≈ 5 GB</td></tr>
+<tr><td><code>business:42</code></td><td>Name, address, hours, rating</td><td>Hot subset only</td></tr>
+</tbody></table>
+<div class="callout"><span class="label">Store several precisions</span><p>Keep index rows for precision 4, 5 and 6. If a radius search at precision 6 returns too few results, retry at 5, which covers a 32× larger area.</p></div>
+<div class="callout go"><span class="label">Shard by business, not by geography</span><p>The geo index is small enough to replicate in full to every replica. Sharding by region creates hot shards (Manhattan) and cross-shard queries at borders.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The post's diagram maps closely onto managed services on either cloud: a load balancer that routes by path, two container services, and a database cluster with one primary and three read replicas. In the example, Maya searches for ramen within 500 meters in San Francisco, and a restaurant owner changes their opening hours.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Geohash or PostGIS.</b> Both Aurora PostgreSQL and Azure Database for PostgreSQL support the PostGIS extension, which gives you a spatial index without managing geohash rows. The <code>geohash_index</code> table from the post works on any database and is easier to cache.</li>
+<li><b>Quadtree variant.</b> If the LBS keeps a quadtree in memory, store a snapshot of the businesses in S3 or Blob Storage so a new task can build its tree without loading the primary. Roll out with a small batch size (ECS minimum healthy percent, or Container Apps revisions with traffic split) so only a few servers rebuild at a time.</li>
+<li><b>Replica lag.</b> Aurora replicas usually lag by well under a second; PostgreSQL read replicas on Azure replicate asynchronously and can lag more under write load. Either is fine for this product.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Start with the two services, then spend most of the time on the index.</p></div>
+<ol class="steps">
+<li><p>Load balancer in front of two services: LBS for <code>/search/nearby</code>, business service for <code>/businesses/{id}</code>.</p></li>
+<li><p>Geohash (or quadtree) to make 2-D search a 1-D lookup.</p></li>
+<li><p>Query the cell plus 8 neighbors, then filter by exact distance and rank.</p></li>
+<li><p>Pick precision from radius; fall back to coarser cells for sparse areas.</p></li>
+<li><p>LBS reads from replicas (and a cache); the business service writes to the primary.</p></li>
+<li><p>Quadtree: in memory on each LBS server, 100 per leaf, roll out to a few servers at a time.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why does a longer common prefix usually mean two places are close?</summary><div><p>Each character narrows the cell by 32×. Sharing the first 6 characters means both points are in the same ~1.2 km × 0.6 km cell.</p></div></details>
+<details class="qa"><summary>Does a short common prefix mean two places are far apart?</summary><div><p>No. Points on either side of a cell boundary can share almost no prefix while being meters apart. That's the boundary problem, and why neighbors are queried.</p></div></details>
+<details class="qa"><summary>Why scale the search service horizontally but not the business service?</summary><div><p>Search is ~5,800 QPS and stateless. Business writes are a few per second. Scaling follows load.</p></div></details>
+<details class="qa"><summary>A new restaurant opens. When does it show up in search?</summary><div><p>After the index row is written and replicated, and the cell's cache entry expires or is refreshed. Many designs batch this nightly, which product requirements usually allow.</p></div></details>
+<details class="qa"><summary>Quadtree or geohash for "find the 10 nearest drivers"?</summary><div><p>Drivers move every few seconds, so updates dominate. Geohash rows (or an in-memory geohash map in Redis) are cheap to update. A quadtree would need constant rebalancing. Real ride-hailing systems often use geohash or S2 cells.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/proximity-service">“Proximity service”</a> (Dec 16, 2021) and <a href="https://blog.bytebytego.com/p/how-quadtree-works">“How quadtree works”</a> (Dec 21, 2021) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:520,minw:820,label:'Proximity service architecture',
+regions:[{x:610,y:180,w:380,h:320,t:'Database cluster',fill:1}],
+nodes:{user:{x:50,y:140,k:'user',t:'Searcher'},owner:{x:50,y:380,k:'user',t:'Owner'},lb:{x:210,y:270,w:140,k:'svc',t:'Load balancer'},
+lbs:{x:430,y:140,w:210,k:'svc',t:'Location-based service',s:'/search/nearby · reads'},biz:{x:430,y:400,w:210,t:'Business service',s:'/businesses/{:id} · writes'},
+cache:{x:700,y:80,w:160,h:60,k:'db',t:'Redis',s:'geohash → ids'},primary:{x:700,y:410,w:130,k:'db',t:'Primary',s:'writes'},r1:{x:890,y:270,w:130,k:'db',t:'Replica 1'},r2:{x:890,y:420,w:130,k:'db',t:'Replica 2'}},
+edges:{s1:{a:'user',b:'lb',t:'lat, lng, 500 m'},s2:{a:'lb',b:'lbs',t:'search',lx:-24},s3:{a:'lbs',b:'cache',t:'9 cells'},s4:{a:'lbs',b:'r1',t:'cache miss',lx:-40,ly:-40},
+w1:{a:'owner',b:'lb',t:'edit hours'},w2:{a:'lb',b:'biz',t:'PUT',lx:-20},w3:{a:'biz',b:'primary',t:'write'},w4:{a:'primary',b:'r1',t:'replicate',lx:-28},w5:{a:'primary',b:'r2'},w6:{a:'biz',b:'cache',t:'nightly refresh',lx:-46,ly:0}},
+steps:[{e:['s1','s2'],t:'A user searches nearby',d:'The app sends its coordinates and a radius to <code>/search/nearby</code>. The load balancer passes it to any of the stateless location-based service (LBS) instances.',p:'500 m'},
+{e:[],n:['lbs'],t:'Turn the point into cells',d:'For 500 m the service uses precision 6 (cells ≈ 1.2 × 0.6 km) and computes the user\'s cell plus its 8 neighbors.'},
+{e:['s3'],t:'Look the cells up in cache',d:'Nine Redis lookups of <code>geohash:9q8yym</code> and neighbors return business ids. Popular areas are almost always cached.',p:'9 keys'},
+{e:['s4'],t:'On a miss, read a replica',d:'<code>SELECT business_id FROM geohash_index WHERE geohash IN (…)</code>, nine primary-key lookups, then cache the result.',p:'query'},
+{e:['-s2','-s1'],n:['lbs','lb','user'],t:'Filter, rank, return',d:'Drop candidates outside the exact radius, rank by distance and rating, fetch details from <code>business:{id}</code> keys, and return a page.',p:'results'},
+{e:['w1','w2','w3'],t:'An owner updates the business',d:'Writes go to the business service and the primary database only.',p:'PUT'},
+{e:['w4','w5'],t:'Replicas catch up',d:'Asynchronous replication. A few seconds of lag doesn\'t matter for this product.',p:'WAL'},
+{e:['w6'],t:'The cache is refreshed',d:'Changes become searchable once cell lists are rebuilt, often in a nightly job.',p:'refresh'}],
+cap:'The read path scales out with stateless servers, replicas and cache; the write path stays small.'});
+
+/* ---------- geohash ---------- */
+const B32='0123456789bcdefghjkmnpqrstuvwxyz';
+function gh(lat,lng,prec){let la=[-90,90],lo=[-180,180],h='',bit=0,ch=0,even=true,bits='';
+  while(h.length<prec){const r=even?lo:la,v=even?lng:lat,m=(r[0]+r[1])/2;if(v>=m){ch=ch*2+1;r[0]=m;bits+='1'}else{ch=ch*2;r[1]=m;bits+='0'}even=!even;if(++bit===5){h+=B32[ch];bit=0;ch=0}}
+  return{h,la,lo,bits}}
+const CITIES=[['San Francisco',37.7793,-122.4192],['London',51.5072,-0.1276],['Bengaluru',12.9716,77.5946],['Tokyo',35.6762,139.6503],['São Paulo',-23.5505,-46.6333]];
+const RADII=[0.25,0.5,1,2,5,20];
+let city=0;
+$('#g-cities').innerHTML=CITIES.map((c,i)=>`<button class="tb" type="button" data-c="${i}" aria-pressed="${i===0}">${esc(c[0])}</button>`).join('');
+$('#g-cities').addEventListener('click',e=>{const b=e.target.closest('[data-c]');if(!b)return;city=+b.dataset.c;$$('[data-c]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));geo()});
+const autoP=r=>r<=0.3?7:r<=0.6?6:r<=2.4?5:r<=20?4:4;
+const rng=s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+function geo(){
+  const r=RADII[+$('#g-r').value];if($('#g-auto').checked)$('#g-prec').value=autoP(r);const p=+$('#g-prec').value;
+  $('#g-rv').textContent=r<1?r*1000+' m':r+' km';$('#g-precv').textContent=p;
+  const [nm,lat,lng]=CITIES[city],c=gh(lat,lng,p),hD=c.la[1]-c.la[0],wD=c.lo[1]-c.lo[0],cos=Math.cos(lat*Math.PI/180),cwKm=wD*111.32*cos,chKm=hD*110.57;
+  const fK=v=>v<1?Math.round(v*1000)+' m':v.toFixed(v<10?2:1)+' km';
+  $('#g-hash').textContent=c.h;$('#g-dim').textContent=`cell ≈ ${fK(cwKm)} × ${fK(chKm)}`;
+  // bits
+  let html='';for(let i=0;i<p;i++){const g=c.bits.slice(i*5,i*5+5);html+=`<span class="grp">${[...g].map((b,j)=>`<span class="${(i*5+j)%2?'la':'lo'}">${b}</span>`).join('')}<b>${c.h[i]}</b></span>`}
+  $('#g-bits').innerHTML=html;
+  // 5x5 area, 3x3 searched
+  const minLo=c.lo[0]-2*wD,maxLa=c.la[1]+2*hD,W=5*cwKm,H=5*chKm,sc=520/Math.max(W,H),SW=W*sc,SH=H*sc,pad=10;
+  const X=lo=>pad+(lo-minLo)*111.32*cos*sc,Y=la=>pad+(maxLa-la)*110.57*sc;
+  let s=`<svg viewBox="0 0 ${SW+2*pad} ${SH+2*pad}" role="img" aria-label="Geohash cell ${c.h} and neighbors">`;
+  for(let i=0;i<5;i++)for(let j=0;j<5;j++){const cl=minLo+i*wD,ct=maxLa-j*hD,inner=i>0&&i<4&&j>0&&j<4,ctr=i===2&&j===2;
+    const code=gh(ct-hD/2,cl+wD/2,p).h;s+=`<rect class="${ctr?'cellc':inner?'cell9':'cellr'}" x="${X(cl)}" y="${Y(ct)}" width="${wD*111.32*cos*sc}" height="${hD*110.57*sc}"/>`;
+    if(inner)s+=`<text class="gl" x="${X(cl)+5}" y="${Y(ct)+14}">${code}</text>`}
+  const R=rng([...c.h].reduce((a,ch)=>a*31+ch.charCodeAt(0),7));let cand=0,res=0,tot=90;
+  const ux=X(lng),uy=Y(lat);
+  s+=`<circle class="rad" cx="${ux}" cy="${uy}" r="${Math.min(r*sc,4000)}"/>`;
+  for(let k=0;k<tot;k++){const bl=minLo+R()*5*wD,ba=maxLa-R()*5*hD,inn=bl>=c.lo[0]-wD&&bl<c.lo[1]+wD&&ba>=c.la[0]-hD&&ba<c.la[1]+hD;
+    const dk=Math.hypot((bl-lng)*111.32*cos,(ba-lat)*110.57),hit=inn&&dk<=r;if(inn)cand++;if(hit)res++;
+    s+=`<circle cx="${X(bl)}" cy="${Y(ba)}" r="4.5" fill="${hit?'#12a51f':inn?'#fff':'rgba(15,15,15,.15)'}" stroke="${hit?'#0F0F0F':inn?'#1018EB':'none'}" stroke-width="1.3"/>`}
+  s+=`<circle cx="${ux}" cy="${uy}" r="7" fill="#0F0F0F"/><circle cx="${ux}" cy="${uy}" r="3" fill="#83FF89"/></svg>`;
+  $('#g-svg').innerHTML=s;
+  const cover=r*2<=Math.min(cwKm,chKm)*3;
+  $('#g-kv').innerHTML=[[c.h,'Geohash'],[cand,'Candidates read'],[res,'Within radius'],[cover?'Yes':'No','Radius fits in 9 cells']].map(([v,l])=>`<div><b style="${v===c.h?'font-family:var(--fm);font-size:20px':''}">${v}</b><span>${l}</span></div>`).join('');
+}
+['g-prec','g-r','g-auto'].forEach(i=>$('#'+i).addEventListener('input',()=>{if(i==='g-prec')$('#g-auto').checked=false;geo()}));geo();
+
+/* ---------- quadtree ---------- */
+let pts=[],seedQ=11;
+function city2(){const R=rng(seedQ++);pts=[];const cl=[[.3,.35,.08,70],[.7,.6,.05,50],[.55,.25,.12,30]];cl.forEach(([x,y,s,n])=>{for(let i=0;i<n;i++){const a=R()*6.283,d=Math.sqrt(R())*s;pts.push([Math.min(.999,Math.max(0,x+Math.cos(a)*d)),Math.min(.999,Math.max(0,y+Math.sin(a)*d))])}});for(let i=0;i<25;i++)pts.push([R(),R()])}
+function qt(){const k=+$('#q-k').value;$('#q-kv').textContent=k;let leaves=0,maxD=0,rects='';
+  const build=(x,y,s,P,d)=>{if(P.length<=k||d>=8){leaves++;maxD=Math.max(maxD,d);rects+=`<rect x="${x*480}" y="${y*480}" width="${s*480}" height="${s*480}" fill="${P.length?`rgba(16,24,235,${Math.min(.22,P.length/k*.18)})`:'none'}" stroke="#1018EB" stroke-width="${d<2?1.4:.8}" stroke-opacity=".7"/>`;return}
+    const h=s/2;[[x,y],[x+h,y],[x,y+h],[x+h,y+h]].forEach(([a,b])=>build(a,b,h,P.filter(p=>p[0]>=a&&p[0]<a+h&&p[1]>=b&&p[1]<b+h),d+1))};
+  build(0,0,1,pts,0);
+  $('#q-svg').innerHTML=`<svg viewBox="-2 -2 484 484" style="width:100%;height:auto;display:block;background:#fff;border:1px solid var(--rule)" role="img" aria-label="Quadtree with ${leaves} leaves">${rects}${pts.map(p=>`<circle cx="${p[0]*480}" cy="${p[1]*480}" r="2.6" fill="#0F0F0F"/>`).join('')}</svg>`;
+  $('#q-h').textContent=`${pts.length} businesses · ${leaves} leaves · depth ${maxD}`}
+$('#q-k').addEventListener('input',qt);
+$('#q-new').addEventListener('click',()=>{city2();qt()});
+$('#q-svg').addEventListener('click',e=>{const sv=$('svg',$('#q-svg'));if(!sv)return;const b=sv.getBoundingClientRect(),x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height,R=rng(Date.now()|0);
+  for(let i=0;i<25;i++){const a=R()*6.283,d=Math.sqrt(R())*.05;pts.push([Math.min(.999,Math.max(0,x+Math.cos(a)*d)),Math.min(.999,Math.max(0,y+Math.sin(a)*d))])}qt()});
+city2();qt();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:540,minw:900,label:{aws:'Proximity service on AWS',az:'Proximity service on Azure'},
+regions:[{x:610,y:180,w:200,h:330,t:'Database cluster'}],
+nodes:{user:{x:60,y:140,k:'user',any:['Maya','searching']},owner:{x:60,y:400,k:'user',any:['Owner','ramen shop']},
+lb:{x:225,y:270,w:150,k:'svc',aws:['ALB','path rules','Application Load Balancer with path-based routing'],az:['App Gateway','path rules','Azure Application Gateway with path-based routing'],r:'Load balancer',n:'/search/nearby and /businesses/{id} go to different services.'},
+lbs:{x:450,y:140,w:170,k:'svc',aws:['ECS Fargate','LBS · auto scaling','Amazon ECS on AWS Fargate'],az:['Container Apps','LBS · scale rules','Azure Container Apps'],r:'Location-based service',n:'Stateless; scales with search traffic.'},
+biz:{x:450,y:400,w:170,k:'svc',aws:['ECS Fargate','business service','Amazon ECS on AWS Fargate'],az:['Container Apps','business service','Azure Container Apps'],r:'Business service',n:'Small; handles owner edits and detail pages.'},
+cache:{x:710,y:70,w:180,k:'db',aws:['ElastiCache','geohash → ids','Amazon ElastiCache for Valkey'],az:['Managed Redis','geohash → ids','Azure Managed Redis'],r:'Cache',n:'Cell lists and hot business details.'},
+rep:{x:710,y:250,w:160,k:'db',aws:['Aurora readers','3 replicas','Aurora PostgreSQL reader endpoint (3 Aurora Replicas)'],az:['Read replicas','3 replicas','Azure Database for PostgreSQL flexible server read replicas'],r:'Replicas',n:'Serve LBS reads.'},
+pri:{x:710,y:430,w:160,k:'db',aws:['Aurora writer','primary','Aurora PostgreSQL writer instance'],az:['Flexible server','primary','Azure Database for PostgreSQL flexible server (primary)'],r:'Primary',n:'All writes go here.'},
+job:{x:960,y:250,w:170,k:'svc',aws:['ECS task','nightly · Scheduler','ECS scheduled task started by EventBridge Scheduler'],az:['Container Apps job','nightly','Azure Container Apps job on a schedule'],r:'Nightly refresh',n:'Rebuilds cell lists in the cache.'}},
+edges:{s1:{a:'user',b:'lb',t:'lat, lng, 500 m',lx:44,ly:-6},s2:{a:'lb',b:'lbs',t:'/search/nearby',lx:-40,ly:-6},s3:{a:'lbs',b:'cache',t:'9 cells',ly:-10},s4:{a:'lbs',b:'rep',t:'miss',lx:-6,ly:-12},
+w1:{a:'owner',b:'lb',t:'new hours',lx:40,ly:6},w2:{a:'lb',b:'biz',t:'/businesses/{id}',lx:-46,ly:6},w3:{a:'biz',b:'pri',t:'write',ly:-12},w4:{a:'pri',b:'rep',t:'replicate',lx:44},
+j1:{a:'job',b:'rep',t:'read',ly:-12},j2:{a:'job',b:'cache',t:'cell lists',lx:30}},
+steps:[{e:['s1','s2'],t:'1. Maya searches',d:'Maya\'s app sends <code>GET /search/nearby?lat=37.779&amp;lng=-122.419&amp;radius=500</code>. {lb} matches the path and sends it to one of the {lbs} tasks.',p:'500 m'},
+{e:[],n:['lbs'],t:'2. Point to cells',d:'For 500 meters the LBS uses 6-character geohashes, cells of about 1 by 0.6 km at San Francisco\'s latitude. It works out Maya\'s cell, <code>9q8yym</code>, and its 8 neighbors.'},
+{e:['s3'],t:'3. Check the cache',d:'Nine lookups in {cache}. Seven cells are cached from earlier searches; two are not.',p:'9 keys'},
+{e:['s4'],t:'4. Misses go to a replica',d:'For the two missing cells, the LBS queries {rep}: <code>SELECT business_id FROM geohash_index WHERE geohash IN (…)</code>. It caches what comes back.',p:'2 cells'},
+{e:['-s2','-s1'],t:'5. Filter and return',d:'The LBS drops places outside the exact 500 meters, ranks the rest by distance and rating, adds names and hours from the cache, and returns the first 20 to Maya.',p:'20 results'},
+{e:['w1','w2','w3'],t:'6. An owner edits',d:'The owner of a ramen shop changes the closing time. <code>PUT /businesses/{id}</code> goes through {lb} to {biz}, which writes to {pri}.',p:'PUT'},
+{e:['w4'],t:'7. Replicas catch up',d:'{pri} replicates the change to {rep}. A detail page read a moment later may still show the old hours; that is acceptable here.',p:'WAL'},
+{e:['j1','j2'],t:'8. Nightly refresh',d:'{job} runs at night, reads the geohash index from {rep}, and rebuilds the cell lists in {cache}. New and moved businesses show up in search after this.',p:'refresh'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

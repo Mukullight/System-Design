@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database index data structures</title>
+<meta name="description" content="Skiplist, hash index, SSTable, LSM tree, B-tree, inverted index, suffix tree and R-tree: how each finds data fast. Includes a working LSM tree, an inverted-index builder and a B-tree height calculator.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.lsm{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.tbl{border:1px solid var(--rule-strong);background:#fff;margin:0 0 8px;font:12.5px/1.5 var(--fm)}
+.tbl .th{display:flex;justify-content:space-between;padding:4px 8px;background:var(--soft);border-bottom:1px solid var(--rule);font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.tbl .kv2{display:flex;flex-wrap:wrap;gap:4px;padding:6px 8px;min-height:30px}
+.tbl .kv2 span{padding:1px 6px;background:var(--tint);border:1px solid rgba(16,24,235,.2)}
+.tbl .kv2 span.t{background:#FFE7E7;border-color:rgba(229,36,43,.3);text-decoration:line-through}
+.tbl .kv2 span.hit{background:var(--green);border-color:var(--ink)}
+.tbl.mem{border-color:var(--blue)}
+.tbl.skip{opacity:.45}
+.tbl.look{outline:2px solid var(--green);outline-offset:1px}
+.docs textarea{width:100%;min-height:150px;font:14px/1.6 var(--fm);padding:10px 12px;border:1.5px solid var(--rule-strong);border-radius:0;resize:vertical}
+mark{background:var(--green);padding:0 2px}
+@media(max-width:760px){.lsm{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body data-root="../" data-post="database-indexes">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>45</span></nav>
+<h1>Database index data structures</h1>
+<p class="lead">Which data structure should a database index use? The original post says it depends on the use case. Data can be indexed in memory or on disk, and the data format and the read and write patterns matter too. It then lists eight structures, with where each one lives and what it is good for. This page goes through the eight, and the walkthrough follows a write and a read through an LSM tree, which the post sums up as a skiplist plus SSTables.</p>
+<div class="meta"><span class="chip">20 min read</span><span class="chip">LSM walkthrough</span><span class="chip">LSM, inverted-index and B-tree simulators</span><a class="chip" href="https://blog.bytebytego.com/p/8-data-structures-that-power-your">Original post · Jan 23, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="eight"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The eight</p>
+<h2 id="structures" data-toc="Eight structures at a glance">Eight structures at a glance</h2>
+<p class="lead">The post's table gives each structure a use case and a short note. The cards keep that note first and add how the structure works and where you meet it.</p>
+<div class="cols">
+<div class="card"><span class="label">In memory · ordered</span><h4>Skiplist</h4><p>A common in-memory index, used in Redis. It is a sorted linked list with extra levels of "express lanes": each node is promoted to the next level with probability ½, which gives O(log n) search, insert and range scans without rebalancing. Redis sorted sets use it, and so do many LSM memtables.</p></div>
+<div class="card"><span class="label">In memory · exact key</span><h4>Hash index</h4><p>The post calls it the most common in-memory index: an implementation of the "Map" (or "Collection") data structure. Key → location, O(1) lookups, no ranges. Bitcask keeps a hash of every key in memory pointing into append-only log files.</p></div>
+<div class="card"><span class="label">On disk · immutable</span><h4>SSTable</h4><p>An immutable, on-disk "Map". The post's figure shows an index file of key, offset and length pointing into a data file. Real SSTables sort the keys and add a sparse index and a Bloom filter. The post notes it is seldom used alone: it is the disk half of an LSM tree.</p></div>
+<div class="card"><span class="label">Memory + disk</span><h4>LSM tree</h4><p>Skiplist + SSTable, in the post's words, and built for high write throughput. Writes land in an in-memory memtable (plus a write-ahead log) and are flushed to SSTables, which are merged in the background. That compaction on disk can hurt performance while it runs. RocksDB, Cassandra, LevelDB, ScyllaDB.</p></div>
+<div class="card"><span class="label">On disk</span><h4>B-tree / B+tree</h4><p>The most popular database index, according to the post: disk-based, with consistent read and write performance. A wide, shallow tree of fixed-size pages updated in place. Three or four page reads find any row among billions. The default index in PostgreSQL, MySQL InnoDB, SQLite.</p></div>
+<div class="card"><span class="label">Searching documents</span><h4>Inverted index</h4><p>Used to index documents in search engines such as Lucene. Word → list of documents containing it; intersect the lists to answer "all these words". The post's figure indexes "is", "today" and "my" across three short sentences. Elasticsearch, OpenSearch and Postgres GIN work the same way.</p></div>
+<div class="card"><span class="label">Searching strings</span><h4>Suffix tree</h4><p>For string pattern search, such as matching a suffix. It is a compressed trie of every suffix of a string; the post's figure draws the one for "bytebytego". It finds any pattern of length m in O(m). Memory-hungry; suffix arrays are the compact cousin. Used in genome search and some full-text engines.</p></div>
+<div class="card"><span class="label">Multi-dimensional shapes</span><h4>R-tree</h4><p>For searching shapes in two or more dimensions, such as finding the nearest neighbor. It groups shapes into nested bounding rectangles and answers "what's in this box" and nearest-neighbor queries. PostGIS (GiST), SQLite R*Tree.</p></div>
+</div>
+<table class="stack" style="margin-top:20px"><thead><tr><th>Structure</th><th>Point lookup</th><th>Range scan</th><th>Writes</th><th>Lives in</th></tr></thead><tbody>
+<tr><td>Hash index</td><td>O(1)</td><td>No</td><td>Fast</td><td>Memory</td></tr>
+<tr><td>Skiplist</td><td>O(log n)</td><td>Yes</td><td>Fast</td><td>Memory</td></tr>
+<tr><td>B+tree</td><td>O(log<sub>f</sub> n) pages</td><td>Yes, leaves linked</td><td>Random in-place writes</td><td>Disk</td></tr>
+<tr><td>LSM tree</td><td>Check several levels</td><td>Yes, merge levels</td><td>Very fast, sequential</td><td>Memory + disk</td></tr>
+<tr><td>Inverted index</td><td>By term</td><td>By term order</td><td>Batch-friendly</td><td>Disk + cache</td></tr>
+<tr><td>R-tree</td><td>By region</td><td>Spatial ranges</td><td>Moderate</td><td>Disk</td></tr>
+</tbody></table>
+<div class="callout"><span class="label">The post's closing question</span><p>The post says the list isn't complete and asks readers what the difference is between a "reverse index" and an "inverted index". An inverted index maps content, such as words, to the records that contain it. A reverse key index, as Oracle uses the term, is an ordinary B-tree index that stores each key's bytes in reverse, so that rising keys like order IDs spread across leaf blocks instead of all landing on the last one. People also say "reverse index" loosely when they mean an inverted index.</p></div>
+</div></section>
+
+<section class="sec soft" id="lsm"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lsm-lab" data-toc="LSM tree lab">LSM tree lab</h2>
+<p class="lead">The memtable holds 4 keys. When it fills, it's flushed as an immutable SSTable to level 0. When L0 has 3 tables, they're merged with L1: newer values win and deletes (tombstones) are dropped. Reads check the newest data first and use Bloom filters to skip tables.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">LSM tree · memtable 4 · L0 limit 3</span><span id="l-st" class="st wait">Empty</span></div>
+<div class="sim-b">
+<div class="ctl">
+<input type="text" id="l-k" value="cat" aria-label="Key" style="width:110px;font-family:var(--fm)">
+<input type="text" id="l-v" value="7" aria-label="Value" style="width:80px;font-family:var(--fm)">
+<button class="tb pri" id="l-put" type="button">PUT</button><button class="tb" id="l-get" type="button">GET</button><button class="tb" id="l-del" type="button">DELETE</button>
+<span class="gap"></span><button class="tb" id="l-rnd" type="button">5 random PUTs</button><button class="tb" id="l-cmp" type="button">Compact now</button><button class="tb" id="l-rst" type="button">Reset</button></div>
+<div class="lsm"><div><span class="label">Memory</span><div id="l-mem"></div></div><div><span class="label">Disk · L0 (newest first)</span><div id="l-l0"></div></div><div><span class="label">Disk · L1</span><div id="l-l1"></div></div></div>
+<div class="kv" id="l-kv"></div>
+<div class="log" id="l-log" style="max-height:170px"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="btree"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>B-trees</p>
+<h2 id="btree-height" data-toc="Why B-trees are shallow">Why B-trees are shallow</h2>
+<p>A B+tree node is a whole disk page (usually 8 or 16 KB) holding hundreds of keys and child pointers. With a fanout of a few hundred, each level multiplies reach by a few hundred: a few levels cover billions of rows. The top levels are hot and stay cached in memory, so a lookup often costs one or two real disk reads.</p>
+<p>Updates happen in place: find the leaf, change it, split it when full. That's random I/O and write amplification from rewriting whole pages, the price paid for predictable reads.</p>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">B+tree height</span><span class="label" id="b-h"></span></div>
+<div class="sim-b">
+<label class="rng" for="b-n">Rows <b id="b-nv"></b><input type="range" id="b-n" min="3" max="12" step="0.5" value="9"></label>
+<label class="rng" for="b-p">Page size <b id="b-pv"></b><input type="range" id="b-p" min="0" max="3" value="2"></label>
+<label class="rng" for="b-k">Key size <b id="b-kv"></b><input type="range" id="b-k" min="4" max="64" step="4" value="8"></label>
+<div class="kv" id="b-out"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="inverted"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="inverted-lab" data-toc="Inverted index builder">Inverted index builder</h2>
+<p class="lead">The three documents are the ones in the post's figure. Edit them (one per line). Each is split into lowercase words, common stop words are dropped, and every remaining term gets a posting list of the documents that contain it. A query intersects (AND) or unions (OR) the lists.</p>
+<div class="sim docs">
+<div class="sim-h"><span class="label">Documents</span><span class="label" id="i-h"></span></div>
+<div class="sim-b">
+<div class="cols">
+<div><textarea id="i-docs" aria-label="Documents, one per line">My name is Alex.
+What day is today?
+I bought a book today.</textarea>
+<div class="ctl" style="margin-top:10px"><input type="text" id="i-q" value="is today" aria-label="Search query" style="flex:1;font-family:var(--fm)"><button class="tb" data-m="and" aria-pressed="true" type="button">AND</button><button class="tb" data-m="or" aria-pressed="false" type="button">OR</button></div>
+<div id="i-res"></div></div>
+<div><span class="label">Posting lists</span><table class="stack"><thead><tr><th>Term</th><th>Documents</th></tr></thead><tbody id="i-tab"></tbody></table></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="choose"><div class="in cols">
+<div>
+<p class="eyebrow"><span class="tri"></span>Choosing</p>
+<h2 id="which-index" data-toc="Which index for which query">Which index for which query</h2>
+<table class="stack"><thead><tr><th>Question</th><th>Reach for</th></tr></thead><tbody>
+<tr><td>Get the row with id = 42</td><td>B+tree primary key, or hash</td></tr>
+<tr><td>Orders from last week, sorted</td><td>B+tree on created_at</td></tr>
+<tr><td>100k writes/s of events or metrics</td><td>LSM tree (RocksDB, Cassandra)</td></tr>
+<tr><td>Leaderboard: top 10 by score</td><td>Skiplist (Redis sorted set)</td></tr>
+<tr><td>Posts containing "kafka" and "latency"</td><td>Inverted index</td></tr>
+<tr><td>Restaurants within 2 km</td><td>R-tree or geohash (see <a href="proximity-service.html">proximity service</a>)</td></tr>
+<tr><td>All log lines containing a substring</td><td>Suffix array, or n-gram inverted index</td></tr>
+</tbody></table>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Costs</p>
+<h3 style="margin-top:0">Every index has a bill</h3>
+<ul>
+<li><b>Write amplification:</b> each insert updates every index on the table.</li>
+<li><b>Space:</b> indexes can be larger than the data.</li>
+<li><b>Read amplification</b> in LSM trees: a miss may check several levels (Bloom filters help).</li>
+<li><b>Space amplification</b> in LSM trees: old versions linger until compaction.</li>
+<li><b>Selectivity:</b> an index on a boolean column rarely helps; the planner scans instead.</li>
+</ul>
+<div class="callout"><span class="label">Composite indexes</span><p>An index on <code>(user_id, created_at)</code> serves "this user's recent orders" perfectly, and "all orders by date" not at all. Column order follows the leftmost-prefix rule.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">You rarely pick an index structure in the abstract. You pick a managed service, or an index type inside one, for each kind of question your app asks. The example is a bookstore app (the post's figure has someone buying a book) and one customer, Mia, whose visit touches six of the eight structures.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>One database, several structures.</b> PostgreSQL alone offers B-tree (the default), hash, GiST, GIN and BRIN indexes; <code>CREATE INDEX … USING gist</code> picks the structure. The same holds on Aurora PostgreSQL and Azure Database for PostgreSQL.</li>
+<li><b>Redis is two of the eight.</b> Its keyspace is a hash table, and a sorted set with more than 128 members is a skiplist plus a hash table. Valkey, which ElastiCache now offers, keeps the same structures.</li>
+<li><b>Amazon Keyspaces.</b> It speaks the Cassandra API without running Cassandra, and AWS doesn't document its storage engine. If you want an LSM tree you can tune, run Cassandra or ScyllaDB on EC2. Azure's managed instance runs real Cassandra.</li>
+<li><b>Suffix trees.</b> No mainstream managed database exposes one. The last rows of the table list what covers suffix and substring search instead.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Expect to compare B-trees and LSM trees by read, write and space amplification, then name the structure for each kind of query.</p></div>
+<ol class="steps">
+<li><p>B-tree: in-place pages, predictable reads, random writes.</p></li>
+<li><p>LSM: memtable + WAL + SSTables + compaction; sequential writes.</p></li>
+<li><p>Bloom filters cut LSM read cost on misses.</p></li>
+<li><p>Inverted index for text; R-tree or geohash for space.</p></li>
+<li><p>Indexes cost writes and space; pick by query pattern.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why are LSM writes faster than B-tree writes?</summary><div><p>An LSM write appends to a log and inserts into memory; flushes and compactions write large sorted files sequentially. A B-tree write modifies a page in place on disk, which means random I/O and rewriting a whole page for a small change.</p></div></details>
+<details class="qa"><summary>What does a Bloom filter answer, and how can it be wrong?</summary><div><p>"Is this key possibly in this SSTable?" It can say "maybe" for a key that isn't there (false positive), but never "no" for a key that is. A "no" lets the read skip the file.</p></div></details>
+<details class="qa"><summary>How does an LSM tree delete a key?</summary><div><p>It writes a tombstone: a marker saying "deleted". Older values stay in lower levels until compaction merges them with the tombstone and drops both.</p></div></details>
+<details class="qa"><summary>Fanout 500, one billion rows. How tall is the B+tree?</summary><div><p>500² = 250,000; 500³ = 125 million; 500⁴ = 62.5 billion. So 4 levels, and the top 2–3 are usually cached.</p></div></details>
+<details class="qa"><summary>Why can't a hash index answer <code>WHERE price BETWEEN 10 AND 20</code>?</summary><div><p>Hashing scatters neighboring keys randomly, so there's no order to scan. Range queries need an ordered structure such as a B-tree or skiplist.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/8-data-structures-that-power-your">“8 Data Structures That Power Your Databases”</a> (Jan 23, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:500,minw:820,label:'Write and read paths in an LSM tree',
+regions:[{x:200,y:20,w:300,h:330,t:'Memory'},{x:560,y:20,w:430,h:460,t:'Disk',fill:1}],
+nodes:{w:{x:80,y:110,k:'app',w:120,t:'PUT k = v'},r:{x:80,y:420,k:'app',w:120,t:'GET k'},
+mem:{x:350,y:110,w:200,k:'svc',t:'Memtable',s:'skiplist, sorted'},imm:{x:350,y:260,w:200,t:'Immutable memtable',s:'being flushed'},
+wal:{x:660,y:80,w:150,k:'doc',t:'Write-ahead log'},l0:{x:790,y:210,w:220,k:'db',t:'L0 SSTables',s:'overlapping, newest first'},l1:{x:790,y:330,w:220,k:'db',t:'L1 SSTables',s:'sorted, non-overlapping'},l2:{x:790,y:440,w:220,h:54,k:'db',t:'L2 …',s:'10× bigger each level'},
+bloom:{x:350,y:420,w:200,k:'dark',t:'Bloom filters',s:'one per SSTable'}},
+edges:{a1:{a:'w',b:'wal',c:-60,t:'append',lx:20,ly:-8},a2:{a:'w',b:'mem',t:'insert'},a3:{a:'mem',b:'imm',t:'full → freeze',lx:52},a4:{a:'imm',b:'l0',t:'flush',ly:-12},a5:{a:'l0',b:'l1',t:'compact',lx:44},a6:{a:'l1',b:'l2',t:'compact',lx:44},
+g1:{a:'r',b:'mem',c:120,t:'1 · memtable',lx:-100,ly:22},g2:{a:'r',b:'bloom',t:'2 · may contain?',ly:-12},g3:{a:'bloom',b:'l0',t:'maybe',lx:-20,ly:-10},g4:{a:'bloom',b:'l1',t:'maybe',ly:12}},
+steps:[{e:['a1'],t:'Log the write',d:'Every write is appended to the write-ahead log first: a sequential write that survives a crash.',p:'k=v'},
+{e:['a2'],t:'Insert into the memtable',d:'An in-memory skiplist keeps keys sorted. The write is acknowledged now, with no random disk I/O.',p:'k=v'},
+{e:['a3'],t:'Freeze a full memtable',d:'At a size limit (say 64 MB) the memtable becomes immutable and a fresh one takes new writes.',p:'64 MB'},
+{e:['a4'],t:'Flush to an SSTable',d:'The frozen memtable is written out in key order as one SSTable file with a sparse index and a Bloom filter. The WAL segment can be deleted.',p:'flush'},
+{e:['a5','a6'],t:'Compaction in the background',d:'Overlapping files are merge-sorted into the next level. Newer values replace older ones; tombstones drop deleted keys.',p:'merge'},
+{e:['g1'],t:'A read checks memory first',d:'The newest value of any key is in the memtable if it was written recently.',p:'k?'},
+{e:['g2','g3','g4'],t:'Then disk, newest to oldest',d:'For each SSTable, the Bloom filter says "definitely not here" or "maybe". Only the "maybe" files are read, using their sparse index.',p:'k?'}],
+cap:'An LSM tree is the post\'s skiplist plus SSTables. Writes are sequential; reads may touch several places, and Bloom filters keep that cheap.'});
+
+/* LSM */
+const CAP=4,L0MAX=3,TOMB='✕';let mem=new Map(),L0=[],L1=[],puts=0,diskW=0,last=null;
+const lg=h=>{const l=$('#l-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+const sorted=m=>[...m.entries()].sort((a,b)=>a[0]<b[0]?-1:1);
+function tbl(name,entries,cls,hitK){return `<div class="tbl ${cls||''}"><div class="th"><span>${name}</span><span>${entries.length} keys</span></div><div class="kv2">${entries.map(([k,v])=>`<span class="${v===TOMB?'t':''}${k===hitK?' hit':''}">${esc(k)}=${esc(v)}</span>`).join('')||'<span style="background:none;border:0;color:var(--muted)">empty</span>'}</div></div>`}
+function draw(look){const L=look||{};
+  $('#l-mem').innerHTML=tbl('memtable',sorted(mem),'mem'+(L.mem?' look':''),L.hit==='mem'?L.k:null);
+  $('#l-l0').innerHTML=L0.map((t,i)=>tbl('SSTable '+t.id,t.e,(L.skip&&L.skip.includes('0-'+i)?'skip':'')+(L.read&&L.read.includes('0-'+i)?' look':''),L.hit==='0-'+i?L.k:null)).join('')||tbl('—',[]);
+  $('#l-l1').innerHTML=L1.length?tbl('L1 run',L1,(L.skip&&L.skip.includes('1')?'skip':'')+(L.read&&L.read.includes('1')?' look':''),L.hit==='1'?L.k:null):tbl('—',[]);
+  const tot=L0.reduce((a,t)=>a+t.e.length,0)+L1.length;
+  $('#l-kv').innerHTML=[[puts,'Writes by you'],[diskW,'Entries written to disk'],[puts?(diskW/puts).toFixed(2)+'×':'–','Write amplification'],[L0.length+(L1.length?1:0),'SSTables on disk']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const s=$('#l-st');s.className='st '+(mem.size+tot?'ok':'wait');s.textContent=mem.size+tot?`${mem.size} in memory · ${tot} on disk`:'Empty'}
+let sid=0;
+function flush(){if(!mem.size)return;const e=sorted(mem);L0.unshift({id:++sid,e,keys:new Set(e.map(x=>x[0]))});diskW+=e.length;lg(`<span class="b">flush</span> memtable → SSTable ${sid} (${e.length} keys, sorted)`);mem.clear();if(L0.length>=L0MAX)compact()}
+function compact(){if(!L0.length&&!L1.length)return;const m=new Map(L1);for(let i=L0.length-1;i>=0;i--)L0[i].e.forEach(([k,v])=>m.set(k,v));
+  const before=L0.reduce((a,t)=>a+t.e.length,0)+L1.length;const out=sorted(m).filter(([k,v])=>v!==TOMB);diskW+=out.length;
+  lg(`<span class="y">compact</span> ${L0.length} L0 tables + L1 (${before} entries) → L1 (${out.length}); duplicates and tombstones dropped`);L0=[];L1=out;}
+function put(k,v){if(!k)return;mem.set(k,v);puts++;lg(`<span class="d">WAL</span> append ${esc(k)}=${esc(v)}  ·  memtable insert`);if(mem.size>=CAP)flush();draw()}
+$('#l-put').addEventListener('click',()=>put($('#l-k').value.trim(),$('#l-v').value.trim()||'1'));
+$('#l-del').addEventListener('click',()=>{const k=$('#l-k').value.trim();if(!k)return;mem.set(k,TOMB);puts++;lg(`<span class="r">tombstone</span> ${esc(k)} (old values stay until compaction)`);if(mem.size>=CAP)flush();draw()});
+$('#l-get').addEventListener('click',()=>{const k=$('#l-k').value.trim(),skip=[],read=[];let hit=null,v;
+  if(mem.has(k)){hit='mem';v=mem.get(k)}else{for(let i=0;i<L0.length&&!hit;i++){if(!L0[i].keys.has(k)){skip.push('0-'+i);continue}read.push('0-'+i);const f=L0[i].e.find(x=>x[0]===k);if(f){hit='0-'+i;v=f[1]}}
+    if(!hit&&L1.length){const f=L1.find(x=>x[0]===k);if(f){read.push('1');hit='1';v=f[1]}else skip.push('1')}}
+  lg(`<span class="b">GET ${esc(k)}</span> → ${hit?(v===TOMB?'<span class="r">not found (tombstone)</span>':`<span class="g">${esc(v)}</span>`):'<span class="r">not found</span>'}  · memtable${skip.length?`, Bloom skipped ${skip.length} table(s)`:''}${read.length?`, read ${read.length}`:''}`);draw({mem:true,skip,read,hit,k})});
+const W=['ant','bee','cat','dog','eel','fox','gnu','hen','ibis','jay','kiwi','lark','mole','newt','owl','pig'];
+$('#l-rnd').addEventListener('click',()=>{for(let i=0;i<5;i++)put(W[Math.floor(Math.random()*W.length)],String(Math.floor(Math.random()*90+10)))});
+$('#l-cmp').addEventListener('click',()=>{flush();compact();draw()});
+$('#l-rst').addEventListener('click',()=>{mem.clear();L0=[];L1=[];puts=0;diskW=0;sid=0;$('#l-log').innerHTML='';draw()});
+draw();
+
+/* B+tree height */
+const PG=[4096,8192,16384,65536];
+function bt(){const n=Math.pow(10,+$('#b-n').value),pg=PG[+$('#b-p').value],ks=+$('#b-k').value,f=Math.floor(pg/(ks+8)),h=Math.max(1,Math.ceil(Math.log(n)/Math.log(f)));
+  const fmtN=x=>x>=1e9?(x/1e9).toFixed(x<1e10?1:0)+'B':x>=1e6?(x/1e6).toFixed(1)+'M':x>=1e3?(x/1e3).toFixed(1)+'k':Math.round(x);
+  $('#b-nv').textContent=fmtN(n);$('#b-pv').textContent=pg/1024+' KB';$('#b-kv').textContent=ks+' bytes + 8-byte pointer';
+  const inner=Math.ceil(n/f/f),cached=Math.max(0,h-2);
+  $('#b-out').innerHTML=[[f,'Fanout per page'],[h,'Levels'],[h,'Page reads, cold'],[Math.max(1,h-cached),'Reads with top levels cached']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#b-h').textContent=`${fmtN(n)} rows`}
+['b-n','b-p','b-k'].forEach(i=>$('#'+i).addEventListener('input',bt));bt();
+
+/* inverted index */
+const STOP=new Set('the a an to and or of for in on over make are with by'.split(' '));let mode='and';
+const toks=s=>s.toLowerCase().match(/[a-z0-9]+/g)||[];
+$$('[data-m]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.m;$$('[data-m]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));inv()}));
+function inv(){const docs=$('#i-docs').value.split('\n').map(s=>s.trim()).filter(Boolean),idx=new Map();
+  docs.forEach((d,i)=>new Set(toks(d).filter(t=>!STOP.has(t))).forEach(t=>{if(!idx.has(t))idx.set(t,[]);idx.get(t).push(i+1)}));
+  const qt=toks($('#i-q').value).filter(t=>!STOP.has(t));const lists=qt.map(t=>idx.get(t)||[]);
+  let res=[];if(lists.length){res=mode==='and'?lists.reduce((a,l)=>a.filter(x=>l.includes(x))):[...new Set(lists.flat())].sort((a,b)=>a-b)}
+  $('#i-tab').innerHTML=[...idx.entries()].sort((a,b)=>a[0]<b[0]?-1:1).map(([t,l])=>`<tr${qt.includes(t)?' style="background:var(--tint)"':''}><td><code>${esc(t)}</code></td><td>[${l.join(', ')}]</td></tr>`).join('');
+  $('#i-h').textContent=`${docs.length} documents · ${idx.size} terms`;
+  const hl=d=>esc(d).replace(/[A-Za-z0-9]+/g,w=>qt.includes(w.toLowerCase())?`<mark>${w}</mark>`:w);
+  $('#i-res').innerHTML=`<p class="label" style="margin-top:12px">${qt.length?qt.map(t=>`${esc(t)} → [${(idx.get(t)||[]).join(', ')}]`).join(mode==='and'?'  ∩  ':'  ∪  ')+`  =  [${res.join(', ')}]`:'Type a query'}</p>`+res.map(i=>`<p style="margin:6px 0;font-size:15px"><b>Doc ${i}</b> · ${hl(docs[i-1])}</p>`).join('')}
+['i-docs','i-q'].forEach(i=>$('#'+i).addEventListener('input',inv));inv();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:545,minw:900,label:{aws:'Bookstore app on AWS, one service per kind of index',az:'Bookstore app on Azure, one service per kind of index'},
+nodes:{mia:{x:70,y:300,k:'user',any:['Mia','phone']},
+api:{x:260,y:300,w:170,k:'svc',aws:['ECS Fargate','bookstore API','Amazon ECS on AWS Fargate'],az:['Container Apps','bookstore API','Azure Container Apps'],r:'App API',n:'Sends each question to the store with the right index.'},
+redis:{x:640,y:70,w:250,k:'db',aws:['ElastiCache (Valkey)','hash table · skiplist','Amazon ElastiCache for Valkey'],az:['Managed Redis','hash table · skiplist','Azure Managed Redis'],r:'Hash index and skiplist',n:'Sessions by key; bestseller list as a sorted set.'},
+search:{x:640,y:190,w:250,k:'db',aws:['OpenSearch Service','inverted index (Lucene)','Amazon OpenSearch Service'],az:['AI Search','inverted index','Azure AI Search'],r:'Inverted index',n:'Full-text search over titles and descriptions.'},
+pg:{x:640,y:320,w:250,h:66,k:'db',aws:['Aurora PostgreSQL','B-tree · GiST (R-tree)','Amazon Aurora PostgreSQL with PostGIS'],az:['Azure PostgreSQL','B-tree · GiST (R-tree)','Azure Database for PostgreSQL flexible server with PostGIS'],r:'B-tree and R-tree',n:'Books and orders by key; stores by location.'},
+cass:{x:640,y:470,w:250,h:66,k:'db',aws:['Cassandra on EC2','LSM: memtable + SSTables','Apache Cassandra on Amazon EC2'],az:['Managed Cassandra','LSM: memtable + SSTables','Azure Managed Instance for Apache Cassandra'],r:'LSM tree and SSTables',n:'Page-view events at a high write rate.'},
+idx:{x:980,y:255,w:150,k:'svc',aws:['Lambda','search indexer','AWS Lambda'],az:['Functions','search indexer','Azure Functions'],r:'Search indexer',n:'Polls an outbox table and updates the search index.'}},
+edges:{m:{a:'mia',b:'api'},r1:{a:'api',b:'redis',t:'GET · ZINCRBY',lx:-40,ly:-14},s1:{a:'api',b:'search',t:'"kafka book"',lx:-10,ly:-12},p1:{a:'api',b:'pg',t:'id · nearest',ly:-12},c1:{a:'api',b:'cass',t:'view event',lx:-20,ly:14},
+x1:{a:'pg',b:'idx',t:'outbox',lx:10,ly:16},x2:{a:'idx',b:'search',t:'update',lx:10,ly:-14}},
+steps:[{e:['m','r1'],t:'Hash index: who is this?',d:'Mia opens the app. {api} looks up her session with <code>GET session:8f2c</code> in {redis}. The Redis keyspace is a hash table, the post\'s hash index: one lookup, no ordering.',p:'GET'},
+{e:['s1'],t:'Inverted index: search',d:'She types "kafka book". {search} fetches the posting list for each word, intersects them and ranks the books that contain both. This is the inverted index the post links to Lucene.',p:'search'},
+{e:['p1'],t:'B-tree: open a book',d:'She opens book 1042. <code>SELECT … WHERE id = 1042</code> walks the primary-key B-tree in {pg}: three or four page reads, most of them already in memory.',p:'id=1042'},
+{e:['p1'],t:'R-tree: nearest store',d:'"Pick up today?" runs <code>ORDER BY location &lt;-&gt; :her_point LIMIT 3</code>. The PostGIS GiST index, an R-tree, finds the nearest stores without checking every one.',p:'nearest'},
+{e:['c1'],t:'LSM tree: log the view',d:'Each page view is written to {cass}. Cassandra appends to its commit log, adds the row to an in-memory memtable and later flushes sorted SSTables, the post\'s "skiplist + SSTable" pattern, built for a high write rate.',p:'event'},
+{e:['r1'],t:'Skiplist: bestsellers',d:'Mia buys the book. The app runs <code>ZINCRBY bestsellers 1 book:1042</code>, and the home page reads the top 10 with <code>ZRANGE bestsellers 0 9 REV</code>, a walk along the sorted set\'s skiplist in {redis}.',p:'ZINCRBY'},
+{e:['x1','x2'],t:'Keep search up to date',d:'Staff add a new edition of the book in {pg}, with a row in an outbox table. {idx} picks it up within seconds and updates {search}, which writes a new index segment and merges segments later.',p:'update'}],
+extra:[['Suffix and substring search','pg_trgm trigram index (GIN) on Aurora PostgreSQL, or a wildcard field in OpenSearch','pg_trgm on Azure Database for PostgreSQL, or wildcard queries in Azure AI Search','What you use where the post would use a suffix tree.'],
+['Serverless Cassandra API','Amazon Keyspaces','Azure Cosmos DB for Apache Cassandra','Same API, storage engine managed (and not documented) by the provider.']]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

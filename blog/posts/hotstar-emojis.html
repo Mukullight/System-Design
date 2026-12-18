@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How does Disney Hotstar capture 5 billion emojis during a tournament?</title>
+<meta name="description" content="Hotstar's live emoji pipeline from HTTP POST to Kafka, Spark and MQTT, with an aggregation interval lab, plus designing for internationalization, how a browser renders a page, SQL joins, HTTP error handling, and a live reactions pipeline on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.fl-t.r{fill:var(--red)}
+#a-svg,#j-svg,#e-svg{width:100%;height:auto;display:block;margin:12px 0 4px}
+#t-svg{width:100%;height:auto;display:block}
+#l-db{font-size:12px;white-space:pre-wrap;margin:6px 0 0}
+.l-ui{margin-top:6px}
+.l-card{display:flex;flex-direction:column;gap:8px;padding:18px;border:1px solid var(--rule-strong);background:#fff;font-size:15px}
+.l-card b{font-size:18px}
+.l-price{font:600 20px var(--fm)}
+.l-btn{align-self:flex-start;padding:8px 14px;background:var(--blue);color:#fff;font-weight:600}
+.t-page{border:1px solid var(--rule-strong);background:#fff;margin-bottom:8px}
+.t-bar{padding:6px 10px;border-bottom:1px solid var(--rule);font:12px var(--fm);color:var(--muted);background:#f6f6f6}
+.t-body{padding:20px 14px 16px;min-height:150px;overflow:hidden}
+.t-h1{font-size:20px;line-height:1.25;color:#111}
+.t-img{width:100px;height:56px;float:right;display:flex;align-items:center;justify-content:center;font:11px var(--fm);background:var(--tint);border:1px solid var(--blue);color:var(--blue);margin-top:6px}
+#t-css{font-size:12px;margin:0}
+</style>
+</head>
+<body data-root="../" data-post="hotstar-emojis">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Architecture case studies</span><span>/</span><span>63</span></nav>
+<h1>How does Disney Hotstar capture 5 billion emojis during a tournament?</h1>
+<p class="lead">Episode 11 opened with ByteByteGo's new YouTube channel, then covered five topics: the pipeline Hotstar built for live emoji reactions, designing a system for internationalization, how a browser renders a page, the four SQL joins, and HTTP error handling. This page animates each diagram. It has a lab for the aggregation interval Hotstar had to choose, an internationalization lab, a render tree lab, a join lab with the post's two tables and an error handling lab. Then it builds a live reactions pipeline on AWS and Azure that uses the same design.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Aggregation lab</span><a class="chip" href="https://blog.bytebytego.com/p/new-system-design-youtube-channel">Original post · Jun 14, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="hotstar"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Case study</p>
+<h2 id="hot-h" data-toc="Hotstar's emoji pipeline">Hotstar's emoji pipeline</h2>
+<div class="cols">
+<div class="prose">
+<p>During a tournament, Hotstar viewers send emojis while they watch, and the other viewers see them in real time. Dedeepya Bonthu wrote an engineering blog about how it works, and the post walks through it in six steps:</p>
+<ol>
+<li><b>Clients send emojis through standard HTTP requests.</b> The Golang service is a typical web server. Go was chosen because it supports concurrency well: its threads, goroutines, are lightweight.</li>
+<li><b>Kafka buffers the writes.</b> The write volume is very high, so the emojis go to a message queue first.</li>
+<li><b>Spark aggregates.</b> A stream processing service, Spark, aggregates the emoji data every 2 seconds. The interval is configurable.</li>
+<li><b>The aggregates go to another Kafka.</b></li>
+<li><b>PubSub consumers pull the aggregated data</b> from that Kafka.</li>
+<li><b>The PubSub infrastructure delivers the emojis</b> to the other clients in real time.</li>
+</ol>
+<p>Both Kafka clusters are also archived to Amazon S3 with Kafka Connect, and the Spark job runs on Amazon EMR.</p>
+</div>
+<div class="prose">
+<h3>The trade-off in the interval</h3>
+<p>A shorter interval means emojis reach other clients faster, but it also needs more computing resources. The lab below shows both sides.</p>
+<h3>Why aggregate at all</h3>
+<p>Sending every emoji to every viewer would multiply the emoji rate by the audience. Aggregating turns thousands of emojis a second into one small message per interval: "in the last 2 seconds, 41,000 🔥 and 9,000 👏". Each viewer gets that one message, and the app animates the burst.</p>
+<h3>The PubSub layer</h3>
+<p>Hotstar considered four protocols for it, Socket.IO, NATS, MQTT and gRPC, and settled on MQTT. Hotstar's second post, <i>Building Pubsub for 50M concurrent socket connections</i>, has the trade-off discussion.</p>
+<div class="callout"><b>A similar design.</b> LinkedIn streams a million likes a second on live video. In its talk, each frontend server holds persistent connections as Akka actors, one per connection, and a separate dispatcher layer sends each like to the frontends whose viewers are watching that video.</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="interval"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="int-h" data-toc="Aggregation interval lab">Aggregation interval lab</h2>
+<p class="lead">Pick the emoji rate, the audience and the interval. Each micro-batch pays a fixed overhead for scheduling and committing offsets, plus a cost per emoji. Both costs are assumed for illustration: 200 ms per batch, and a cluster that counts 2 million emojis a second. If a batch takes longer than the interval, the job falls behind.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Emojis in, aggregates out</span><span id="a-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols">
+<label class="rng"><span>Emojis sent per second <b id="a-rv">200,000</b></span><input type="range" id="a-r" min="0" max="7" value="4"></label>
+<label class="rng"><span>Viewers online <b id="a-nv">10,000,000</b></span><input type="range" id="a-n" min="0" max="6" value="4"></label>
+</div>
+<div class="cols">
+<label class="rng"><span>Aggregation interval <b id="a-iv">2 s</b></span><input type="range" id="a-i" min="0" max="8" value="5"></label>
+<label class="chk"><input type="checkbox" id="a-raw"> Skip aggregation and send every emoji to every viewer</label>
+</div>
+<svg id="a-svg" viewBox="0 0 1000 230" role="img" aria-label="Ten seconds of emojis grouped into aggregation windows, with one message published at the end of each window"></svg>
+<div class="kv" id="a-kv"></div>
+<p class="muted" id="a-txt"></p>
+</div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>The four protocols Hotstar compared</h3>
+<p>The post names them without the details. In general terms:</p>
+<ul>
+<li><b>Socket.IO</b> is a library with its own protocol on top of WebSocket, falling back to HTTP long polling. It has rooms for fan-out, but both ends need the Socket.IO library.</li>
+<li><b>NATS</b> is a lightweight messaging system with subjects and wildcards. Core NATS delivers at most once and keeps nothing; JetStream adds persistence.</li>
+<li><b>MQTT</b> is a publish/subscribe standard from OASIS, designed for small devices on unreliable networks. Its fixed header can be as small as 2 bytes, it has topics with wildcards and three QoS levels, and it runs over TCP or WebSocket. Brokers do the fan-out.</li>
+<li><b>gRPC</b> is RPC over HTTP/2 with server streaming. Each stream is point to point, so fan-out to millions of viewers is code you write, and browsers need gRPC-Web.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>Off-the-shelf PubSub</h3>
+<p>The post asks which off-the-shelf PubSub services exist. Managed MQTT brokers include AWS IoT Core and the MQTT broker in Azure Event Grid. For WebSocket fan-out there are Azure Web PubSub, Amazon API Gateway WebSocket APIs and AWS AppSync, and many teams run their own broker cluster.</p>
+<h3>What you could do differently</h3>
+<ul>
+<li>Shard the topics by match, so a broker node only carries the matches its viewers watch.</li>
+<li>Let the client batch its own taps, for example one request every second with a count, which cuts the request rate at the edge.</li>
+<li>Count in the Go service and send partial counts to Kafka, so Kafka sees far fewer messages.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="i18n"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Design</p>
+<h2 id="i18n-h" data-toc="Design for internationalization">Design for internationalization</h2>
+<p class="lead">The post's diagram internationalizes a simple e-commerce website. Different countries have different cultures, values and habits, so an application for international markets has to be localized in several ways. The green services in the diagram are the ones added for internationalization.</p>
+<figure id="f-i18n"></figure>
+<div class="cols3" style="margin-top:28px">
+<div class="card">
+<h3>Language</h3>
+<ol>
+<li>Extract and maintain all texts in a separate system. Don't put prompts in the source code, avoid string concatenation in the code, and remove text from graphics.</li>
+<li>Use complete sentences and avoid dynamic text elements.</li>
+<li>Display business data such as currencies in different languages.</li>
+</ol>
+</div>
+<div class="card">
+<h3>Layout</h3>
+<ol>
+<li>Describe text length and reserve enough space around the text for different languages.</li>
+<li>Plan for line wrap and truncation.</li>
+<li>Keep text labels short on buttons.</li>
+<li>Adjust the display for numerals, dates, timestamps and addresses.</li>
+</ol>
+</div>
+<div class="card">
+<h3>Time zone</h3>
+<p>Separate the time display from timestamp storage. The common practice is to use UTC timestamps in the database and backend services, and the local time zone for display in the frontend.</p>
+</div>
+<div class="card">
+<h3>Currency</h3>
+<p>Define the displayed currencies and the settlement currency, and design a foreign exchange service for quoting prices. The <a href="foreign-exchange.html">foreign exchange post</a> shows how money moves across borders.</p>
+</div>
+<div class="card">
+<h3>Company entity and accounting</h3>
+<p>Each country needs its own company entity, and the entities follow different regulations and accounting standards. The system has to support several bookkeeping methods, and company-level treasury management is often needed.</p>
+</div>
+<div class="card">
+<h3>Business logic</h3>
+<p>Extract the business logic that differs by habit, so each country or region can behave the way its users expect. The post asks which tools you use for multi-language texts.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="locale"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="loc-h" data-toc="Internationalization lab">Internationalization lab</h2>
+<p class="lead">One order, stored the way the post recommends: a UTC timestamp, a price in the settlement currency, and text IDs instead of text. Pick a locale and see what the frontend shows. The formatting comes from your browser's own <code>Intl</code> library. The exchange rates are fixed approximations for the lab.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Stored once, shown many ways</span><span id="l-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Locale" id="l-loc"></div>
+<label class="rng"><span>Items in the cart <b id="l-cv">1</b></span><input type="range" id="l-c" min="0" max="25" value="1"></label>
+<div class="cols">
+<div><p class="muted">What the database holds</p><pre class="code" id="l-db"></pre></div>
+<div><p class="muted">What the frontend shows</p><div id="l-ui" class="l-ui"></div></div>
+</div>
+<p class="muted" id="l-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="render"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Browsers</p>
+<h2 id="render-h" data-toc="How the browser renders a page">How the browser renders a web page</h2>
+<p class="lead">The post's example is a page with a title, a stylesheet, a heading that says "Hello, ByteByteGo." and a banner image. The browser turns it into pixels in six steps. The <a href="modern-browsers.html">modern browser post</a> goes inside the renderer process in more depth.</p>
+<figure id="f-render"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<ol>
+<li><b>Parse HTML and generate the DOM tree.</b> When the browser receives the HTML from the server, it parses it right away into a Document Object Model tree.</li>
+<li><b>Parse CSS and generate the CSSOM tree.</b> The stylesheets are loaded and parsed into the CSS Object Model.</li>
+<li><b>Combine the DOM and CSSOM into the render tree.</b> The render tree maps every DOM structure except invisible elements, such as <code>&lt;head&gt;</code> or tags with <code>display: none</code>. It is the visual representation of the DOM.</li>
+</ol>
+</div>
+<div class="prose">
+<ol start="4">
+<li><b>Layout.</b> The browser computes the geometry of each element in the render tree: its position and size.</li>
+<li><b>Painting.</b> The render tree is turned into actual content on the screen, and the browser gets the absolute pixels of the content.</li>
+<li><b>Display.</b> The browser sends the pixels to the GPU and shows them on the page.</li>
+</ol>
+<p>The post's screenshot of Chrome DevTools shows the matching entries in a performance recording: Parse HTML, Parse Stylesheet, Recalculate Style, Layout and Paint, each taking a fraction of a millisecond for a page this small.</p>
+</div>
+</div>
+<div class="sim" style="margin-top:28px">
+<div class="sim-h"><span class="label">Render tree lab</span><span id="t-st" class="st ok"></span></div>
+<div class="sim-b">
+<p class="muted">The post's page, with its styles. Change a rule and see which DOM nodes make it into the render tree and what gets painted.</p>
+<div class="ctl" role="group" aria-label="Image style"><span class="muted">img is</span><button type="button" class="tb" data-ti="show" aria-pressed="true">float: right</button><button type="button" class="tb" data-ti="none" aria-pressed="false">display: none</button><button type="button" class="tb" data-ti="hidden" aria-pressed="false">visibility: hidden</button></div>
+<div class="ctl" role="group" aria-label="Span style"><span class="muted">span is</span><button type="button" class="tb" data-ts="block" aria-pressed="true">display: block</button><button type="button" class="tb" data-ts="inline" aria-pressed="false">display: inline</button><button type="button" class="tb" data-ts="none" aria-pressed="false">display: none</button></div>
+<div class="cols">
+<svg id="t-svg" viewBox="0 0 520 300" role="img" aria-label="DOM tree of the example page, with the nodes that are in the render tree highlighted"></svg>
+<div><div id="t-page" class="t-page" aria-label="Rendered example page"></div><pre class="code" id="t-css"></pre></div>
+</div>
+<p class="muted" id="t-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="joins"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Popular interview question</p>
+<h2 id="join-h" data-toc="Inner, left, right and full join">Inner, left, right and full join</h2>
+<div class="cols">
+<div class="prose">
+<p>The post's diagram joins two tables on a key column. Table A has keys 1, 2 and 3; table B has keys 1, 2 and 4.</p>
+<ul>
+<li><b>(INNER) JOIN</b> returns only the rows that match in both tables.</li>
+<li><b>LEFT (OUTER) JOIN</b> returns all the matching rows, plus the rows of the left table that don't match.</li>
+<li><b>RIGHT (OUTER) JOIN</b> returns all the matching rows, plus the rows of the right table that don't match.</li>
+<li><b>FULL (OUTER) JOIN</b> returns all the rows from both tables, including the ones that don't match.</li>
+</ul>
+<p>Where a row has no match, the other table's columns are NULL.</p>
+</div>
+<div class="prose">
+<h3>Things interviewers follow up on</h3>
+<ul>
+<li><b>Duplicate keys multiply.</b> If a key appears twice on one side, every match appears twice in the result. Try it in the lab.</li>
+<li><b>Filters on the outer side.</b> In a LEFT JOIN, a condition on B in the <code>WHERE</code> clause removes the NULL rows and turns it back into an inner join. Put it in the <code>ON</code> clause to keep them.</li>
+<li><b>Not every database has every join.</b> MySQL has no FULL OUTER JOIN; you write a LEFT JOIN and a RIGHT JOIN and combine them with <code>UNION</code>.</li>
+</ul>
+</div>
+</div>
+<div class="sim" style="margin-top:28px">
+<div class="sim-h"><span class="label">Join lab</span><span id="j-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Join type"><span class="muted">Join</span><button type="button" class="tb" data-jt="inner" aria-pressed="true">INNER</button><button type="button" class="tb" data-jt="left" aria-pressed="false">LEFT</button><button type="button" class="tb" data-jt="right" aria-pressed="false">RIGHT</button><button type="button" class="tb" data-jt="full" aria-pressed="false">FULL</button><button type="button" class="tb pri" id="j-play">Play the matching</button></div>
+<label class="chk"><input type="checkbox" id="j-dup"> Add a second row with key 2 to table B (2, Y4)</label>
+<label class="chk"><input type="checkbox" id="j-where"> Add <code>WHERE B.val IS NOT NULL</code></label>
+<svg id="j-svg" viewBox="0 0 1000 300" role="img" aria-label="Tables A and B with lines between matching keys, and the result of the chosen join"></svg>
+<pre class="code" id="j-sql"></pre>
+<p class="muted" id="j-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="errors"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Reliability</p>
+<h2 id="err-h" data-toc="HTTP error handling">HTTP error handling</h2>
+<p class="lead">How should the browser deal with HTTP errors, and how does the server protect itself when the client is at fault? From the browser's point of view, the easiest thing is to try again and hope the error goes away. In a distributed network that is a good idea, but it must not make things worse.</p>
+<figure id="f-err"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>On the browser side</h3>
+<p>Two general rules:</p>
+<ol>
+<li>For a 4XX error, do not retry. The common ones are 400 Bad Request, 403 Forbidden, 404 Not Found and 429 Too Many Requests.</li>
+<li>For a 5XX error, retry carefully. The common ones are 500 Internal Server Error, 503 Service Unavailable and 504 Gateway Timeout.</li>
+</ol>
+<p>Carefully means not overwhelming the server with retried requests. Exponential backoff controls two things: the delay between two retries grows exponentially, and the number of retries is capped. The post's chart starts at 200 ms and doubles to 12,800 ms by the seventh retry. The <a href="retry-patterns.html">retry patterns post</a> has a lab with forty clients.</p>
+</div>
+<div class="prose">
+<h3>On the server side</h3>
+<p>Not every browser will retry gracefully, so the server has to take care of its own safety. A common way to control the flow of HTTP requests is a flow control gateway in front of the server, with two tools:</p>
+<ol>
+<li><b>A rate limiter</b> limits how often a request can be made. The two common choices are the token bucket and the leaky bucket; the <a href="interview-algorithms.html#rate">algorithms post</a> runs both side by side.</li>
+<li><b>A circuit breaker</b> stops the HTTP flow at once when errors pass a threshold. After a set time it lets a limited amount of traffic through, and if that works, it slowly lets all of it through.</li>
+</ol>
+<p>With backoff in the browser and a flow control gateway on the server, intermittent errors are handled. What remains are real errors that need careful fixing.</p>
+</div>
+</div>
+<div class="sim" style="margin-top:28px">
+<div class="sim-h"><span class="label">Should the browser retry?</span><span id="e-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Status code" id="e-codes"></div>
+<div class="ctl" role="group" aria-label="Request"><span class="muted">Request</span><button type="button" class="tb" data-em="GET" aria-pressed="true">GET /orders/42</button><button type="button" class="tb" data-em="POST" aria-pressed="false">POST /orders</button><button type="button" class="tb" data-em="POSTK" aria-pressed="false">POST /orders with an idempotency key</button></div>
+<div class="cols">
+<label class="rng"><span>First delay <b id="e-bv">200 ms</b></span><input type="range" id="e-b" min="50" max="1000" step="50" value="200"></label>
+<label class="rng"><span>Maximum retries <b id="e-nv">7</b></span><input type="range" id="e-n" min="1" max="10" value="7"></label>
+</div>
+<div class="cols">
+<label class="rng"><span>Cap on one delay <b id="e-cv">none</b></span><input type="range" id="e-c" min="0" max="6" value="0"></label>
+<label class="chk"><input type="checkbox" id="e-j"> Add full jitter (wait a random time up to the delay)</label>
+</div>
+<svg id="e-svg" viewBox="0 0 1000 220" role="img" aria-label="Retry delays for each attempt"></svg>
+<div class="kv" id="e-kv"></div>
+<p class="muted" id="e-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Imani's team runs the streaming app for a football league. For the final they expect 3 million viewers, sending up to 60,000 reactions a second at the peaks. They copy Hotstar's shape: a Go service behind a rate-limiting gateway, Kafka as a buffer, Spark counting every 2 seconds, a second topic for the counts, and an MQTT broker that pushes them to every viewer.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Losing a reaction is fine.</b> The app sends each tap once with a short timeout. On a 503 it retries at most twice with backoff, and on a 429 it drops the tap. Nobody notices one missing 🔥 among 40,000.</li>
+<li><b>One message per match per window.</b> At 3 million viewers and a 2-second window, the broker delivers 1.5 million messages a second whatever the reaction rate, because each message carries the counts for all emojis.</li>
+<li><b>UTC everywhere behind the app.</b> Every event and every window carries UTC timestamps. The app shows the match clock and kickoff time in the viewer's time zone, and emoji IDs need no translation.</li>
+<li><b>Kafka protocol on both clouds.</b> Event Hubs takes Kafka clients on port 9093 in the Standard, Premium and Dedicated tiers, so the Go producer, the Spark job and the Python consumer use the same Kafka code.</li>
+<li><b>MQTT details.</b> AWS IoT Core accepts MQTT over WebSocket on port 443. The Event Grid MQTT broker supports MQTT 3.1.1 and 5, over WebSocket too, and one-to-many messaging, but not QoS 2. Reactions use QoS 0 anyway. At this size, check the connection and message quotas with each provider before the final.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "design live reactions for a streaming app" and the questions around it.</p></div>
+<ol class="steps">
+<li><p>A light ingest service that accepts a reaction and hands it to a queue without waiting on anything else.</p></li>
+<li><p>A queue to absorb the write spikes when something happens in the match.</p></li>
+<li><p>Windowed aggregation, with the interval chosen as a trade-off between delay and compute.</p></li>
+<li><p>Fan-out of one small aggregate per window through a pub/sub layer built for millions of open connections.</p></li>
+<li><p>UTC in storage, local time and text from a resource system in the frontend.</p></li>
+<li><p>No retries on 4XX, careful exponential backoff on 5XX, and a gateway with a rate limiter and a circuit breaker.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why does Hotstar put Kafka between the Go service and Spark?</summary><div><p>The write volume is very high. Kafka buffers the emojis, so a spike doesn't have to be processed the moment it arrives.</p></div></details>
+<details class="qa"><summary>What do you gain and lose by aggregating every 1 second instead of every 2?</summary><div><p>Emojis reach other viewers sooner, about half a second sooner on average. The job runs twice as many micro-batches, so the fixed cost per batch doubles, and the broker delivers twice as many messages.</p></div></details>
+<details class="qa"><summary>Which protocol did Hotstar choose for its PubSub, and which others did it consider?</summary><div><p>MQTT. It also considered Socket.IO, NATS and gRPC.</p></div></details>
+<details class="qa"><summary>Where should timestamps be in UTC, and where in local time?</summary><div><p>UTC in the database and backend services; the local time zone only for display in the frontend.</p></div></details>
+<details class="qa"><summary>Why is <code>"You have " + n + " items"</code> a problem for translation?</summary><div><p>Word order and plural rules differ by language. Translators need the complete sentence with a placeholder, and the right plural form chosen per language.</p></div></details>
+<details class="qa"><summary>A <code>&lt;p&gt;</code> has <code>display: none</code>. Is it in the DOM? In the render tree?</summary><div><p>It is in the DOM but not in the render tree. With <code>visibility: hidden</code> it would be in the render tree and take up space, but not be painted.</p></div></details>
+<details class="qa"><summary>Table A has keys 1, 2, 3 and table B has 1, 2, 4. How many rows does each join return?</summary><div><p>INNER returns 2, LEFT returns 3, RIGHT returns 3 and FULL returns 4.</p></div></details>
+<details class="qa"><summary>Why doesn't the browser retry a 404, and what does the server use to protect itself from browsers that do?</summary><div><p>A 4XX means the request itself is wrong, so sending it again gets the same answer. The server puts a flow control gateway in front, with a rate limiter and a circuit breaker.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/new-system-design-youtube-channel">“EP11: New System Design YouTube channel”</a> (Jun 14, 2022), ByteByteGo newsletter, with the items on how Disney Hotstar captures emojis (drawn from Dedeepya Bonthu's Hotstar engineering post “Capturing A Billion Emo(j)i-ons”, which the post cites with “Building Pubsub for 50M concurrent socket connections”), internationalization, how the browser renders a web page, SQL joins (the post's diagram credits R for Data Science) and HTTP error handling. Also used: LinkedIn's talk <a href="https://www.infoq.com/presentations/linkedin-play-akka-distributed-systems/">Streaming a Million Likes/Second</a>, the <a href="https://docs.aws.amazon.com/iot/latest/developerguide/protocols.html">AWS IoT Core protocols</a> page, the <a href="https://learn.microsoft.com/en-us/azure/event-grid/mqtt-overview">Event Grid MQTT broker overview</a> and the <a href="https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html">Spark Structured Streaming guide</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+const big=n=>n>=1e12?+(n/1e12).toFixed(1)+' trillion':n>=1e9?+(n/1e9).toFixed(1)+' billion':n>=1e6?+(n/1e6).toFixed(1)+' million':fmt(n);
+const rng=s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+
+/* hero: the post's emoji pipeline */
+Flow($('#f-main'),{w:1100,h:480,minw:880,label:'Hotstar emoji pipeline: client apps send HTTP POSTs to a Golang service, which writes to Kafka; Spark on Amazon EMR aggregates every 2 seconds into a second Kafka; a Python consumer publishes to the PubSub infrastructure, which delivers to online clients. Kafka Connect archives both Kafka topics to Amazon S3',
+regions:[{x:200,y:345,w:470,h:110,t:'PubSub'}],
+nodes:{s3:{x:540,y:70,w:170,k:'db',t:'Amazon S3',s:'archive'},
+apps:{x:80,y:300,w:120,h:250,k:'app',t:'Hotstar\nclient apps',s:'Android, iOS'},
+go:{x:320,y:230,w:150,k:'svc',t:'Golang service',s:'web server'},
+k1:{x:540,y:230,w:150,k:'queue',t:'Kafka',s:'raw emojis'},
+sp:{x:830,y:230,w:200,h:60,k:'dark',t:'Spark',s:'on Amazon EMR'},
+k2:{x:830,y:400,w:150,k:'queue',t:'Kafka',s:'aggregates'},
+py:{x:560,y:400,w:180,k:'svc',t:'Python consumer',s:'publish to PubSub'},
+ps:{x:310,y:400,w:190,k:'svc',t:'PubSub infra',s:'publish to online clients'}},
+edges:{e1:{a:'apps',b:'go',t:'1 · HTTP POST',ap:[142,230],bp:[243,230],ly:-14},e2:{a:'go',b:'k1',t:'2',ly:-12},e3:{a:'k1',b:'sp',t:'3 · every 2 s',ly:-14},e4:{a:'sp',b:'k2',t:'4',lx:14},
+e5:{a:'k2',b:'py',t:'5 · pull',ly:-14},e5b:{a:'py',b:'ps',t:'publish',ly:-14},e6:{a:'ps',b:'apps',t:'6',ap:[213,400],bp:[142,400],ly:-12},
+a1:{a:'k1',b:'s3',t:'archival\nKafka Connect',lx:58},a2:{a:'k2',b:'s3',t:'archival\nKafka Connect',via:[[1010,400],[1010,70]],ap:[907,400],bp:[627,70],ly:-165}},
+steps:[{e:['e1'],n:['go'],t:'1 · Clients send emojis',d:'Viewers on Android and iOS send each emoji as a standard HTTP request. The Golang service is a typical web server. Go was chosen because it supports concurrency well: its threads are lightweight.',p:'POST 🔥'},
+{e:['e2'],n:['k1'],t:'2 · Kafka buffers the writes',d:'The write volume is very high, so the service puts the emojis into Kafka, a message queue, instead of processing them on the spot.',p:'🔥'},
+{e:['e3'],n:['sp'],t:'3 · Spark aggregates every 2 seconds',d:'A Spark streaming job on Amazon EMR aggregates the emojis every 2 seconds. The interval is configurable: a shorter one gets emojis to other viewers faster but needs more computing resources.',p:'count'},
+{e:['e4'],n:['k2'],t:'4 · Aggregates go to another Kafka',d:'Each window becomes a small record of counts per emoji, written to a second Kafka.',p:'🔥 ×41k'},
+{e:['e5','e5b'],n:['py','ps'],t:'5 · PubSub consumers pull',d:'A Python consumer pulls the aggregated emoji data from Kafka and publishes it to the PubSub infrastructure.',p:'counts'},
+{e:['e6'],n:['apps'],t:'6 · Delivered in real time',d:'The PubSub infrastructure delivers the emojis to every online client in real time. Hotstar compared Socket.IO, NATS, MQTT and gRPC for this layer and settled on MQTT.',p:'MQTT'},
+{e:['a1','a2'],n:['s3'],t:'Archived to S3',d:'Kafka Connect copies both Kafka topics, the raw emojis and the aggregates, to Amazon S3 for archival.',p:'archive'}]});
+
+/* aggregation interval lab */
+{
+const RS=[1e4,2e4,5e4,1e5,2e5,5e5,1e6,2e6],NS=[1e5,5e5,1e6,5e6,1e7,2.5e7,5e7],IS=[0.1,0.25,0.5,1,1.5,2,3,5,10];
+const O=0.2,C=2e6,x0=100,x1=980,px=(x1-x0)/10;
+function draw(){
+  const ri=+$('#a-r').value,R=RS[ri],N=NS[+$('#a-n').value],I=IS[+$('#a-i').value],raw=$('#a-raw').checked;
+  $('#a-rv').textContent=fmt(R);$('#a-nv').textContent=fmt(N);$('#a-iv').textContent=I+' s';$('#a-i').disabled=raw;
+  const dps=20,k=R/dps,r=rng(7);
+  let s=T(8,20,'Emojis','font:600 12px var(--fm);fill:var(--ink)')+T(8,36,'1 dot ≈ '+fmt(k),'font:11px var(--fm);fill:var(--muted)');
+  for(let i=0;i<dps*10;i++){const t=r()*10;s+='<circle cx="'+(x0+t*px).toFixed(1)+'" cy="'+(34+r()*58).toFixed(1)+'" r="2.6" fill="var(--blue)" opacity=".55"/>'}
+  s+='<line x1="'+x0+'" y1="102" x2="'+x1+'" y2="102" stroke="var(--rule-strong)"/>';
+  for(let t=0;t<=10;t++)s+='<line x1="'+(x0+t*px)+'" y1="102" x2="'+(x0+t*px)+'" y2="107" stroke="var(--rule-strong)"/>'+T(x0+t*px,119,t+' s','font:11px var(--fm);fill:var(--muted)','middle');
+  s+=T(8,146,raw?'Forward':'Spark batches','font:600 12px var(--fm);fill:var(--ink)')+T(8,186,'Published','font:600 12px var(--fm);fill:var(--ink)');
+  const bt=O+R*I/C,busy=bt/I;
+  if(raw){
+    s+=T((x0+x1)/2,146,'No aggregation: every emoji goes straight to the PubSub layer','font:12px var(--fm);fill:var(--muted)','middle');
+    const r2=rng(7);for(let i=0;i<dps*10;i++){const t=r2()*10;r2();s+='<line x1="'+(x0+t*px).toFixed(1)+'" y1="172" x2="'+(x0+t*px).toFixed(1)+'" y2="196" stroke="var(--red)" stroke-width="1.2" opacity=".6"/>'}
+  }else{
+    const n=Math.floor(10/I+1e-9),lab=I*px>=70;let f=0,late=false;
+    for(let j=1;j<=n;j++){const e=j*I,x=x0+e*px;s+='<line x1="'+x.toFixed(1)+'" y1="28" x2="'+x.toFixed(1)+'" y2="100" stroke="var(--ink)" stroke-dasharray="3 3" opacity=".5"/>';
+      if(lab)s+=T((x-I*px/2).toFixed(1),24,'≈ '+fmt(R*I),'font:600 11px var(--fm);fill:var(--ink);paint-order:stroke;stroke:#fff;stroke-width:3px','middle')}
+    for(let j=1;j<=n;j++){const e=j*I,st=Math.max(e,f);if(st>=10)break;f=st+bt;const w=(Math.min(f,10)-st)*px,lt=st>e+1e-9;late=late||lt;
+      s+='<rect x="'+(x0+st*px).toFixed(1)+'" y="134" width="'+Math.max(w-1,1).toFixed(1)+'" height="18" fill="'+(lt?'var(--red)':'var(--blue)')+'" opacity=".8"/>';
+      if(f<=10)s+='<path d="M'+(x0+f*px).toFixed(1)+' 172 l6 10 l-12 0 z" fill="var(--green-deep)"/>'}
+    if(late)s+=T(x1,214,'Red: the batch had to wait for the previous one','font:11px var(--fm);fill:var(--red)','end');
+  }
+  $('#a-svg').innerHTML=s;
+  const st=$('#a-st'),kv=$('#a-kv'),tx=$('#a-txt');
+  if(raw){
+    st.className='st bad';st.textContent=big(R*N)+' messages/s';
+    kv.innerHTML='<div><b>'+big(R*N)+'</b><span>messages delivered per second</span></div><div><b>'+fmt(R)+'</b><span>messages per second, per viewer</span></div><div><b>'+big(N/2)+'</b><span>per second with a 2 s window</span></div>';
+    tx.textContent='Without aggregation, each of the '+fmt(R)+' emojis sent per second goes to all '+fmt(N)+' viewers: '+big(R*N)+' messages a second, and '+fmt(R)+' a second for every phone to draw. Aggregating every 2 seconds sends each viewer one message per window instead, '+big(N/2)+' a second in total, whatever the emoji rate.';
+    return}
+  const avg=I/2+bt;
+  kv.innerHTML='<div><b>'+(busy>1?'growing':avg.toFixed(2)+' s')+'</b><span>average delay before publishing</span></div><div><b>'+Math.round(busy*100)+'%</b><span>of the cluster busy</span></div><div><b>'+big(N/I)+'</b><span>messages delivered per second</span></div><div><b>'+fmt(3600/I)+'</b><span>batches per hour</span></div>';
+  st.className='st '+(busy>1?'bad':busy>0.7?'wait':'ok');st.textContent=busy>1?'falling behind':busy>0.7?Math.round(busy*100)+'% busy':'keeping up';
+  let t='Every '+I+' s Spark counts the last window, about '+fmt(R*I)+' emojis, in '+bt.toFixed(2)+' s: '+O+' s of fixed overhead plus '+(R*I/C).toFixed(2)+' s of counting. ';
+  if(busy>1)t+='That is longer than the interval, so each batch starts later than the one before and the delay grows without limit. A longer interval or a bigger cluster fixes it.';
+  else t+='The cluster is busy '+Math.round(busy*100)+'% of the time, '+Math.round(O/I*100)+'% of it on the fixed overhead alone. An emoji waits '+(I/2).toFixed(2)+' s on average for its window to close, so it is published about '+avg.toFixed(2)+' s after it was sent. Each window becomes one message per match, so '+fmt(N)+' viewers receive '+big(N/I)+' messages a second.';
+  tx.textContent=t}
+['#a-r','#a-n','#a-i'].forEach(q=>$(q).addEventListener('input',draw));$('#a-raw').addEventListener('change',draw);
+draw();
+}
+
+/* internationalization diagram */
+Flow($('#f-i18n'),{w:1000,h:715,minw:780,label:'Design for internationalization: the user reaches the frontend, shown in local time. The frontend asks multi-language services, text resource management and a translation platform, for text by text ID and language. Core business services, inventory, user and order, and the databases use UTC time. Additional services added for internationalization are foreign exchange management, a localized accounting system and firm treasury management',
+regions:[{x:560,y:250,w:420,h:120,t:'Multi-language services'},{x:30,y:420,w:580,h:110,t:'Core business services'},{x:30,y:570,w:580,h:110,t:'Additional services'}],
+nodes:{u:{x:320,y:40,k:'user',t:'User'},fe:{x:320,y:175,w:240,h:70,k:'app',t:'Frontend',s:'web and mobile'},
+trm:{x:665,y:320,w:180,h:56,k:'svc',t:'Text resource\nmanagement'},tp:{x:880,y:320,w:170,h:56,k:'svc',t:'Translation\nplatform'},
+inv:{x:130,y:485,w:170,t:'Inventory service'},usr:{x:320,y:485,w:170,t:'User service'},ord:{x:510,y:485,w:170,t:'Order service'},
+fx:{x:130,y:635,w:170,h:56,k:'svc',t:'Foreign exchange\nmanagement'},acc:{x:320,y:635,w:170,h:56,k:'svc',t:'Localized\naccounting system'},tre:{x:510,y:635,w:170,h:56,k:'svc',t:'Firm treasury\nmanagement'},
+db:{x:820,y:630,w:170,k:'db',t:'Databases'}},
+edges:{eu:{a:'u',b:'fe'},tid:{a:'fe',b:'trm',t:'text ID, language',c:-30,bp:[572,306],lx:50,ly:-8},tc:{a:'trm',b:'fe',t:'text content',c:-30,ap:[572,334],lx:-40,ly:14},tt:{a:'trm',b:'tp'},
+core:{a:'fe',b:'usr'},ad:{a:'usr',b:'acc'},dd:{a:'ord',b:'db',c:-60}},
+notes:[{x:255,y:228,t:'local time',c:'r'},{x:622,y:446,t:'UTC time',c:'r',a:'start'},{x:820,y:690,t:'UTC time',c:'r'},{x:30,y:706,t:'Shaded boxes: services added for internationalization',c:'m',a:'start'}],
+steps:[{e:['eu'],n:['fe'],t:'The user sees local time',d:'The user reaches the frontend, a web page or a mobile app. What the user sees is localized here, including times in the local time zone.',p:'visit'},
+{e:['tid','tt'],n:['trm','tp'],t:'Text lives in its own system',d:'The frontend asks for text by text ID and language. Text resource management keeps every text out of the source code, and the translation platform translates it into each language.',p:'cart.count · pl'},
+{e:['tc'],n:['fe'],t:'Text content comes back',d:'The service returns the text in the requested language. No prompt is hard-coded, and no sentence is glued together in code.',p:'text'},
+{e:['core','dd'],n:['inv','usr','ord','db'],t:'The business runs in UTC',d:'The inventory, user and order services and the databases use UTC timestamps. Only the frontend converts them to local time.',p:'UTC'},
+{e:['ad'],n:['fx','acc','tre'],t:'Services added for other countries',d:'Foreign exchange management quotes prices in the displayed currencies. A localized accounting system keeps the books for each country\'s company entity under its own standards, and firm treasury management works across the entities.',p:'EUR'}]});
+
+/* internationalization lab */
+{
+const EN={prod:'Wireless headphones',btn:'Add to cart',cart:{one:'You have {n} item in your cart',other:'You have {n} items in your cart'}};
+const LOC=[{id:'en-US',name:'English (US)',tz:'America/New_York',cur:'USD',rate:1,...EN},
+{id:'en-IN',name:'English (India)',tz:'Asia/Kolkata',cur:'INR',rate:78,...EN},
+{id:'de-DE',name:'Deutsch',tz:'Europe/Berlin',cur:'EUR',rate:0.95,prod:'Kabellose Kopfhörer',btn:'In den Warenkorb',cart:{one:'Sie haben {n} Artikel im Warenkorb',other:'Sie haben {n} Artikel im Warenkorb'}},
+{id:'pl-PL',name:'Polski',tz:'Europe/Warsaw',cur:'PLN',rate:4.4,prod:'Słuchawki bezprzewodowe',btn:'Dodaj do koszyka',cart:{one:'Masz {n} produkt w koszyku',few:'Masz {n} produkty w koszyku',many:'Masz {n} produktów w koszyku',other:'Masz {n} produktu w koszyku'}},
+{id:'ja-JP',name:'日本語',tz:'Asia/Tokyo',cur:'JPY',rate:134,prod:'ワイヤレスヘッドホン',btn:'カートに入れる',cart:{other:'カートに{n}点の商品があります'}},
+{id:'ar-EG',name:'العربية (مصر)',tz:'Africa/Cairo',cur:'EGP',rate:18.7,dir:'rtl',prod:'سماعات لاسلكية',btn:'أضف إلى السلة',cart:{zero:'سلتك فارغة',one:'لديك منتج واحد في سلتك',two:'لديك منتجان في سلتك',few:'لديك {n} منتجات في سلتك',many:'لديك {n} منتجًا في سلتك',other:'لديك {n} منتج في سلتك'}}];
+const AT=Date.UTC(2022,5,14,21,30),USD=49.99;
+let cur=LOC[3];
+$('#l-loc').innerHTML='<span class="muted">Locale</span>'+LOC.map((l,i)=>'<button type="button" class="tb" data-ll="'+i+'" aria-pressed="'+(l===cur)+'"><span lang="'+l.id+'">'+esc(l.name)+'</span></button>').join('');
+function draw(){
+  const n=+$('#l-c').value,l=cur;$('#l-cv').textContent=n;
+  const cat=new Intl.PluralRules(l.id).select(n),forms=Object.keys(l.cart),tpl=l.cart[cat]||l.cart.other;
+  const nf=new Intl.NumberFormat(l.id).format(n),msg=tpl.replace('{n}',nf);
+  const amt=USD*l.rate,price=new Intl.NumberFormat(l.id,{style:'currency',currency:l.cur}).format(amt);
+  const when=new Intl.DateTimeFormat(l.id,{dateStyle:'long',timeStyle:'long',timeZone:l.tz}).format(AT);
+  const day=+new Intl.DateTimeFormat('en-US',{day:'numeric',timeZone:l.tz}).format(AT);
+  const digits=new Intl.NumberFormat('en',{style:'currency',currency:l.cur}).resolvedOptions().maximumFractionDigits;
+  $('#l-db').textContent='orders\n  id           1042\n  created_at   2022-06-14 21:30:00+00   -- UTC\n  price_minor  4999                     -- USD cents\n  currency     USD                      -- settlement\n  item_count   '+n+'\n\ntext_resources  (text ID + language "'+l.id.slice(0,2)+'")\n  product.p77.name    '+l.prod+'\n  cart.count          '+forms.join(' | ')+'\n  button.add_to_cart  '+l.btn+'\n\nfx quote  USD → '+l.cur+'  '+l.rate+'   (fixed for the lab)';
+  $('#l-ui').innerHTML='<div class="l-card" dir="'+(l.dir||'ltr')+'" lang="'+l.id+'"><b>'+esc(l.prod)+'</b><span class="l-price">'+esc(price)+'</span><span class="muted">'+esc(when)+'</span><span>'+esc(msg)+'</span><span class="l-btn">'+esc(l.btn)+'</span></div>';
+  const st=$('#l-st');st.className='st ok';st.textContent=l.id+' · plural "'+cat+'"';
+  let t='The order was placed at 21:30 UTC on June 14, 2022, and in '+l.tz.replace('_',' ')+' it shows as '+when+(day!==14?', already the next day':'')+'. ';
+  t+=l.cur==='USD'?'The price is shown in the settlement currency, USD. ':'The 49.99 USD price is quoted as '+price+' at the lab\'s rate of '+l.rate+(digits===0?'; the yen has no minor unit, so it is rounded to a whole number':'')+'. ';
+  t+=forms.length===1?'Japanese has one form for every count, so the sentence never changes. ':'The count '+n+' uses the "'+cat+'" form, one of '+forms.length+' the translator wrote for this language. ';
+  if(nf!==String(n))t+='The digits are the locale\'s own. ';
+  if(l.dir==='rtl')t+='Arabic reads right to left, so the whole card is mirrored. ';
+  if(l.btn.length>EN.btn.length)t+='The button text is '+l.btn.length+' characters against 11 in English, '+Math.round((l.btn.length/11-1)*100)+'% longer, which is why the layout reserves space. ';
+  if(l.id.startsWith('en')&&n===1)t+='Glued together in code as "You have " + n + " items", this would read "You have 1 items in your cart". ';
+  if(l.id==='en-IN')t+='Same language as en-US, but a different locale: rupees, Indian time and, for large numbers, lakh grouping such as 12,34,567. ';
+  $('#l-txt').textContent=t.trim()}
+$$('[data-ll]').forEach(bt=>bt.addEventListener('click',()=>{cur=LOC[+bt.dataset.ll];press('[data-ll]',bt);draw()}));
+$('#l-c').addEventListener('input',draw);
+draw();
+}
+
+/* render pipeline */
+Flow($('#f-render'),{w:1100,h:300,minw:860,label:'How a browser renders a page: index.html is parsed into the DOM tree and style.css into the CSSOM tree; they combine into the render tree, followed by layout, paint and display on the GPU',
+nodes:{html:{x:80,y:80,w:120,k:'doc',t:'index.html'},css:{x:80,y:220,w:120,k:'doc',t:'style.css'},
+dom:{x:290,y:80,w:170,k:'svc',t:'DOM tree',s:'1 · parse HTML'},cssom:{x:290,y:220,w:170,k:'svc',t:'CSSOM tree',s:'2 · parse CSS'},
+rt:{x:520,y:150,w:170,h:60,k:'dark',t:'Render tree',s:'3 · combine'},lay:{x:720,y:150,w:140,t:'Layout',s:'4 · position, size'},
+pnt:{x:880,y:150,w:120,t:'Paint',s:'5 · pixels'},dsp:{x:1030,y:150,w:110,k:'app',t:'Display',s:'6 · GPU'}},
+edges:{hd:{a:'html',b:'dom',t:'parse',ly:-12},hl:{a:'html',b:'css',t:'<link>',lx:26},cc:{a:'css',b:'cssom',t:'parse',ly:-12},d1:{a:'dom',b:'rt'},d2:{a:'cssom',b:'rt'},l1:{a:'rt',b:'lay'},p1:{a:'lay',b:'pnt'},s1:{a:'pnt',b:'dsp'}},
+steps:[{e:['hd'],n:['dom'],t:'1 · Parse HTML into the DOM',d:'When the HTML arrives from the server, the browser parses it right away into a DOM tree: html with head (title, link) and body (an h1 holding "Hello," and a span, then an img).',p:'HTML'},
+{e:['hl','cc'],n:['css','cssom'],t:'2 · Parse CSS into the CSSOM',d:'The link tag loads style.css, which is parsed into the CSSOM: 20px of padding on body, 20px text in the h1, a 36px bold block for the span, and an image 100px wide, floated right.',p:'CSS'},
+{e:['d1','d2'],n:['rt'],t:'3 · Combine into the render tree',d:'The render tree maps every visible node with its styles. head, title and link are not in it, and neither would be anything with display: none.',p:'styles'},
+{e:['l1'],n:['lay'],t:'4 · Layout',d:'The browser computes the geometry of every element in the render tree: its position and size.',p:'x, y, w, h'},
+{e:['p1'],n:['pnt'],t:'5 · Paint',d:'The render tree is turned into the content on the screen, and the browser gets the absolute pixels.',p:'pixels'},
+{e:['s1'],n:['dsp'],t:'6 · Display',d:'The pixels go to the GPU and appear on the page: "Hello," and a large, bold "ByteByteGo." with the banner on the right.',p:'GPU'}]});
+
+/* render tree lab */
+{
+const N=[{id:'html',x:260,y:26},{id:'head',x:120,y:86,p:'html'},{id:'body',x:400,y:86,p:'html'},{id:'title',x:60,y:150,p:'head'},{id:'link',x:180,y:150,p:'head'},
+{id:'h1',x:330,y:150,p:'body'},{id:'img',x:470,y:150,p:'body'},{id:'hello',x:250,y:214,p:'h1',t:'"Hello,"'},{id:'span',x:400,y:214,p:'h1'},{id:'bbg',x:400,y:274,p:'span',t:'"ByteByteGo."'}];
+const P=Object.fromEntries(N.map(n=>[n.id,n]));
+let img='show',sp='block';
+function state(id){if(['head','title','link'].includes(id))return 'out';if(id==='img')return img==='none'?'out':img==='hidden'?'hid':'in';if((id==='span'||id==='bbg')&&sp==='none')return 'out';return 'in'}
+function draw(){
+  let s='';N.forEach(n=>{if(n.p){const q=P[n.p];s+='<line x1="'+q.x+'" y1="'+(q.y+15)+'" x2="'+n.x+'" y2="'+(n.y-15)+'" stroke="'+(state(n.id)==='out'?'#bbb':'var(--blue)')+'" stroke-dasharray="'+(state(n.id)==='out'?'4 4':'0')+'"/>'}});
+  N.forEach(n=>{const st=state(n.id),rx=n.t?56:40;s+='<ellipse cx="'+n.x+'" cy="'+n.y+'" rx="'+rx+'" ry="15" fill="'+(st==='in'?'var(--tint)':st==='hid'?'#fff':'#eee')+'" stroke="'+(st==='out'?'#bbb':'var(--blue)')+'" stroke-dasharray="'+(st==='in'?'0':'4 3')+'"/>'+T(n.x,n.y+4,n.t||n.id,'font:12px var(--fm);fill:'+(st==='out'?'#999':'var(--ink)'),'middle')});
+  $('#t-svg').innerHTML=s;
+  const iSt=img==='none'?'display:none':img==='hidden'?'visibility:hidden':'';
+  $('#t-page').innerHTML='<div class="t-bar">bytebytego.com</div><div class="t-body"><div class="t-h1">Hello, <span style="display:'+sp+';font-size:36px;font-weight:700">ByteByteGo.</span></div><div class="t-img" role="img" aria-label="banner.png" style="'+iSt+'">banner.png</div></div>';
+  $('#t-css').textContent='body { padding-top: 20px }\nh1   { font-size: 20px }\nspan { display: '+sp+';'+(sp==='none'?'':' font-size: 36px; font-weight: bold')+' }\nimg  { '+(img==='none'?'display: none':'width: 100px; float: right'+(img==='hidden'?'; visibility: hidden':''))+' }';
+  const inT=N.filter(n=>state(n.id)!=='out').length;
+  const st=$('#t-st');st.className='st '+(inT===7?'ok':'wait');st.textContent=inT+' of 10 nodes in the render tree';
+  let t='head, title and link are in the DOM but not in the render tree: the browser\'s default stylesheet gives them display: none. ';
+  if(img==='none')t+='The img has display: none, so it is left out too. Layout gives it no box and nothing is painted. ';
+  else if(img==='hidden')t+='The img has visibility: hidden. It stays in the render tree and layout still reserves its 100px box, but paint skips it. ';
+  else t+='The img is in the render tree, 100px wide and floated right. ';
+  if(sp==='none')t+='The span has display: none, so it and its text "ByteByteGo." are left out, and only "Hello," is painted.';
+  else if(sp==='inline')t+='The span is inline, so "ByteByteGo." continues on the same line as "Hello,", still at 36px.';
+  else t+='The span is a block, so "ByteByteGo." starts on a new line at 36px and bold.';
+  $('#t-txt').textContent=t}
+$$('[data-ti]').forEach(bt=>bt.addEventListener('click',()=>{img=bt.dataset.ti;press('[data-ti]',bt);draw()}));
+$$('[data-ts]').forEach(bt=>bt.addEventListener('click',()=>{sp=bt.dataset.ts;press('[data-ts]',bt);draw()}));
+draw();
+}
+
+/* join lab */
+{
+const A=[[1,'X1'],[2,'X2'],[3,'X3']],B0=[[1,'Y1'],[2,'Y2'],[4,'Y3']];
+let jt='inner',timer=null,step=-1;
+const B=()=>$('#j-dup').checked?[...B0,[2,'Y4']]:B0;
+function rows(){
+  const b=B(),out=[];
+  A.forEach((a,i)=>{let m=false;b.forEach((r,j)=>{if(r[0]===a[0]){m=true;out.push({k:a[0],a:a[1],b:r[1],ia:i,ib:j})}});if(!m&&(jt==='left'||jt==='full'))out.push({k:a[0],a:a[1],b:null,ia:i,ib:null})});
+  if(jt==='right'||jt==='full')b.forEach((r,j)=>{if(!A.some(a=>a[0]===r[0]))out.push({k:r[0],a:null,b:r[1],ia:null,ib:j})});
+  let res=out;if($('#j-where').checked)res=out.filter(r=>r.b!==null);
+  return res.sort((x,y)=>x.k-y.k||String(x.a).localeCompare(String(y.a))||String(x.b).localeCompare(String(y.b)))}
+const RH=34,Y0=56;
+function table(x,title,cols,data,hl,inc){
+  const w=cols.reduce((s,c)=>s+c[1],0);let s=T(x,28,title,'font:600 13px var(--fm);fill:var(--ink)');
+  let cx=x;cols.forEach(c=>{s+='<rect x="'+cx+'" y="34" width="'+c[1]+'" height="22" fill="var(--ink)"/>'+T(cx+c[1]/2,49,c[0],'font:600 12px var(--fm);fill:#fff','middle');cx+=c[1]});
+  data.forEach((r,i)=>{const y=Y0+i*RH;cx=x;const on=hl&&hl.includes(i),fill=on?'var(--green)':inc&&inc[i]?'var(--tint)':'#fff';
+    r.forEach((v,k)=>{s+='<rect x="'+cx+'" y="'+y+'" width="'+cols[k][1]+'" height="'+RH+'" fill="'+fill+'" stroke="var(--rule-strong)"/>'+T(cx+cols[k][1]/2,y+21,v===null?'NULL':v,'font:'+(v===null?'italic ':'')+'12px var(--fm);fill:'+(v===null?'var(--red)':'var(--ink)'),'middle');cx+=cols[k][1]})});
+  return s}
+function draw(){
+  const b=B(),res=rows(),show=step<0?res.length:step+1,cur=step>=0?res[step]:null;
+  const incA=A.map((_,i)=>res.some(r=>r.ia===i)),incB=b.map((_,j)=>res.some(r=>r.ib===j));
+  let s='';
+  A.forEach((a,i)=>b.forEach((r,j)=>{if(r[0]===a[0]){const on=cur&&cur.ia===i&&cur.ib===j;s+='<line x1="150" y1="'+(Y0+i*RH+17)+'" x2="330" y2="'+(Y0+j*RH+17)+'" stroke="'+(on?'var(--green-deep)':'var(--blue)')+'" stroke-width="'+(on?3:1.5)+'"/>'}}));
+  s+=table(30,'Table A',[['key',50],['val',70]],A,cur&&cur.ia!==null?[cur.ia]:null,incA);
+  s+=table(330,'Table B',[['key',50],['val',70]],b,cur&&cur.ib!==null?[cur.ib]:null,incB);
+  s+=table(620,'Result: '+res.length+' rows',[['key',70],['A.val',100],['B.val',100]],res.slice(0,show).map(r=>[r.k,r.a,r.b]),cur?[step]:null,null);
+  s+='<path d="M500 110 h80" stroke="var(--ink)" marker-end="url(#j-ar)"/><defs><marker id="j-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink)"/></marker></defs>';
+  $('#j-svg').innerHTML=s;
+  const kw={inner:'INNER JOIN',left:'LEFT JOIN',right:'RIGHT JOIN',full:'FULL OUTER JOIN'}[jt];
+  $('#j-sql').textContent='SELECT COALESCE(A.key, B.key) AS key, A.val, B.val\nFROM A '+kw+' B ON A.key = B.key\n'+($('#j-where').checked?'WHERE B.val IS NOT NULL\n':'')+'ORDER BY key;';
+  const st=$('#j-st');st.className='st ok';st.textContent=res.length+' rows';
+  const nA=res.filter(r=>r.b===null).length,nB=res.filter(r=>r.a===null).length,nM=res.length-nA-nB;
+  let t=nM+' matching '+(nM===1?'row':'rows')+(nA?', plus '+nA+' from A with no match in B':'')+(nB?', plus '+nB+' from B with no match in A':'')+'. ';
+  if($('#j-dup').checked&&res.some(r=>r.k===2))t+='Key 2 appears twice in B, so A\'s row with key 2 matches twice and shows up twice. ';
+  if($('#j-where').checked&&(jt==='left'||jt==='full'))t+='The WHERE clause runs after the join and removes the rows where B had no match, so this '+kw+' returns the same rows as '+(jt==='left'?'an INNER JOIN':'a RIGHT JOIN')+'. Move the condition into the ON clause to keep them.';
+  else if(jt==='inner')t+='Rows with keys 3 and 4 have no partner, so the inner join drops them.';
+  $('#j-txt').textContent=t.trim()}
+function stop(){clearTimeout(timer);timer=null;step=-1}
+$$('[data-jt]').forEach(bt=>bt.addEventListener('click',()=>{jt=bt.dataset.jt;press('[data-jt]',bt);stop();draw()}));
+['#j-dup','#j-where'].forEach(q=>$(q).addEventListener('change',()=>{stop();draw()}));
+$('#j-play').addEventListener('click',()=>{stop();const n=rows().length;step=0;draw();const tick=()=>{if(step<n-1){step++;draw();timer=setTimeout(tick,900)}else timer=setTimeout(()=>{step=-1;draw()},1200)};timer=setTimeout(tick,900)});
+draw();
+}
+
+/* error handling diagram */
+Flow($('#f-err'),{w:1000,h:500,minw:820,label:'How to handle a web request error: the browser sends requests through a gateway to the server. On an HTTP error it asks whether to retry: not for 4XX client errors (400, 403, 404, 429), and with care for 5XX server errors (500, 503, 504), using exponential backoff. The gateway protects the server with a rate limiter and a circuit breaker',
+nodes:{s5:{x:150,y:60,w:240,h:64,k:'svc',t:'5XX server errors',s:'500, 503, 504'},s4:{x:470,y:60,w:240,h:64,k:'pink',t:'4XX client errors',s:'400, 403, 404, 429'},
+q:{x:310,y:190,w:110,h:44,k:'dark',t:'Retry?'},br:{x:310,y:330,w:150,h:70,k:'app',t:'Browser',s:'on HTTP error'},
+bo:{x:130,y:250,w:200,h:60,t:'Exponential backoff',s:'longer delays, capped retries'},
+gw:{x:640,y:330,w:130,h:110,k:'svc',t:'Gateway',s:'flow control'},sv:{x:880,y:330,w:130,t:'Server'},
+rl:{x:560,y:450,w:200,h:56,t:'Rate limiter',s:'token or leaky bucket'},cb:{x:820,y:450,w:220,h:56,t:'Circuit breaker',s:'stop, then limited flow'}},
+edges:{rq:{a:'br',b:'gw',t:'requests',ly:-14},fw:{a:'gw',b:'sv'},ask:{a:'br',b:'q'},no4:{a:'q',b:'s4',t:'no',lx:12,ly:-4},yes5:{a:'q',b:'s5',t:'with care',lx:-30,ly:-4},bk:{a:'s5',b:'bo'},rlE:{a:'gw',b:'rl'},cbE:{a:'gw',b:'cb'}},
+steps:[{e:['rq','fw'],n:['gw','sv'],t:'Requests go through a gateway',d:'The browser sends its requests through a flow control gateway in front of the server.',p:'GET'},
+{e:['-fw','-rq','ask'],n:['q'],t:'An error comes back',d:'The request fails with an HTTP error. The easiest thing is to try again and hope it goes away, but retries must not make things worse.',p:'error'},
+{e:['no4'],n:['s4'],t:'4XX: do not retry',d:'A 400, 403, 404 or 429 says the client is at fault. Sending the same request again gets the same answer, so the browser doesn\'t retry.',p:'404'},
+{e:['yes5','bk'],n:['s5','bo'],t:'5XX: try again carefully',d:'A 500, 503 or 504 may go away, so the browser retries with exponential backoff: the delay between retries grows exponentially, and the number of retries is capped.',p:'503'},
+{e:['rq','rlE'],n:['rl'],t:'Rate limiter',d:'Not every browser retries gracefully, so the server takes care of its own safety. The gateway limits how often a request can be made, with a token bucket or a leaky bucket.',p:'429'},
+{e:['rq','cbE'],n:['cb'],t:'Circuit breaker',d:'When errors pass a threshold, the circuit breaker stops the HTTP flow at once. After a set time it lets a limited amount through, and if that works, it slowly lets all the traffic through.',p:'open'}]});
+
+/* error handling lab */
+{
+const CODES=[[400,'Bad Request'],[403,'Forbidden'],[404,'Not Found'],[429,'Too Many Requests'],[500,'Internal Server Error'],[503,'Service Unavailable'],[504,'Gateway Timeout']];
+const CAPS=[0,1000,2000,5000,10000,30000,60000];
+let code=503,meth='GET';
+$('#e-codes').innerHTML='<span class="muted">Status</span>'+CODES.map(([c,n])=>'<button type="button" class="tb" data-ec="'+c+'" aria-pressed="'+(c===code)+'">'+c+' '+n+'</button>').join('');
+const ms=v=>v>=1000?+(v/1000).toFixed(2)+' s':Math.round(v)+' ms';
+function draw(){
+  const b=+$('#e-b').value,n=+$('#e-n').value,cap=CAPS[+$('#e-c').value],jit=$('#e-j').checked;
+  $('#e-bv').textContent=b+' ms';$('#e-nv').textContent=n;$('#e-cv').textContent=cap?ms(cap):'none';
+  const c4=code<500,dup=!c4&&meth==='POST';
+  const retry=!c4;
+  const r=rng(11),D=[],J=[];for(let k=1;k<=n;k++){const d=cap?Math.min(cap,b*2**(k-1)):b*2**(k-1);D.push(d);J.push(r()*d)}
+  const W=jit?J:D,mx=Math.max(...D);
+  let s='';
+  if(!retry){s+=T(500,100,'One attempt, no retry','font:600 16px var(--fm);fill:var(--ink)','middle')+T(500,126,code+' means the request itself is wrong; the same request gets the same answer.','font:12px var(--fm);fill:var(--muted)','middle')}
+  else{const slot=880/10,bw=Math.min(56,slot-14);
+    s+='<line x1="60" y1="180" x2="960" y2="180" stroke="var(--rule-strong)"/>'+T(60,16,'Wait before each retry','font:600 12px var(--fm);fill:var(--ink)');
+    D.forEach((d,i)=>{const x=80+i*slot,h=d/mx*140,hj=W[i]/mx*140;
+      if(jit)s+='<rect x="'+x+'" y="'+(180-h).toFixed(1)+'" width="'+bw+'" height="'+h.toFixed(1)+'" fill="none" stroke="var(--blue)" stroke-dasharray="4 3"/>';
+      s+='<rect x="'+x+'" y="'+(180-hj).toFixed(1)+'" width="'+bw+'" height="'+Math.max(hj,1).toFixed(1)+'" fill="'+(dup?'var(--red)':'var(--blue)')+'" opacity=".85"/>'+T(x+bw/2,(180-Math.max(h,hj)-6).toFixed(1),ms(W[i]),'font:11px var(--fm);fill:var(--ink)','middle')+T(x+bw/2,198,'retry '+(i+1),'font:11px var(--fm);fill:var(--muted)','middle')})}
+  $('#e-svg').innerHTML=s;
+  const tot=W.reduce((x,y)=>x+y,0),st=$('#e-st'),kv=$('#e-kv');
+  if(!retry){kv.innerHTML='<div><b>1</b><span>attempt</span></div><div><b>0 ms</b><span>spent waiting</span></div>';st.className='st bad';st.textContent=code===429?'don\'t retry now':'don\'t retry'}
+  else{kv.innerHTML='<div><b>'+(n+1)+'</b><span>attempts at most</span></div><div><b>'+ms(W[W.length-1])+'</b><span>last wait</span></div><div><b>'+ms(tot)+'</b><span>total wait before giving up</span></div>';
+    st.className='st '+(dup?'wait':'ok');st.textContent=dup?'retry only if safe':'retry with backoff'}
+  let t='';
+  if(code===429)t='429 is a client error, so by the post\'s rule the browser doesn\'t retry it right away. The server is rate limiting this client. If the response has a Retry-After header, the client can try again once that time has passed.';
+  else if(c4)t=code+' '+CODES.find(x=>x[0]===code)[1]+' is a client error. The request is wrong as sent, so the browser shows an error or fixes the request instead of retrying.';
+  else{
+    t=code+' '+CODES.find(x=>x[0]===code)[1]+' may be temporary, so the browser retries up to '+n+' times. The waits double each time from '+b+' ms'+(cap?', capped at '+ms(cap):'')+', '+(jit?'with full jitter, so clients that failed together spread out; the dashed outline is the delay before jitter. ':'and add up to '+ms(tot)+' before it gives up. ');
+    if(meth==='POST')t+='But this POST creates an order and is not idempotent. '+(code===504?'With a gateway timeout, the server may have saved the order after the gateway gave up, so a retry can create a second one.':'If the server saved the order before it failed, a retry creates a second one.')+' Retry it only with an idempotency key.';
+    else if(meth==='POSTK')t+='The POST carries an idempotency key, so the server recognizes a repeat and returns the first result instead of creating a second order.';
+    else t+='GET is idempotent, so a retry can\'t change anything on the server.';
+    if(!jit)t+=' Without jitter, every browser that failed at the same moment retries at the same moments too.';
+    if(code===503)t+=' A 503 may carry a Retry-After header, which the browser should respect.'}
+  $('#e-txt').textContent=t}
+$$('[data-ec]').forEach(bt=>bt.addEventListener('click',()=>{code=+bt.dataset.ec;press('[data-ec]',bt);draw()}));
+$$('[data-em]').forEach(bt=>bt.addEventListener('click',()=>{meth=bt.dataset.em;press('[data-em]',bt);draw()}));
+['#e-b','#e-n','#e-c'].forEach(q=>$(q).addEventListener('input',draw));$('#e-j').addEventListener('change',draw);
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:480,minw:900,label:{aws:'Live reactions on AWS: viewers post reactions through Amazon API Gateway to a Go service on Amazon ECS, which writes to Amazon MSK; Spark on Amazon EMR counts every 2 seconds into a second topic; a Python publisher on ECS sends the counts to the AWS IoT Core MQTT broker, which pushes them to viewers over MQTT over WebSocket; both topics are archived to Amazon S3',az:'Live reactions on Azure: viewers post reactions through Azure API Management to a Go service on Azure Container Apps, which writes to Event Hubs over Kafka; Spark on Azure Databricks counts every 2 seconds into a second event hub; a Python publisher sends the counts to the Event Grid MQTT broker, which pushes them to viewers over MQTT over WebSocket; Event Hubs Capture archives both to Blob Storage'},
+regions:[{x:275,y:325,w:463,h:105,t:'PubSub'}],
+nodes:{fans:{x:60,y:270,k:'user',any:['Viewers','3 million in the app','the viewers']},
+gw:{x:220,y:190,w:160,k:'svc',aws:['API Gateway','throttling','Amazon API Gateway'],az:['API Management','rate-limit policy','Azure API Management'],r:'Gateway',n:'Answers 429 when a client goes over its limit.'},
+go:{x:410,y:190,w:160,k:'svc',aws:['ECS on Fargate','Go ingest service','the Go service on Amazon ECS'],az:['Container Apps','Go ingest service','the Go service on Azure Container Apps'],r:'Ingest',n:'Hands each event to a batching Kafka producer and answers 202.'},
+k1:{x:640,y:190,w:160,k:'queue',aws:['MSK','reactions-raw','Amazon MSK'],az:['Event Hubs','reactions-raw','Event Hubs'],r:'Buffer',n:'Round-robin partitions, so one match doesn\'t land on one partition.'},
+sp:{x:900,y:190,w:200,h:60,k:'dark',aws:['EMR','Spark Structured Streaming','Spark on Amazon EMR'],az:['Azure Databricks','Spark Structured Streaming','Spark on Azure Databricks'],r:'Aggregate every 2 s',n:'Processing-time trigger of 2 seconds.'},
+k2:{x:900,y:380,w:160,k:'queue',aws:['MSK','reactions-agg','the reactions-agg topic on MSK'],az:['Event Hubs','reactions-agg','the reactions-agg event hub'],r:'Counts'},
+py:{x:640,y:380,w:170,k:'svc',aws:['ECS on Fargate','Python publisher','a Python publisher on ECS'],az:['Container Apps','Python publisher','a Python publisher on Container Apps'],r:'Publish'},
+mq:{x:390,y:380,w:200,k:'svc',aws:['IoT Core','MQTT broker','the AWS IoT Core MQTT broker'],az:['Event Grid','MQTT broker','the Event Grid MQTT broker'],r:'Fan-out',n:'MQTT over WebSocket on port 443; QoS 0.'},
+s3:{x:760,y:55,w:200,k:'db',aws:['S3','via MSK Connect','Amazon S3, through an S3 sink connector on MSK Connect'],az:['Blob Storage','via Event Hubs Capture','Azure Blob Storage, through Event Hubs Capture'],r:'Archive',n:'Raw reactions and counts, kept for analytics.'}},
+edges:{r1:{a:'fans',b:'gw',t:'POST',lx:-14,ly:-12},r2:{a:'gw',b:'go'},r3:{a:'go',b:'k1',t:'produce',ly:-12},r4:{a:'k1',b:'sp',t:'consume',ly:-12},r5:{a:'sp',b:'k2',t:'counts / 2 s',lx:46},
+r6:{a:'k2',b:'py',t:'consume',lx:6,ly:-12},r7:{a:'py',b:'mq',t:'publish',ly:-12},r8:{a:'mq',b:'fans',t:'MQTT',lx:-20,ly:-12},
+a1:{a:'k1',b:'s3',t:'archive',lx:-34},a2:{a:'k2',b:'s3',t:'archive',via:[[1050,380],[1050,55]],ap:[982,380],bp:[862,55],ly:-160}},
+steps:[{e:['r1'],n:['gw'],t:'A goal, and a spike',d:'Two minutes from the end, the home side scores. Viewers tap 🔥 and 👏, and each tap is an HTTP POST with the match ID, the emoji ID and a UTC timestamp. It goes through {gw}, which throttles with a token bucket and answers 429 when the rate goes over the limit.',p:'POST 🔥'},
+{e:['r2','r3'],n:['go','k1'],t:'Accept and hand off',d:'{go} checks the match and emoji IDs, hands the event to its Kafka producer and answers 202 without waiting. The producer batches events, so one write to the broker carries hundreds of taps.',p:'202'},
+{e:['r3'],n:['k1'],t:'Buffer the spike',d:'{k1} absorbs the burst. Events go to partitions round robin rather than by match ID: nearly all of them belong to one match, and keyed by match they would all land on one partition. Spark does the grouping.',p:'60k/s'},
+{e:['r4','r5'],n:['sp','k2'],t:'Count every 2 seconds',d:'{sp} reads the topic with a 2-second processing-time trigger, counts reactions by match and emoji for each window, and writes one record per match to {k2}. At the peak that is 120,000 taps in and one record out.',p:'1 record'},
+{e:['r6','r7'],n:['py','mq'],t:'Publish',d:'{py} reads the counts and publishes each record to its match\'s MQTT topic, matches/m-0614/reactions, on {mq}.',p:'counts'},
+{e:['r8'],n:['fans'],t:'Fan out',d:'{mq} sends the message to every viewer subscribed to that match, over MQTT over WebSocket: 3 million copies every 2 seconds, or 1.5 million a second. Each app turns the counts into a burst of emojis.',p:'MQTT'},
+{e:['a1','a2'],n:['s3'],t:'Keep the history',d:'Both topics are copied to {s3}. After the final, the analytics team finds the minute with the most reactions without touching the live system.',p:'archive'}],
+extra:[['Kafka API','Amazon MSK','Event Hubs Standard, Premium or Dedicated, port 9093','The Go, Spark and Python clients use the same Kafka code on both.'],
+['Translation drafts','Amazon Translate','Azure AI Translator','Machine drafts of new text resources; people review them before release.'],
+['Errors','App backoff; 429 from API Gateway throttling','App backoff; 429 from the rate-limit policy','No retry on 4XX; at most two retries on 5XX, since a lost tap doesn\'t matter.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to learn payments?</title>
+<meta name="description" content="The payment industry mind map walked branch by branch, with a settlement lab comparing RTGS, deferred net and hybrid settlement, the four cross-border models, and an end-to-end payment system on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#s-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.s-leg{font-size:12px;margin:0 0 6px}
+#s-tab td:first-child,#s-tab td:nth-child(3){font-family:var(--fm);white-space:nowrap}
+</style>
+</head>
+<body data-root="../" data-post="learn-payments">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>01</span></nav>
+<h1>How to learn payments?</h1>
+<p class="lead">The post is one large mind map: a top-down view of the payment industry and an overview of how payment systems work. This page walks the map branch by branch, follows one payment through the parts of the industry, and runs a settlement lab that compares real-time gross settlement with deferred net settlement. Then it builds the map's last branch, an end-to-end payment system, on AWS and Azure.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Settlement lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-learn-payments">Original post · Jun 23, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="parts"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The industry</p>
+<h2 id="parts-h" data-toc="The parts of the industry">The parts of the industry</h2>
+<div class="cols">
+<div class="prose">
+<p>Different countries have different payment frameworks. In general, though, the payment industry is made of these parts:</p>
+<ul>
+<li><b>Regulatory authority</b>, which sets and enforces the rules.</li>
+<li><b>Central bank</b>, which issues the currency and holds the accounts that banks settle on.</li>
+<li><b>Commercial banks</b>, which hold the accounts of people and businesses.</li>
+<li><b>Non-bank payment companies</b>, such as gateways and processors.</li>
+<li><b>Payment systems</b>, which move payment instructions between institutions.</li>
+<li><b>Clearing networks</b>, which exchange and reconcile the instructions and work out who owes whom.</li>
+<li><b>Settlement systems</b>, which move the money between the institutions' accounts so the obligation is discharged.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>More material</h3>
+<p>The post recommends these for going deeper:</p>
+<ul>
+<li>Glenbrook's <i>Payment Systems in the U.S.</i></li>
+<li>The website of the BIS, the Bank for International Settlements</li>
+<li>PayPal's documentation</li>
+<li>Stripe's documentation</li>
+<li>SWIFT's documentation</li>
+</ul>
+<p>Other posts on this blog cover parts of the map in depth: the <a href="payment-system.html">payment system</a>, <a href="money-movement.html">how money moves</a>, <a href="reconciliation.html">reconciliation</a>, <a href="foreign-exchange.html">foreign exchange</a> and <a href="swift.html">SWIFT</a>.</p>
+</div>
+</div>
+<figure id="f-flow" style="margin-top:28px"></figure>
+</div></section>
+
+<section class="sec soft" id="map"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The mind map</p>
+<h2 id="map-h" data-toc="The map, branch by branch">The map, branch by branch</h2>
+<div class="cols3">
+<div class="card">
+<h3>Market framework</h3>
+<p>Legal framework, central bank, commercial bank, clearing network, settlement system and payment system: the parts above, as each country arranges them.</p>
+</div>
+<div class="card">
+<h3>Payment systems</h3>
+<p><b>Large-value (LVPS):</b> Fedwire, NSS (National Settlement Service), CHIPS and CLS (Continuous Linked Settlement).<br><b>Retail (RPS):</b> ACH, check clearing and card systems.<br><b>Fast (FPS):</b> settled by RTGS, DNS or a hybrid.<br><b>Other:</b> SWIFT, with its messaging, processors and standards.</p>
+</div>
+<div class="card">
+<h3>Clearing and settlement</h3>
+<p><b>Clearing systems:</b> NSCC, CME Clearing and ICE Clear.<br><b>Settlement systems:</b> CSDs (central securities depositories) and SSS (securities settlement systems).</p>
+</div>
+<div class="card">
+<h3>Third-party payment companies</h3>
+<p>ISO/MSP, payment gateway, payment processor, and hybrids that do more than one of these.</p>
+</div>
+<div class="card">
+<h3>Cross-border payments</h3>
+<p>Correspondent banking, interlinking, single platform and peer-to-peer.</p>
+</div>
+<div class="card">
+<h3>Future trends</h3>
+<p>Faster cross-border payments, CBDC (central bank digital currency) and open banking.</p>
+</div>
+</div>
+<p class="muted" style="margin-top:18px">The last branch, end-to-end payment system design, is built in the AWS and Azure section below: order management, cashier, account management, treasury management, billing, chargeback and dispute, payment channels, risk management, and ledger and accounting.</p>
+</div></section>
+
+<section class="sec" id="systems"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Payment systems</p>
+<h2 id="systems-h" data-toc="Large-value, retail and fast">Large-value, retail and fast</h2>
+<div class="cols">
+<div class="prose">
+<h3>Large-value payment systems</h3>
+<ul>
+<li><b>Fedwire</b> is the real-time gross settlement system operated by the Federal Reserve Banks. Each transfer settles immediately, and settlement is final and irrevocable.</li>
+<li><b>CHIPS</b>, run by The Clearing House, keeps matching and offsetting payment obligations, so participants move more value with less funding. Once a payment is settled, settlement is final and irrevocable.</li>
+<li><b>CLS</b> settles foreign exchange trades payment versus payment (PvP): both currencies of a trade settle together or not at all.</li>
+</ul>
+<h3>Retail payment systems</h3>
+<ul>
+<li><b>ACH</b> moves batches of payments such as payroll and bill payments.</li>
+<li><b>Check clearing</b> exchanges and settles checks between banks.</li>
+<li><b>Card systems</b> come in two shapes. In an open-loop scheme such as Visa or Mastercard, the network connects many banks that issue cards and many that sign up merchants. In a closed-loop scheme, which the map gives American Express as the example of, one company issues the cards and signs up the merchants itself.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>Fast payment systems</h3>
+<p>A fast payment system moves money between accounts in seconds, around the clock. The map lists three ways to settle between the banks:</p>
+<ul>
+<li><b>RTGS</b>: each payment settles on its own, in central bank money, the moment it is made.</li>
+<li><b>DNS</b>: payments are credited to customers at once, but the banks settle only the net amounts later.</li>
+<li><b>Hybrid</b>: payments queue and are matched against each other in frequent cycles, each settled with finality.</li>
+</ul>
+<table class="stack">
+<thead><tr><th>Country</th><th>System</th><th>Run by</th></tr></thead>
+<tbody>
+<tr><td>US</td><td>RTP</td><td>The Clearing House, live since 2017</td></tr>
+<tr><td>India</td><td>IMPS</td><td>National Payments Corporation of India, launched in November 2010</td></tr>
+<tr><td>Brazil</td><td>Pix</td><td>Central Bank of Brazil, launched in 2020</td></tr>
+<tr><td>Nigeria</td><td>NIP</td><td>Nigeria Inter-Bank Settlement System (NIBSS)</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Settlement lab">Settlement lab: gross or net</h2>
+<p class="lead">Four banks send each other twelve payments during a day, 345 million in total. Each bank starts with the same balance at the central bank. Pick a settlement method and a balance, and see how much settles, when it becomes final, and what happens if one bank can't pay at the end of the day. Amounts are in millions and made up for the lab.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Bank A, B, C and D</span><span id="s-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Settlement method"><span class="muted">Method</span><button type="button" class="tb" data-sm="rtgs" aria-pressed="true">RTGS</button><button type="button" class="tb" data-sm="dns" aria-pressed="false">DNS</button><button type="button" class="tb" data-sm="hyb" aria-pressed="false">Hybrid, cycles of 4</button></div>
+<label class="rng"><span>Opening balance of each bank <b id="s-bv">30</b></span><input type="range" id="s-b" min="0" max="60" step="5" value="30"></label>
+<label class="chk"><input type="checkbox" id="s-fail"> Bank D fails before the end-of-day settlement</label>
+<svg id="s-svg" viewBox="0 0 1000 268" role="img" aria-label="The day's twelve payments between banks A, B, C and D, drawn on a timeline"></svg>
+<p class="muted s-leg">Solid arrow: settled, final. Dashed line: waiting for money. Faint arrow: credited to the customer, not yet settled. Red: never settled, or unwound.</p>
+<div class="kv" id="s-kv"></div>
+<p id="s-txt"></p>
+<table class="stack" id="s-tab"><thead><tr><th>Time</th><th>Payment</th><th>Amount</th><th>What happened</th></tr></thead><tbody></tbody></table>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cross"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Across borders</p>
+<h2 id="cross-h" data-toc="Cross-border payments">Cross-border payments</h2>
+<p class="lead">The map lists four models. The BIS committee on payments (CPMI) describes the same family in its 2018 report on cross-border retail payments: correspondent banking, interlinking of payment infrastructures, closed-loop or in-house transfers, and peer-to-peer.</p>
+<figure id="f-cross"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<ul>
+<li><b>Correspondent banking.</b> One bank, the correspondent, holds deposits owned by other banks and provides payment services to them. A single payment may pass through a series of these relationships, which adds complexity, cost and time.</li>
+<li><b>Interlinking.</b> The national payment infrastructures of two countries, their ACHs or RTGS systems, are linked, so a bank in one can pay a bank in the other.</li>
+</ul>
+</div>
+<div class="prose">
+<ul>
+<li><b>Single platform.</b> One provider is present at both ends, so the payment moves inside its own platform. The BIS calls this a closed-loop or in-house transfer. It can be a proprietary network or a multinational bank present in both countries; either way the provider itself bridges the two.</li>
+<li><b>Peer-to-peer.</b> No payment provider sits between payer and payee. Until recently that mostly meant paper, such as cash sent by mail. Distributed ledgers and digital currencies now let it happen electronically.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="others"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The other branches</p>
+<h2 id="others-h" data-toc="Securities, companies and trends">Securities, payment companies and trends</h2>
+<div class="cols3">
+<div class="card">
+<h3>Clearing and settlement of securities</h3>
+<p>NSCC, part of DTCC, clears trades in the US securities markets and acts as the central counterparty. CME Clearing and ICE Clear do the same for their exchanges. Central securities depositories hold the securities, and securities settlement systems transfer them against payment.</p>
+</div>
+<div class="card">
+<h3>Third-party payment companies</h3>
+<p>An ISO or MSP signs up merchants on behalf of an acquiring bank. A payment gateway takes the payment details from the merchant's checkout and passes them on. A payment processor handles the transaction between the acquirer and the card networks. Many companies combine these roles.</p>
+</div>
+<div class="card">
+<h3>Future trends</h3>
+<p>Making cross-border payments faster and cheaper; central bank digital currencies, money issued by a central bank in digital form; and open banking, where banks let licensed third parties access accounts and start payments through APIs, with the customer's consent.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: end-to-end payment system</h2>
+<p class="lead">Kwame's team runs payments for an online plant nursery that sells one-off orders and monthly plant-care subscriptions. The map's last branch lists the modules an end-to-end payment system needs. Here is each one, with what it does for one subscription renewal.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The ledger is the source of truth.</b> Every movement is a double-entry record: the customer's receivable, the payment provider's clearing account, fees and cash. Treasury and reconciliation read from it; the <a href="reconciliation.html">reconciliation post</a> shows how it is matched against the provider's settlement files.</li>
+<li><b>Card data never touches the nursery's servers.</b> The cashier uses the payment provider's hosted fields, and the services only see a token. That keeps most of the system out of PCI DSS scope.</li>
+<li><b>Disputes take weeks, so they run as workflows.</b> A chargeback waits for evidence, a response deadline and the network's decision. A durable workflow sleeps between those steps without holding a server.</li>
+<li><b>Idempotency everywhere.</b> Each renewal carries an idempotency key from billing to the provider, so a retry after a timeout never charges twice. The <a href="double-payment.html">double payment post</a> covers it.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For any payments design question.</p></div>
+<ol class="steps">
+<li><p>Name the parties: payer, payee, their banks or providers, the network or payment system, and who settles with whom.</p></li>
+<li><p>Separate authorization, clearing and settlement, and say when each one happens.</p></li>
+<li><p>Choose gross or net settlement where you control it, and say what each costs in liquidity and risk.</p></li>
+<li><p>Keep a double-entry ledger and reconcile it against every external statement.</p></li>
+<li><p>Make every call that moves money idempotent.</p></li>
+<li><p>Plan for refunds, chargebacks, currency conversion and the regulations of each country.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What parts make up the payment industry, according to the post?</summary><div><p>Regulatory authority, central bank, commercial banks, non-bank payment companies, payment systems, clearing networks and settlement systems.</p></div></details>
+<details class="qa"><summary>What is the difference between clearing and settlement?</summary><div><p>Clearing exchanges and reconciles the payment instructions and works out who owes whom. Settlement moves the money between the institutions' accounts, which discharges the obligation.</p></div></details>
+<details class="qa"><summary>Why does RTGS need more liquidity than deferred net settlement?</summary><div><p>Every payment settles in full on its own, so a bank needs funds for each one as it goes. With net settlement, payments in both directions offset each other and only the net amount moves.</p></div></details>
+<details class="qa"><summary>What risk does deferred net settlement add?</summary><div><p>Payments look done before the banks have settled. If a bank can't pay its net amount, its payments have to be unwound and everyone's positions change.</p></div></details>
+<details class="qa"><summary>What does CLS's payment versus payment prevent?</summary><div><p>Paying one currency of a foreign exchange trade without receiving the other: both legs settle together or not at all.</p></div></details>
+<details class="qa"><summary>How does an open-loop card scheme differ from a closed-loop one?</summary><div><p>In an open loop, the network links many card-issuing banks and many merchant-acquiring banks. In a closed loop, one company issues the cards and signs up the merchants.</p></div></details>
+<details class="qa"><summary>Name the four cross-border models on the map.</summary><div><p>Correspondent banking, interlinking, single platform and peer-to-peer.</p></div></details>
+<details class="qa"><summary>Which modules does the map list for an end-to-end payment system?</summary><div><p>Order management, cashier, account management, treasury management, billing, chargeback and dispute, payment channels, risk management, and ledger and accounting.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-learn-payments">“How to learn payments?”</a> (Jun 23, 2022), ByteByteGo newsletter, and its mind map of the payment industry. The four cross-border models follow the CPMI report <a href="https://www.bis.org/cpmi/publ/d173.htm">Cross-border retail payments</a> (BIS, February 2018). Diagrams, the settlement lab and the AWS and Azure build drawn for this blog; the lab's banks and amounts are made up.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+
+/* hero: the mind map, branch by branch */
+{
+const L=(x,y,ls,a)=>ls.map((t,i)=>({x,y:y+(i-(ls.length-1)/2)*17+4,t,c:'m',a}));
+Flow($('#f-main'),{w:1240,h:760,minw:960,label:'Mind map of the payment industry: market framework, payment systems, clearing systems and settlement systems on the left; third-party payment companies, cross-border payments, future trends and end-to-end payment system design on the right',
+nodes:{pay:{x:620,y:390,w:180,h:64,k:'dark',t:'Payment\nindustry'},
+mf:{x:400,y:95,w:170,t:'Market\nframework'},ps:{x:400,y:330,w:170,t:'Payment\nsystems'},cl:{x:400,y:560,w:170,t:'Clearing\nsystem'},st:{x:400,y:680,w:170,t:'Settlement\nsystem'},
+tp:{x:840,y:95,w:170,t:'Third-party\npayment companies'},cb:{x:840,y:250,w:170,t:'Cross-border\npayments'},ft:{x:840,y:405,w:170,t:'Future\ntrends'},ee:{x:840,y:610,w:170,t:'End-to-end\npayment system'}},
+edges:{emf:{a:'pay',b:'mf'},eps:{a:'pay',b:'ps'},ecl:{a:'pay',b:'cl'},est:{a:'pay',b:'st'},etp:{a:'pay',b:'tp'},ecb:{a:'pay',b:'cb'},eft:{a:'pay',b:'ft'},eee:{a:'pay',b:'ee'}},
+notes:[...L(300,95,['Legal framework · central bank','Commercial bank · payment system','Clearing network · settlement system'],'end'),
+...L(300,330,['LVPS: Fedwire · NSS · CHIPS · CLS','RPS: ACH · check clearing · cards','cards, open loop: Visa · Mastercard','cards, closed loop: AmEx','FPS: RTGS · DNS · hybrid','US RTP · India IMPS','Brazil Pix · Nigeria NIP','Other: SWIFT messaging,','processors and standards'],'end'),
+...L(300,560,['NSCC · CME Clearing · ICE Clear'],'end'),
+...L(300,680,['CSDs: central securities depositories','SSS: securities settlement systems'],'end'),
+...L(940,95,['ISO/MSP · payment gateway','Payment processor · hybrid'],'start'),
+...L(940,250,['Correspondent banking · interlinking','Single platform · peer-to-peer'],'start'),
+...L(940,405,['Faster cross-border payments','CBDC · open banking'],'start'),
+...L(940,610,['Order management · cashier','Account management · treasury','Billing · chargeback and dispute','Payment channels · risk management','Ledger and accounting'],'start')],
+steps:[{e:['emf'],n:['mf'],t:'Market framework',d:'Every country arranges it differently, but the parts are much the same: a legal framework, a central bank, commercial banks, and the payment systems, clearing networks and settlement systems that connect them.',p:'rules'},
+{e:['eps'],n:['ps'],t:'Payment systems',d:'Large-value systems such as Fedwire, NSS, CHIPS and CLS. Retail systems: ACH, check clearing and card schemes, open loop or closed loop. Fast payment systems, settled by RTGS, DNS or a hybrid of the two, such as RTP, IMPS, Pix and NIP. And SWIFT for messaging and standards.',p:'pay'},
+{e:['ecl'],n:['cl'],t:'Clearing systems',d:'NSCC, CME Clearing and ICE Clear clear trades in securities and derivatives: they work out what each member owes and stand between the two sides of each trade.',p:'clear'},
+{e:['est'],n:['st'],t:'Settlement systems',d:'Central securities depositories hold securities, and securities settlement systems transfer them, usually against payment.',p:'settle'},
+{e:['etp'],n:['tp'],t:'Third-party payment companies',d:'Non-bank companies between merchants and banks: ISOs and MSPs sign up merchants, gateways pass the payment details on, processors handle the transactions, and hybrids do several of these.',p:'gateway'},
+{e:['ecb'],n:['cb'],t:'Cross-border payments',d:'Money crosses a border through correspondent banks, through linked national systems, inside one provider\'s own platform, or directly from peer to peer.',p:'abroad'},
+{e:['eft'],n:['ft'],t:'Future trends',d:'Faster and cheaper cross-border payments, central bank digital currencies, and open banking.',p:'next'},
+{e:['eee'],n:['ee'],t:'End-to-end payment system design',d:'The modules a company that takes payments has to build: order management, cashier, account management, treasury management, billing, chargeback and dispute, payment channels, risk management, and ledger and accounting. <a href="#cloud">Built on AWS and Azure below.</a>',p:'build'}]});
+}
+
+/* one payment through the parts of the industry */
+Flow($('#f-flow'),{w:1100,h:450,minw:860,label:'One payment through the industry: the payer instructs their bank, a payment system carries the instruction to the payee\'s bank, the banks settle through their accounts at the central bank, and a regulatory authority supervises them all',
+nodes:{reg:{x:550,y:60,w:320,h:44,k:'ext',t:'Regulatory authority'},
+payer:{x:60,y:190,k:'user',t:'Payer'},ba:{x:250,y:210,w:170,t:'Payer\'s bank',s:'commercial bank'},ps:{x:550,y:210,w:220,h:56,k:'svc',t:'Payment system',s:'clearing network'},bb:{x:850,y:210,w:170,t:'Payee\'s bank',s:'commercial bank'},payee:{x:1040,y:190,k:'user',t:'Payee'},
+cb:{x:550,y:375,w:240,h:60,k:'dark',t:'Central bank\nsettlement system'}},
+edges:{f1:{a:'payer',b:'ba',t:'send 100',ly:-12},f2:{a:'ba',b:'ps',t:'instruction',ly:-12},f3:{a:'ps',b:'bb',t:'instruction',ly:-12},f4:{a:'bb',b:'payee',t:'credit',ly:-12},
+p1:{a:'ps',b:'cb',t:'positions',lx:40},s1:{a:'ba',b:'cb',ap:[250,238],via:[[250,375]],bp:[428,375],t:'debit',lx:70,ly:-10},s2:{a:'cb',b:'bb',ap:[672,375],via:[[850,375]],bp:[850,238],t:'credit',lx:-70,ly:-10},
+r1:{a:'reg',b:'ba',ap:[388,60],via:[[250,60]],bp:[250,182]},r2:{a:'reg',b:'bb',ap:[712,60],via:[[850,60]],bp:[850,182]},r3:{a:'reg',b:'ps',t:'supervises',lx:46}},
+steps:[{e:['f1'],n:['payer','ba'],t:'The payer instructs',d:'The payer asks their commercial bank to send 100 to the payee. A non-bank payment company, such as a wallet or a payment processor, may sit in front and pass the instruction on.',p:'100'},
+{e:['f2','f3'],n:['ps','bb'],t:'A payment system carries it',d:'The payer\'s bank sends the instruction through a payment system. Its clearing network exchanges the instructions, reconciles them, and works out what each bank owes.',p:'instruction'},
+{e:['p1','s1','s2'],n:['cb'],t:'Settlement',d:'The settlement system moves the money: the payer\'s bank\'s account at the central bank is debited and the payee\'s bank\'s account is credited, either one payment at a time or as net amounts. Settlement discharges the obligation between the banks.',p:'settle'},
+{e:['f4'],n:['payee'],t:'The payee is paid',d:'The payee\'s bank credits the payee. Depending on the system, that happens before or after the banks settle with each other; <a href="#lab">the lab below</a> shows why it matters.',p:'credit'},
+{e:['r1','r2','r3'],n:['reg'],t:'The rules',d:'A regulatory authority licenses and supervises the banks, the payment companies and the payment systems. In many countries the central bank is also the overseer of payment systems.',p:'rules'}]});
+
+/* cross-border models */
+Flow($('#f-cross'),{w:1100,h:560,minw:860,label:'Four cross-border payment models: correspondent banking, interlinking of national payment systems, a single platform present in both countries, and peer-to-peer',
+regions:[{x:20,y:15,w:520,h:250,t:'Correspondent banking'},{x:560,y:15,w:520,h:250,t:'Interlinking'},{x:20,y:290,w:520,h:250,t:'Single platform'},{x:560,y:290,w:520,h:250,t:'Peer-to-peer'}],
+nodes:{a1:{x:100,y:140,w:130,t:'Bank in\ncountry A'},c1:{x:280,y:140,w:130,k:'svc',t:'Correspondent\nbank'},b1:{x:460,y:140,w:130,t:'Bank in\ncountry B'},
+a2:{x:680,y:140,w:160,t:'ACH or RTGS\ncountry A'},b2:{x:960,y:140,w:160,t:'ACH or RTGS\ncountry B'},
+u3:{x:80,y:395,k:'user',t:'Payer'},p3:{x:280,y:415,w:200,h:56,k:'svc',t:'One provider\nin both countries'},v3:{x:480,y:395,k:'user',t:'Payee'},
+u4:{x:660,y:395,k:'user',t:'Payer'},v4:{x:980,y:395,k:'user',t:'Payee'}},
+edges:{x1:{a:'a1',b:'c1',t:'pay',ly:-12},x2:{a:'c1',b:'b1',t:'pay',ly:-12},x3:{a:'a2',b:'b2',t:'linked systems',ly:-12},x4:{a:'u3',b:'p3',t:'pay',ly:-12},x5:{a:'p3',b:'v3',t:'pay out',ly:-12},x6:{a:'u4',b:'v4',t:'digital currency, no provider between',ly:-12}},
+notes:[{x:280,y:225,t:'holds accounts for other banks',c:'m'},{x:820,y:225,t:'banks in A can reach banks in B',c:'m'},{x:280,y:500,t:'the payment stays on its own books',c:'m'},{x:820,y:500,t:'on a distributed ledger',c:'m'}],
+steps:[{e:['x1','x2'],n:['c1'],t:'Correspondent banking',d:'The correspondent holds deposits owned by other banks and pays on their behalf. A payment can pass through a chain of these relationships, which adds cost and time.',p:'pay'},
+{e:['x3'],n:['a2','b2'],t:'Interlinking',d:'The national systems of two countries, their ACHs or RTGS systems, are linked, so a bank in one can pay a bank in the other directly.',p:'pay'},
+{e:['x4','x5'],n:['p3'],t:'Single platform',d:'The same provider, or group, is the payer\'s and the payee\'s provider, so the payment moves inside its own books. The BIS calls this a closed-loop or in-house transfer.',p:'pay'},
+{e:['x6'],n:[],t:'Peer-to-peer',d:'No payment provider sits between payer and payee. Until recently that mostly meant cash sent by mail; distributed ledgers and digital currencies now let it happen electronically.',p:'pay'}]});
+
+/* settlement lab */
+{
+const P=[[0,'A','B',40],[30,'B','C',45],[60,'C','D',35],[90,'D','A',30],[120,'B','A',25],[150,'C','A',20],[180,'A','C',30],[240,'D','B',25],[300,'A','D',20],[360,'B','D',30],[420,'C','B',25],[480,'D','C',20]];
+const BK=['A','B','C','D'],END=510,LY={A:42,B:94,C:146,D:198};
+const hm=t=>{const m=540+t;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')};
+const du=m=>m<60?m+' min':Math.floor(m/60)+' h'+(m%60?' '+(m%60)+' min':'');
+const X=t=>90+t*1.62;
+let mode='rtgs';
+function sim(mode,b,fail){
+  const bal={A:b,B:b,C:b,D:b},R=P.map((p,i)=>({i,t:p[0],f:p[1],to:p[2],v:p[3],st:'q',at:null}));
+  const net=xs=>{const n={A:0,B:0,C:0,D:0};xs.forEach(r=>{n[r.f]-=r.v;n[r.to]+=r.v});return n};
+  let moved=0;const cyc=[];
+  const tryQ=now=>{let ch=true;while(ch){ch=false;for(const r of R){if(r.st==='q'&&r.t<=now&&bal[r.f]>=r.v){bal[r.f]-=r.v;bal[r.to]+=r.v;r.st='s';r.at=now;moved+=r.v;ch=true}}}};
+  const cycle=now=>{const A=R.filter(r=>r.st==='q'&&r.t<=now);let Q=[],bv=0;
+    for(let m=1;m<(1<<A.length);m++){const S=A.filter((r,i)=>m>>i&1),n=net(S);if(BK.some(k=>-n[k]>bal[k]))continue;const v=S.reduce((a,r)=>a+r.v,0);if(v>bv||(v===bv&&S.length>Q.length)){bv=v;Q=S}}
+    if(!Q.length){cyc.push({t:now,n:0,net:0,gross:0});return}
+    const n=net(Q);let nd=0;BK.forEach(k=>{bal[k]+=n[k];if(n[k]<0)nd-=n[k]});moved+=nd;Q.forEach(r=>{r.st='s';r.at=now;r.cy=true});
+    cyc.push({t:now,n:Q.length,net:nd,gross:Q.reduce((a,r)=>a+r.v,0)})};
+  if(mode==='dns'){
+    R.forEach(r=>{r.st='p'});
+    if(fail)R.forEach(r=>{if(r.f==='D'||r.to==='D')r.st='u'});
+    const live=R.filter(r=>r.st==='p'),n=net(live);
+    const short=BK.filter(k=>!(fail&&k==='D')&&-n[k]>bal[k]).map(k=>({k,s:-n[k]-bal[k]}));
+    if(!short.length){BK.forEach(k=>{bal[k]+=n[k];if(n[k]<0)moved-=n[k]});live.forEach(r=>{r.st='s';r.at=END})}
+    return {R,bal,moved,n,short,cyc}}
+  R.forEach((r,ix)=>{tryQ(r.t);if(mode==='hyb'&&(ix+1)%4===0){cycle(r.t);tryQ(r.t)}});
+  if(fail)R.forEach(r=>{if(r.st==='q'&&(r.f==='D'||r.to==='D'))r.st='x'});
+  R.forEach(r=>{if(r.st==='q')r.st='n'});
+  return {R,bal,moved,cyc}}
+function draw(){
+  const b=+$('#s-b').value,fail=$('#s-fail').checked;$('#s-bv').textContent=b;
+  const r=sim(mode,b,fail),R=r.R,S=R.filter(x=>x.st==='s'),sv=S.reduce((a,x)=>a+x.v,0);
+  /* diagram */
+  let s='<defs>'+[['b','var(--blue)'],['g','var(--green-deep)'],['f','rgba(16,24,235,.35)'],['r','var(--red)']].map(([k,c])=>'<marker id="sm-'+k+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="'+c+'"/></marker>').join('')+'</defs>';
+  BK.forEach(k=>{const y=LY[k];s+='<line x1="'+X(0)+'" y1="'+y+'" x2="'+X(END)+'" y2="'+y+'" stroke="var(--rule-strong)"/>'+T(16,y+4,'Bank '+k,'font:600 12px var(--fm);fill:'+(fail&&k==='D'?'var(--red)':'var(--ink)'));
+    s+=T(X(END)+12,y+4,'end '+r.bal[k],'font:11px var(--fm);fill:var(--muted)')+(fail&&k==='D'?T(16,y+19,'failed','font:11px var(--fm);fill:var(--red)'):'')});
+  for(let t=0;t<=END;t+=60)s+='<line x1="'+X(t)+'" y1="226" x2="'+X(t)+'" y2="231" stroke="var(--rule-strong)"/>'+T(X(t),247,hm(t),'font:11px var(--fm);fill:var(--muted)','middle');
+  s+='<line x1="'+X(0)+'" y1="226" x2="'+X(END)+'" y2="226" stroke="var(--rule-strong)"/>';
+  if(mode==='hyb')r.cyc.forEach(c=>{s+='<line x1="'+X(c.t)+'" y1="18" x2="'+X(c.t)+'" y2="222" stroke="var(--green-deep)" stroke-dasharray="2 4"/>'+T(X(c.t),14,'cycle'+(c.n?'':' · none fit'),'font:10.5px var(--fm);fill:var(--green-deep)','middle')});
+  if(mode==='dns'){s+='<rect x="'+(X(END)-4)+'" y="20" width="8" height="200" fill="'+(r.short.length?'#FFE7E7':'#E3FFE5')+'" stroke="'+(r.short.length?'var(--red)':'var(--green-deep)')+'"/>'+T(X(END),14,r.short.length?'settlement fails':'net settlement','font:10.5px var(--fm);fill:'+(r.short.length?'var(--red)':'var(--green-deep)'),'middle');
+    BK.forEach(k=>{if(fail&&k==='D')return;const v=r.n[k];s+=T(X(END)-10,LY[k]-6,(v>0?'+':v<0?'−':'')+Math.abs(v),'font:600 11px var(--fm);fill:'+(v<0?'var(--red)':'var(--green-deep)'),'end')})}
+  const grp={};
+  R.forEach(x=>{const tt=x.st==='s'&&mode!=='dns'?x.at:x.t;const k=(x.st==='s'&&mode!=='dns'?'s':'o')+tt;grp[k]=(grp[k]||0)+1;x.k=grp[k]-1;x.xt=tt});
+  R.forEach(x=>{const y0=LY[x.f],y1=LY[x.to],dn=y1>y0,ya=y0+(dn?6:-6),yb=y1+(dn?-6:6);
+    const ax=X(x.xt)+x.k*8;
+    if(x.st==='s'&&mode!=='dns'){
+      if(x.at>x.t)s+='<line x1="'+X(x.t)+'" y1="'+y0+'" x2="'+ax+'" y2="'+y0+'" stroke="var(--blue)" stroke-width="2" stroke-dasharray="4 3"/><circle cx="'+X(x.t)+'" cy="'+y0+'" r="3" fill="#fff" stroke="var(--blue)"/>';
+      const c=x.cy?'g':'b';s+='<line x1="'+ax+'" y1="'+ya+'" x2="'+ax+'" y2="'+yb+'" stroke="var(--'+(c==='g'?'green-deep':'blue')+')" stroke-width="2" marker-end="url(#sm-'+c+')"/>'}
+    else if(x.st==='p'||(x.st==='s'&&mode==='dns')){s+='<line x1="'+ax+'" y1="'+ya+'" x2="'+ax+'" y2="'+yb+'" stroke="rgba(16,24,235,.35)" stroke-width="2" marker-end="url(#sm-f)"/>'}
+    else if(x.st==='u'){s+='<line x1="'+ax+'" y1="'+ya+'" x2="'+ax+'" y2="'+yb+'" stroke="var(--red)" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#sm-r)"/>'+T(ax+6,(ya+yb)/2+4,'×','font:600 13px var(--fm);fill:var(--red)')}
+    else{const xe=X(END)-14;s+='<circle cx="'+X(x.t)+'" cy="'+y0+'" r="3" fill="#fff" stroke="var(--red)"/><line x1="'+X(x.t)+'" y1="'+(y0+3*0)+'" x2="'+xe+'" y2="'+y0+'" stroke="var(--red)" stroke-width="1.5" stroke-dasharray="4 3"/>'}
+  });
+  $('#s-svg').innerHTML=s;
+  /* figures */
+  const wait=Math.max(0,...S.map(x=>x.at-x.t));
+  const fin=mode==='rtgs'?'each payment':mode==='dns'?(r.short.length?'never':'17:30, all at once'):'each payment or cycle';
+  $('#s-kv').innerHTML='<div><b>'+S.length+' of 12</b><span>payments final</span></div><div><b>'+sv+'</b><span>value of those payments</span></div><div><b>'+r.moved+'</b><span>money moved between banks</span></div><div><b>'+(S.length?du(wait):'none')+'</b><span>'+(mode==='dns'?'longest wait for finality':'longest wait for money')+'</span></div>';
+  const st=$('#s-st');
+  /* words */
+  let t='',cls='ok',lab='';
+  const notD=R.filter(x=>x.st==='n'||x.st==='x');
+  if(mode==='rtgs'){
+    if(!S.length){t='Gridlock. Every payment today is 20 or more, and each bank starts with only '+b+', so no payment can settle, and none brings in money for the next: A needs 40 to pay B, B needs 45 to pay C, and so on round the circle. Under RTGS nothing moves until a bank brings in more money, by borrowing from the central bank, for example.';cls='bad';lab='gridlock'}
+    else{t='All 12 payments settle one at a time, each final the moment it settles, and the full 345 moves between the banks. ';t+=wait?'With '+b+' each to start with, some payments waited in the queue; the longest waited '+du(wait)+'. ':'With '+b+' each, no payment had to wait. ';
+      const f0=S.filter(x=>x.at===x.t).sort((p,q)=>p.t-q.t)[0];if(f0&&f0.i>3)t+='Nothing in the morning circle can move until '+hm(f0.t)+', when '+f0.f+'\'s '+f0.v+' to '+f0.to+' is small enough to pay from the opening balance; that unlocks A\'s 40 to B, queued since 09:00, at '+hm(R[0].at)+'. ';
+      cls=wait?'wait':'ok';lab=wait?'all settled, some waited':'all settled at once'}
+    if(fail)t+=S.length?' Bank D fails at 17:15, but its payments were already final, so no one else is affected.':' Bank D fails at 17:15, and its queued payments are canceled.';
+  }else if(mode==='dns'){
+    const nd=BK.filter(k=>!(fail&&k==='D')&&r.n[k]<0).map(k=>k+' pays '+(-r.n[k])).join(' and ');
+    if(fail){const U=R.filter(x=>x.st==='u');t='Customers saw every payment arrive during the day. Then Bank D fails before the 17:30 settlement. Its '+U.length+' payments, worth '+U.reduce((a,x)=>a+x.v,0)+', are unwound, so customers credited with money from D lose it, and the positions are worked out again without D: A now owes 25 instead of 15. '}
+    else t='Customers saw each payment arrive at once, but the banks settle only at 17:30, and then only the net amounts: '+nd+'. That is '+(fail?30:25)+' instead of 345. ';
+    if(r.short.length){t+='With '+b+' each, '+r.short.map(o=>o.k+' is short '+o.s).join(' and ')+', so the settlement can\'t complete, and none of the payments that looked done is final. A real system holds collateral or a loss-sharing pool for this.';cls='bad';lab='settlement fails'}
+    else{t+=fail?'With '+b+' each, A can still pay, so the rest of the payments become final at 17:30.':'Every payment becomes final at 17:30, not before.';cls=fail?'wait':'ok';lab=fail?'settled without D':'net settled at 17:30'}
+  }else{
+    const done=r.cyc.filter(c=>c.n);
+    t='A payment settles at once if its bank has the money; if not, it waits. After every fourth payment, at 10:30, 13:00 and 17:00, the queue is offset: the system looks for the queued payments with the most value whose net amounts every bank can cover, and settles them together by moving only those net amounts. ';
+    if(done.length)t+=done.map(c=>'The '+hm(c.t)+' cycle settles '+c.n+' payments worth '+c.gross+(c.net?' by moving '+c.net+'. ':' without moving any money: they form a closed circle and cancel out exactly. ')).join('');
+    else if(S.length)t+='With '+b+' each, every payment settles on its own, so the cycles have nothing to do. ';
+    else t+='With '+b+' each, no set of queued payments fits, so nothing settles. ';
+    cls=notD.length?(S.length?'wait':'bad'):'ok';lab=notD.length?S.length+' of 12 settled':'all settled';
+    if(fail)t+=R.some(x=>x.st==='x')?' Bank D fails at 17:15; its payments still in the queue are canceled, and the settled ones stay final.':'Bank D fails at 17:15, but its payments were already final.';
+  }
+  if(mode!=='dns'&&notD.length&&S.length){const nn=R.filter(x=>x.st==='n');if(nn.length)t+=' '+nn.length+' payment'+(nn.length>1?'s are':' is')+' still waiting when the day ends.'}
+  st.className='st '+cls;st.textContent=lab;$('#s-txt').textContent=t.replace(/\s+/g,' ').trim();
+  /* table */
+  const what=x=>{if(x.st==='s'){if(mode==='dns')return 'credited at once, final at 17:30';if(x.cy)return 'settled in the '+hm(x.at)+' cycle';return x.at>x.t?'waited, settled at '+hm(x.at):'settled at once'}
+    if(x.st==='p')return 'credited at once, not final';if(x.st==='u')return 'unwound, D failed';if(x.st==='x')return 'canceled, D failed';return 'still waiting at 17:30'};
+  $('#s-tab tbody').innerHTML=R.map(x=>'<tr><td>'+hm(x.t)+'</td><td>'+x.f+' → '+x.to+'</td><td>'+x.v+'</td><td'+(x.st==='s'?'':' style="color:var(--red)"')+'>'+what(x)+'</td></tr>').join('');
+}
+$$('[data-sm]').forEach(bt=>bt.addEventListener('click',()=>{mode=bt.dataset.sm;press('[data-sm]',bt);draw()}));
+['#s-b','#s-fail'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1300,h:570,minw:960,label:{aws:'End-to-end payment system on AWS: orders and cashier on ECS Fargate, accounts in Cognito and DynamoDB, billing started by EventBridge Scheduler, a risk model on SageMaker, payment channel adapters in Lambda, the ledger in Aurora PostgreSQL, disputes in Step Functions, and treasury files through Transfer Family and Glue',az:'End-to-end payment system on Azure: orders and cashier on Container Apps, accounts in Entra External ID and Cosmos DB, billing in a timer-triggered Function, a risk model on an Azure Machine Learning endpoint, payment channel adapters in Functions, the ledger in Azure Database for PostgreSQL, disputes in Durable Functions, and treasury files through Blob Storage SFTP and Data Factory'},
+regions:[{x:165,y:28,w:905,h:510,t:{aws:'AWS account · one Region',az:'Azure subscription · one region'}}],
+nodes:{cust:{x:70,y:90,k:'user',any:['Customer','','the customer']},
+ord:{x:270,y:110,w:150,k:'svc',aws:['Orders','ECS on Fargate','the order service on ECS Fargate'],az:['Orders','Container Apps','the order service on Azure Container Apps'],r:'Order management'},
+cash:{x:500,y:110,w:150,k:'svc',aws:['Cashier','ECS on Fargate','the cashier service'],az:['Cashier','Container Apps','the cashier service'],r:'Cashier',n:'Hosted card fields: card numbers go straight to the provider.'},
+risk:{x:730,y:110,w:150,aws:['Risk','SageMaker endpoint','a risk model on a SageMaker endpoint'],az:['Risk','Azure ML endpoint','a risk model on an Azure Machine Learning online endpoint'],r:'Risk management'},
+chan:{x:960,y:110,w:150,aws:['Channels','Lambda adapters','the payment channel adapters, Lambda functions'],az:['Channels','Functions adapters','the payment channel adapters, Azure Functions'],r:'Payment channels',n:'One adapter per provider or method.'},
+psp:{x:1200,y:110,w:160,k:'ext',any:['Payment provider','cards · bank debits','the payment provider']},
+acct:{x:270,y:320,w:150,aws:['Accounts','Cognito · DynamoDB','customer accounts, with sign-in in Amazon Cognito and profiles in DynamoDB'],az:['Accounts','External ID · Cosmos DB','customer accounts, with sign-in in Microsoft Entra External ID and profiles in Cosmos DB'],r:'Account management',n:'Keeps the provider\'s token, never the card.'},
+bill:{x:500,y:320,w:150,aws:['Billing','EventBridge Scheduler','billing, started by EventBridge Scheduler'],az:['Billing','Functions timer','billing, a timer-triggered Azure Function'],r:'Billing'},
+led:{x:730,y:320,w:160,k:'db',aws:['Ledger','Aurora PostgreSQL','the ledger in Aurora PostgreSQL'],az:['Ledger','PostgreSQL flexible','the ledger in Azure Database for PostgreSQL'],r:'Ledger and accounting',n:'Double-entry, append-only.'},
+disp:{x:960,y:320,w:150,aws:['Disputes','Step Functions','a Step Functions workflow'],az:['Disputes','Durable Functions','a Durable Functions orchestration'],r:'Chargeback and dispute',n:'Waits days or weeks between steps.'},
+tre:{x:730,y:480,w:170,aws:['Treasury','Transfer Family · Glue','the treasury job: AWS Transfer Family receives the bank and provider files, and an AWS Glue job matches them with the ledger'],az:['Treasury','Blob SFTP · Data Factory','the treasury job: the bank and provider files land in Blob Storage over SFTP, and an Azure Data Factory pipeline matches them with the ledger'],r:'Treasury management'},
+bank:{x:1200,y:480,w:160,k:'ext',any:['Bank','business account','the nursery\'s bank account']}},
+edges:{e1:{a:'cust',b:'ord',t:'order',ly:-12},e2:{a:'ord',b:'cash',t:'pay',ly:-12},e3:{a:'cash',b:'risk',t:'score',ly:-12},e4:{a:'risk',b:'chan',t:'approved',ly:-12},e5:{a:'chan',b:'psp',t:'charge',ly:-12},
+e6:{a:'cash',b:'acct',t:'token',lx:-18,ly:-6},e6b:{a:'acct',b:'bill',t:'token',ly:-12},e6c:{a:'bill',b:'cash',t:'renew',lx:26},
+e7:{a:'chan',b:'led',t:'entries',lx:20,ly:-4},e8:{a:'psp',b:'disp',t:'chargeback',lx:30,ly:-4},e9:{a:'disp',b:'led',t:'reverse',ly:-12},
+e10:{a:'psp',b:'bank',t:'payout',lx:32},e11:{a:'bank',b:'tre',t:'statement',ly:-12},e12:{a:'led',b:'tre',t:'match',lx:28}},
+steps:[{e:['e1','e2'],n:['ord','cash'],t:'An order',d:'A customer signs up for the monthly plant-care plan at 30.00. {ord} creates the order and hands it to {cash}, which shows the checkout. The card number goes from the browser straight to the payment provider\'s hosted fields and comes back as a token.',p:'30.00'},
+{e:['e3','e4'],n:['risk'],t:'A risk check',d:'{risk} scores the payment: a new account, the card\'s country, the size of the order. A middling score asks the customer for 3-D Secure; a high one is refused before any money moves.',p:'score'},
+{e:['e5'],n:['chan','psp'],t:'The payment channel',d:'{chan} pick the channel, card or bank debit, and ask {psp} to charge the token. The request carries an idempotency key made from the order ID, so a retry after a timeout can\'t charge twice.',p:'charge'},
+{e:['e6','e7'],n:['acct','led'],t:'Token and ledger',d:'The provider\'s token is saved with the customer\'s account in {acct} for next month. {led} records the sale twice over: a debit to the provider receivable and a credit to subscription revenue, 30.00 each.',p:'30.00'},
+{e:['e6b','e6c'],n:['bill'],t:'Next month: billing',d:'On the renewal date, {bill} takes the saved token from {acct} and starts a payment through {cash} without the customer, with a fresh idempotency key for that month. The risk check, the channel and the ledger work as before.',p:'renew'},
+{e:['e10','e11','e12'],n:['bank','tre'],t:'Payout and treasury',d:'A few days later the provider pays the sales into {bank}, minus its fees. {tre} matches the deposit and the provider\'s settlement file against the ledger, books the fees, and reports how much cash the business has.',p:'payout'},
+{e:['e8','e9'],n:['disp'],t:'A chargeback',d:'A customer disputes a charge with their card issuer. {psp} reports the chargeback, and {disp} starts: reverse the 30.00 in the ledger, gather the delivery photos and the order history, respond before the deadline, then wait for the decision.',p:'dispute'}],
+extra:[['Events between modules','EventBridge','Service Bus','Order paid, payout received, dispute opened.'],
+['Provider API keys','Secrets Manager','Key Vault','No key in code or in config files.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

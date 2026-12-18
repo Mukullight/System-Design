@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Algorithms you should know before you take system design interviews</title>
+<meta name="description" content="Fourteen algorithms ranked for system design interviews, from geohash and consistent hashing to HyperLogLog and timing wheels, each with the problem it solves, ten small labs, and a restaurant search on AWS and Azure that uses five of them.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#g-svg,#h-svg,#k-svg,#t-svg,#m-svg,#l-svg,#w-svg{width:100%;height:auto;display:block;margin:12px 0 4px}
+#w-log{min-height:8em;font-size:12px;margin-top:8px}
+#c-tab{margin:12px 0;font-size:14px}
+#c-tab td,#c-tab th{text-align:right}#c-tab td:first-child,#c-tab th:first-child{text-align:left}
+</style>
+</head>
+<body data-root="../" data-post="interview-algorithms">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Interview prep</span><span>/</span><span>72</span></nav>
+<h1>Algorithms you should know before you take system design interviews</h1>
+<p class="lead">Fourteen algorithms, ranked by how much they matter in a system design interview, each with the problem it solves. The post's advice is that knowing how an algorithm is used in real systems matters more than its implementation details. So this page animates the list and gives most algorithms a small lab where you can watch it do its job. Then it builds a restaurant search on AWS and Azure where several of them run inside managed services.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Ten labs</span><a class="chip" href="https://blog.bytebytego.com/p/algorithms-you-should-know-before">Original post · Jun 5, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="list"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The list</p>
+<h2 id="list-h" data-toc="The list">Fourteen algorithms and why they matter</h2>
+<div class="cols">
+<div class="prose">
+<p>These algorithms are useful for interviews, but any software engineer benefits from understanding them. The post ranks them with stars and admits that ranking algorithms by importance objectively is very difficult.</p>
+<ul>
+<li><b>Five stars: very important.</b> Try to understand how it works and why.</li>
+<li><b>Three stars: important to some extent.</b> You may not need to know the implementation details.</li>
+<li><b>One star: advanced.</b> Good to know for senior candidates.</li>
+</ul>
+</div>
+<div class="callout"><b>What to focus on.</b> In a system design interview, understanding how these algorithms are used in real-world systems is generally more important than the implementation details. For each one below, know the problem it solves, what it trades away, and one system that uses it.</div>
+</div>
+<table class="stack" style="margin-top:28px">
+<thead><tr><th>Algorithm</th><th>Priority</th><th>Use case</th><th>Learn more</th></tr></thead>
+<tbody>
+<tr><td><a href="#geo"><b>Geohash</b></a></td><td>★★★★★</td><td>Location-based service</td><td><a href="https://www.pubnub.com/learn/glossary/what-is-geohashing/">PubNub</a> · <a href="proximity-service.html">Proximity service</a></td></tr>
+<tr><td><a href="#geo"><b>Quadtree</b></a></td><td>★★★★★</td><td>Location-based service</td><td><a href="https://engblog.yext.com/post/geolocation-caching">Yext</a> · <a href="proximity-service.html">Proximity service</a></td></tr>
+<tr><td><a href="#ring"><b>Consistent hashing</b></a></td><td>★★★★★</td><td>Balance the load within a cluster of services</td><td><a href="https://www.toptal.com/big-data/consistent-hashing">Toptal</a> · <a href="partitioning.html">Partitioning</a></td></tr>
+<tr><td><a href="#rate"><b>Leaky bucket</b></a></td><td>★★★★★</td><td>Rate limiter</td><td><a href="https://www.quora.com/What-is-the-difference-between-token-bucket-and-leaky-bucket-algorithms">Quora</a></td></tr>
+<tr><td><a href="#rate"><b>Token bucket</b></a></td><td>★★★★★</td><td>Rate limiter</td><td><a href="https://www.quora.com/What-is-the-difference-between-token-bucket-and-leaky-bucket-algorithms">Quora</a></td></tr>
+<tr><td><a href="#trie"><b>Trie</b></a></td><td>★★★★★</td><td>Search autocomplete</td><td><a href="https://en.wikipedia.org/wiki/Trie">Wikipedia</a></td></tr>
+<tr><td><a href="#rsync"><b>Rsync</b></a></td><td>★★★☆☆</td><td>File transfers</td><td><a href="https://rsync.samba.org/tech_report/">Tech report</a></td></tr>
+<tr><td><a href="#raft"><b>Raft / Paxos</b></a></td><td>★★★☆☆</td><td>Consensus algorithms</td><td><a href="https://raft.github.io/">Raft</a> · <a href="https://martinfowler.com/articles/patterns-of-distributed-systems/paxos.html">Paxos</a></td></tr>
+<tr><td><a href="#bloom"><b>Bloom filter</b></a></td><td>★★★☆☆</td><td>Eliminate costly lookups</td><td><a href="https://www.linkedin.com/posts/alex-xu-a8131b11_systemdesign-coding-interviewtips-activity-6917494340315463680-O0sG/">Post</a> · <a href="crawl-dedup.html">Crawl dedup lab</a></td></tr>
+<tr><td><a href="#merkle"><b>Merkle tree</b></a></td><td>★★★☆☆</td><td>Identify inconsistencies between nodes</td><td><a href="https://en.wikipedia.org/wiki/Merkle_tree">Wikipedia</a></td></tr>
+<tr><td><a href="#hll"><b>HyperLogLog</b></a></td><td>★☆☆☆☆</td><td>Count unique values fast</td><td><a href="https://engineering.fb.com/2018/12/13/data-infrastructure/hyperloglog/">Meta engineering</a></td></tr>
+<tr><td><a href="#cms"><b>Count-min sketch</b></a></td><td>★☆☆☆☆</td><td>Estimate frequencies of items</td><td><a href="https://florian.github.io/count-min-sketch/">Florian Hartmann</a></td></tr>
+<tr><td><a href="#wheel"><b>Hierarchical timing wheels</b></a></td><td>★☆☆☆☆</td><td>Job scheduler</td><td><a href="https://www.cse.wustl.edu/~cdgill/courses/cs6874/TimingWheels.ppt">Slides</a></td></tr>
+<tr><td><a href="#ot"><b>Operational transformation</b></a></td><td>★☆☆☆☆</td><td>Collaborative editing</td><td><a href="https://en.wikipedia.org/wiki/Operational_transformation">Wikipedia</a> · <a href="google-docs.html">Google Docs lab</a></td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="geo"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★★★ · Location-based service</p>
+<h2 id="geo-h" data-toc="Geohash and quadtree">Geohash and quadtree</h2>
+<div class="cols">
+<div class="prose">
+<p>Both answer "what is near me?" without scanning every place on Earth.</p>
+<p><b>Geohash</b> splits the world in half again and again, alternating longitude and latitude, and writes down one bit per split. The bits are interleaved and grouped five at a time into base-32 characters. Each extra character makes the cell 32 times smaller, and places that share a prefix are usually close. "Usually" is the catch: two places on either side of a cell border can share no prefix at all, so a nearby search also looks at the 8 neighboring cells.</p>
+<p><b>Quadtree</b> splits a square into four only where it is crowded, and keeps splitting until each leaf holds at most a set number of places. Dense downtowns get small cells and empty oceans stay large. It is built in memory, so it suits a service that rebuilds it from the database at startup. The <a href="proximity-service.html">proximity service</a> post has labs for both.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Geohash encoder</span><span id="g-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl"><label class="rng" style="flex:1 1 140px"><span>Latitude</span><input type="number" id="g-lat" value="37.7793" step="0.0001" min="-90" max="90" style="font:500 15px var(--fm);padding:6px 8px;border:1px solid var(--rule-strong)"></label><label class="rng" style="flex:1 1 140px"><span>Longitude</span><input type="number" id="g-lon" value="-122.4192" step="0.0001" min="-180" max="180" style="font:500 15px var(--fm);padding:6px 8px;border:1px solid var(--rule-strong)"></label></div>
+<label class="rng"><span>Precision <b id="g-pv">6 characters</b></span><input type="range" id="g-p" min="1" max="9" value="6"></label>
+<svg id="g-svg" viewBox="0 0 480 300" role="img" aria-label="The geohash cell and its eight neighbors"></svg>
+<div class="kv" id="g-kv"></div>
+<p class="muted" id="g-txt"></p>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="ring"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★★★ · Balance the load within a cluster</p>
+<h2 id="ring-h" data-toc="Consistent hashing">Consistent hashing</h2>
+<p class="lead">With <code>hash(key) mod N</code>, adding one server changes N, and almost every key moves to a different server. Consistent hashing puts servers and keys on the same ring of hash values; each key belongs to the next server clockwise. Adding a server moves only the keys between it and the server before it. Virtual nodes, many points per server, even out the share each server gets.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">10,000 keys on a hash ring</span><span id="h-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols">
+<label class="rng"><span>Servers <b id="h-nv">4</b></span><input type="range" id="h-n" min="2" max="10" value="4"></label>
+<label class="rng"><span>Virtual nodes per server <b id="h-vv">1</b></span><input type="range" id="h-v" min="0" max="8" value="0"></label>
+</div>
+<svg id="h-svg" viewBox="0 0 1000 330" role="img" aria-label="Hash ring with server points, and bars showing each server's share of the keys"></svg>
+<div class="kv" id="h-kv"></div>
+<p class="muted" id="h-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="rate"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★★★ · Rate limiter</p>
+<h2 id="rate-h" data-toc="Leaky and token bucket">Leaky bucket and token bucket</h2>
+<div class="cols">
+<div class="prose">
+<p><b>Token bucket.</b> A bucket holds up to B tokens and gains r tokens a second. Each request takes a token; with none left, the request is rejected. A full bucket lets a burst of B requests through at once, then the long-run rate is r. Amazon API Gateway throttles this way: its rate is the refill rate and its burst is the bucket's capacity.</p>
+</div>
+<div class="prose">
+<p><b>Leaky bucket.</b> Requests go into a queue of size B and leave at a fixed rate r, like water through a hole. When the queue is full, new requests are dropped. The output is perfectly smooth, which protects a fragile backend, but a burst waits in the queue instead of going straight through.</p>
+</div>
+</div>
+<div class="sim" style="margin-top:20px">
+<div class="sim-h"><span class="label">The same traffic through both limiters</span><span id="k-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Traffic"><span class="muted">Traffic</span><button type="button" class="tb" data-kp="steady" aria-pressed="false">Steady, 8 a second</button><button type="button" class="tb" data-kp="burst" aria-pressed="true">4 a second with bursts of 25</button></div>
+<div class="cols">
+<label class="rng"><span>Rate r <b id="k-rv">5 a second</b></span><input type="range" id="k-r" min="1" max="20" value="5"></label>
+<label class="rng"><span>Bucket size B <b id="k-bv">10</b></span><input type="range" id="k-b" min="1" max="40" value="10"></label>
+</div>
+<svg id="k-svg" viewBox="0 0 1000 330" role="img" aria-label="Timeline of requests accepted and rejected by a token bucket and a leaky bucket, with requests passed per second"></svg>
+<div class="kv" id="k-kv"></div>
+<p class="muted" id="k-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="trie"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★★★ · Search autocomplete</p>
+<h2 id="trie-h" data-toc="Trie">Trie</h2>
+<div class="cols">
+<div class="prose">
+<p>A trie stores strings by their characters: each edge is one character, and every word with the same prefix shares the same path from the root. Finding all completions of a prefix means walking down the prefix, then collecting the words below that node.</p>
+<p>For autocomplete the walk below the node is the slow part, so production designs store the top k completions at every node. A lookup is then one walk down the prefix, no matter how many words are below. The cost is memory and the work of updating those lists when counts change, which is usually done in batches.</p>
+<p>The example is the classic trie from the post's diagram: <i>a</i> 15, <i>to</i> 7, <i>tea</i> 3, <i>ted</i> 4, <i>ten</i> 12, <i>i</i> 11, <i>in</i> 5, <i>inn</i> 9. The numbers are how often each was searched.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Type a prefix</span><span id="t-st" class="st ok"></span></div>
+<div class="sim-b">
+<input type="text" id="t-in" value="te" maxlength="6" autocomplete="off" aria-label="Prefix" style="font:600 20px var(--fm);width:100%;padding:8px 10px;border:1px solid var(--rule-strong)">
+<label class="chk"><input type="checkbox" id="t-top" checked> Store the top 2 completions at each node</label>
+<svg id="t-svg" viewBox="0 0 560 300" role="img" aria-label="Trie of eight words with the path for the typed prefix highlighted"></svg>
+<div class="kv" id="t-kv"></div>
+<p class="muted" id="t-txt"></p>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="rsync"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★☆☆ · File transfers</p>
+<h2 id="rsync-h" data-toc="Rsync">Rsync</h2>
+<p class="lead">Rsync updates a file over a slow link by sending only what changed, without either side having both copies. The receiver splits its old copy into fixed-size blocks and sends two checksums per block: a weak 32-bit rolling checksum and a strong 128-bit one. The sender slides a window over the new file one byte at a time. Because the weak checksum rolls, each step costs a few additions. When it matches a block and the strong checksum agrees, the sender sends a block reference; otherwise it sends the byte itself.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Old copy on the receiver, new copy on the sender</span><span id="y-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols">
+<label class="rng"><span>Old file (receiver)</span><textarea id="y-old" rows="3" style="font:500 13px/1.5 var(--fm);width:100%;padding:8px;border:1px solid var(--rule-strong)">Orders are picked up at the north door. Couriers wait in bay 3. Keep the hot bags closed. Call dispatch on channel 12.</textarea></label>
+<label class="rng"><span>New file (sender)</span><textarea id="y-new" rows="3" style="font:500 13px/1.5 var(--fm);width:100%;padding:8px;border:1px solid var(--rule-strong)">Orders are picked up at the south door. Couriers wait in bay 3. Keep the hot bags closed. Call dispatch on channel 12. Bring the order slip.</textarea></label>
+</div>
+<label class="rng"><span>Block size <b id="y-bv">8 bytes</b></span><input type="range" id="y-b" min="4" max="32" value="8"></label>
+<div id="y-out" style="font:500 14px/2 var(--fm);word-break:break-all;margin:12px 0"></div>
+<div class="kv" id="y-kv"></div>
+<p class="muted" id="y-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="raft"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★☆☆ · Consensus</p>
+<h2 id="raft-h" data-toc="Raft and Paxos">Raft and Paxos</h2>
+<p class="lead">A consensus algorithm lets a group of servers agree on one ordered log of changes, even when some of them crash. Paxos came first and is famously hard to follow; Raft was designed to be easier to understand. Both rest on the same idea: a decision needs a majority, and any two majorities overlap, so two conflicting decisions can't both win. etcd, which stores Kubernetes' state, uses Raft, and so does Kafka's KRaft mode.</p>
+<figure id="f-raft"></figure>
+</div></section>
+
+<section class="sec soft" id="bloom"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>★★★☆☆ · Eliminate costly lookups</p>
+<h2 id="bloom-h" data-toc="Bloom filter">Bloom filter</h2>
+<p>A Bloom filter answers "have I seen this?" with either "definitely not" or "probably yes", using a bit array and a few hash functions. Adding an item sets k bits; checking an item reads the same k bits, and any zero means the item was never added. It never gives a false negative, so a "no" can safely skip an expensive lookup: a disk read for a key that isn't there, a database query for a URL already crawled, a cache miss attack.</p>
+<p>Amazon ElastiCache supports Bloom filters on Valkey 8.1 and later. The <a href="crawl-dedup.html">crawl dedup</a> post sizes one with a real hash, and <a href="cache-miss-attack.html">cache miss attack</a> uses one as a shield.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>★☆☆☆☆ · Collaborative editing</p>
+<h2 id="ot" data-toc="Operational transformation">Operational transformation</h2>
+<p>When two people edit the same document at once, each edit was made against a version the other person has already changed. Operational transformation rewrites an incoming operation against the operations that happened concurrently, for example shifting an insert position right by the length of text inserted before it, so every copy ends up with the same text.</p>
+<p>It needs a central server to order operations, which is how Google Docs works. The <a href="google-docs.html">Google Docs</a> post runs it on two concurrent edits.</p>
+</div>
+</div></section>
+
+<section class="sec" id="merkle"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★★★☆☆ · Identify inconsistencies between nodes</p>
+<h2 id="merkle-h" data-toc="Merkle tree">Merkle tree</h2>
+<p class="lead">Two replicas each hash their data in blocks, then hash pairs of hashes up to a single root. If the roots match, the replicas are identical and nothing else is compared. If not, they compare the two children and follow only the branches that differ. Finding one changed block among a million takes about 20 levels of comparisons instead of a million. Dynamo-style databases such as Cassandra use this for anti-entropy repair. Click rows on replica B to change them.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Replica A and replica B, 8 rows each</span><span id="m-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Change a row on replica B" id="m-ctl"><span class="muted">Change on B</span></div>
+<svg id="m-svg" viewBox="0 0 1000 300" role="img" aria-label="Two Merkle trees side by side, with mismatched hashes highlighted"></svg>
+<div class="kv" id="m-kv"></div>
+<p class="muted" id="m-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="hll"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★☆☆☆☆ · Count unique values fast</p>
+<h2 id="hll-h" data-toc="HyperLogLog">HyperLogLog</h2>
+<div class="cols">
+<div class="prose">
+<p>Counting unique visitors exactly means remembering every visitor. HyperLogLog remembers almost nothing and still estimates the count within a few percent.</p>
+<p>It hashes each item. In random bits, a run of k leading zeros turns up about once every 2<sup>k</sup> items, so the longest run seen hints at how many distinct items went by. One such guess is noisy, so HLL splits items into m registers by their first bits and averages the registers with a harmonic mean. The standard error is about 1.04/√m. Duplicates hash the same way, so they never change the result.</p>
+<p>Redis's PFCOUNT uses 12 KB per key and has a standard error of 0.81%. Amazon Redshift's <code>APPROXIMATE COUNT(DISTINCT)</code> uses HyperLogLog with a relative error of around 2%.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Estimate vs true count</span><span id="l-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Distinct items <b id="l-nv">100,000</b></span><input type="range" id="l-n" min="0" max="8" value="5"></label>
+<label class="rng"><span>Registers m <b id="l-mv">1,024</b></span><input type="range" id="l-m" min="4" max="14" value="10"></label>
+<label class="chk"><input type="checkbox" id="l-dup"> Feed every item 3 times</label>
+<svg id="l-svg" viewBox="0 0 480 150" role="img" aria-label="Register values of the HyperLogLog sketch"></svg>
+<div class="kv" id="l-kv"></div>
+<p class="muted" id="l-txt"></p>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cms"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★☆☆☆☆ · Estimate frequencies of items</p>
+<h2 id="cms-h" data-toc="Count-min sketch">Count-min sketch</h2>
+<div class="cols">
+<div class="prose">
+<p>The count-min sketch counts how often each item appears in a stream, in a fixed-size table, without storing the items. It has d rows of w counters, and each row has its own hash function. Adding an item increments one counter per row. To estimate an item's count, take the smallest of its d counters.</p>
+<p>Collisions can only add, so the estimate is never below the true count. With w = ⌈e/ε⌉ and d = ⌈ln(1/δ)⌉, the overestimate stays under ε times the stream length with probability at least 1 − δ. It is accurate for heavy hitters and rough for rare items, which suits top-k lists: trending hashtags, the most-requested URLs, hot keys.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">100,000 events over 2,000 items</span><span id="c-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Width w <b id="c-wv">272</b></span><input type="range" id="c-w" min="0" max="6" value="3"></label>
+<label class="rng"><span>Depth d <b id="c-dv">4</b></span><input type="range" id="c-d" min="1" max="8" value="4"></label>
+<table class="stack" id="c-tab"></table>
+<div class="kv" id="c-kv"></div>
+<p class="muted" id="c-txt"></p>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="wheel"><div class="in">
+<p class="eyebrow"><span class="tri"></span>★☆☆☆☆ · Job scheduler</p>
+<h2 id="wheel-h" data-toc="Hierarchical timing wheels">Hierarchical timing wheels</h2>
+<p class="lead">A scheduler with millions of timers, such as request timeouts, can't afford a sorted structure that costs O(log n) per insert. A timing wheel is a circular array of slots, one per tick: a timer goes into the slot for its expiry time, and each tick the pointer moves one slot and fires what is there. Inserting and expiring are O(1). For long delays, wheels are stacked like clock hands. Each slot of the upper wheel covers a whole turn of the wheel below, and when the pointer reaches it, its timers move down a level. Kafka's request purgatory was redesigned around hierarchical timing wheels.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Three wheels of 8 slots: 1, 8 and 64 ticks per slot</span><span id="w-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl"><button type="button" class="tb" id="w-1">+1 tick</button><button type="button" class="tb" id="w-8">+8 ticks</button><button type="button" class="tb pri" id="w-next">Run to the next event</button><label class="rng" style="flex:0 1 210px"><span>New timer, delay <b id="w-dv">40</b> ticks</span><input type="range" id="w-d" min="1" max="511" value="40"></label><button type="button" class="tb" id="w-add">Add timer</button><button type="button" class="tb" id="w-reset">Reset</button></div>
+<svg id="w-svg" viewBox="0 0 1000 320" role="img" aria-label="Three timing wheels with the timers in their slots"></svg>
+<pre class="code" id="w-log" aria-live="polite"></pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Ayla's team builds the "restaurants near me" screen of a food delivery app. Partners call the same API, so it needs a rate limit. Customers search by location and by name, and restaurant owners want to know how many different people looked at their menu each day. Five algorithms from the list do the work, and none is written by the team: each runs inside a managed service.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Know which algorithm your service uses.</b> API Gateway documents a token bucket. API Management uses a token bucket in its v2 tiers and a sliding window in the classic tiers. Both say limits across a distributed fleet are approximate.</li>
+<li><b>Redis shards with hash slots, not a ring.</b> A Redis cluster maps every key to one of 16,384 slots with CRC16(key) mod 16384, and moving a slot to a new node moves only its keys. It gets the same benefit as consistent hashing in a different way.</li>
+<li><b>Azure Cache for Redis is retiring.</b> Its Basic, Standard and Premium tiers retire on September 30, 2028 and its Enterprise tiers on March 31, 2027. Microsoft recommends Azure Managed Redis, which this build uses.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">When a design question touches one of these.</p></div>
+<ol class="steps">
+<li><p>Name the problem first: nearby search, load spread, rate limit, prefix search, sync, agreement, membership, repair, counting.</p></li>
+<li><p>Pick the algorithm and say what it gives up: exactness for HLL, Bloom filters and count-min; smoothness for token buckets.</p></li>
+<li><p>Give one number: geohash precision for a 1 km search, the share of keys moved when a server joins, HLL's error.</p></li>
+<li><p>Point to a system that uses it: Redis GEO, API Gateway throttling, etcd, Cassandra repair, Kafka's purgatory.</p></li>
+<li><p>Know the failure mode: geohash cell borders, hot spots without virtual nodes, losing a Raft majority.</p></li>
+<li><p>Go into implementation detail only for the five-star ones, and only if asked.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Two restaurants are 50 meters apart but their geohashes share no prefix. How?</summary><div><p>They sit on opposite sides of a cell border, which can be a high-level one such as the equator or the prime meridian. That is why a nearby search also queries the 8 neighboring cells.</p></div></details>
+<details class="qa"><summary>A cache cluster grows from 4 to 5 servers. Roughly what share of keys moves with mod-N hashing, and with consistent hashing?</summary><div><p>With mod N about 4/5, since a key stays only if hash mod 4 equals hash mod 5. With consistent hashing about 1/5, only the keys the new server takes over.</p></div></details>
+<details class="qa"><summary>Your backend can handle a steady 100 requests a second but not bursts. Token bucket or leaky bucket?</summary><div><p>Leaky bucket. It releases requests at a fixed rate, so the backend never sees a burst. A token bucket would let a full bucket's worth through at once.</p></div></details>
+<details class="qa"><summary>Why do autocomplete systems store the top k completions at each trie node?</summary><div><p>So a lookup only walks the prefix and reads a list, instead of searching the whole subtree below the node on every keystroke.</p></div></details>
+<details class="qa"><summary>Why does rsync need a rolling checksum and not just the strong one?</summary><div><p>The sender checks a window at every byte offset. A rolling checksum updates in a few additions when the window moves one byte; the strong hash is computed only when the weak one matches.</p></div></details>
+<details class="qa"><summary>A 5-node Raft cluster loses 2 nodes. Does it still accept writes? And after losing 3?</summary><div><p>With 3 of 5 left it still has a majority, so yes. With 2 left it can't form a majority and stops accepting writes rather than risk two conflicting histories.</p></div></details>
+<details class="qa"><summary>Can a count-min sketch ever report fewer occurrences than really happened?</summary><div><p>No. Collisions only add to counters, and the estimate is the minimum over rows, so it is always at least the true count.</p></div></details>
+<details class="qa"><summary>How much memory does Redis need to count 100 million unique visitors with HyperLogLog?</summary><div><p>About 12 KB per key, whatever the count, with a standard error of 0.81%.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/algorithms-you-should-know-before">“Algorithms you should know before you take system design interviews”</a> (Jun 5, 2022) by Alex Xu, ByteByteGo newsletter, whose list and stars were repeated in <a href="https://blog.bytebytego.com/p/ep14-algorithms-you-should-known">EP14</a> (Jul 9, 2022), and on the post's learn-more links. Also used: the <a href="https://rsync.samba.org/tech_report/">rsync technical report</a>, Redis's <a href="https://redis.io/docs/latest/commands/geoadd/">GEOADD</a> and <a href="https://redis.io/docs/latest/commands/pfcount/">PFCOUNT</a> docs, and Confluent's <a href="https://www.confluent.io/blog/apache-kafka-purgatory-hierarchical-timing-wheels/">purgatory and hierarchical timing wheels</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+const fmix=h=>{h^=h>>>16;h=Math.imul(h,0x85ebca6b);h^=h>>>13;h=Math.imul(h,0xc2b2ae35);h^=h>>>16;return h>>>0};
+const h32=(s,seed=0)=>{let h=(0x811c9dc5^seed)>>>0;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return fmix(h)};
+const hx=s=>h32(s).toString(16).padStart(8,'0').slice(0,4);
+const MONO='font:500 11px var(--fm)';
+
+/* hero: algorithms to the problems they solve */
+{
+const A=[['geo','Geohash',45,'lbs'],['qt','Quadtree',85,'lbs'],['ch','Consistent hashing',125,'bal'],['lk','Leaky bucket',165,'rl'],['tk','Token bucket',205,'rl'],['tr','Trie',245,'ac'],
+['rs','Rsync',305,'ft'],['rp','Raft / Paxos',345,'cons'],['bf','Bloom filter',385,'look'],['mk','Merkle tree',425,'inc'],
+['hl','HyperLogLog',485,'uniq'],['cm','Count-min sketch',525,'freq'],['tw','Hierarchical timing wheels',565,'job'],['ot','Operational transformation',605,'edit']];
+const U={lbs:['Location-based service',65],bal:['Balance load in a cluster',125],rl:['Rate limiter',185],ac:['Search autocomplete',245],ft:['File transfers',305],cons:['Consensus',345],look:['Eliminate costly lookups',385],inc:['Inconsistencies between nodes',425],uniq:['Count unique values fast',485],freq:['Estimate frequencies of items',525],job:['Job scheduler',565],edit:['Collaborative editing',605]};
+const nodes={},edges={};
+A.forEach(([id,t,y,u])=>{nodes[id]={x:380,y,w:250,h:30,k:'svc',t};edges['e'+id]={a:id,b:'u'+u}});
+Object.entries(U).forEach(([k,[t,y]])=>nodes['u'+k]={x:790,y,w:290,h:30,t});
+const tier=ids=>ids.map(i=>'e'+i);
+Flow($('#f-main'),{w:1000,h:640,minw:820,label:'Fourteen algorithms in three priority tiers, each linked to the problem it solves in a system design',
+regions:[{x:220,y:22,w:760,h:246,t:''},{x:220,y:283,w:760,h:166,t:''},{x:220,y:463,w:760,h:166,t:''}],
+notes:[{x:110,y:140,t:'★★★★★'},{x:110,y:160,t:'very important'},{x:110,y:360,t:'★★★☆☆'},{x:110,y:380,t:'to some extent'},{x:110,y:540,t:'★☆☆☆☆'},{x:110,y:560,t:'advanced'}],
+nodes,edges,
+steps:[{e:tier(['geo','qt']),n:['geo','qt','ulbs'],t:'Where is everything near me?',d:'Geohash and quadtree both index places by location for a location-based service. Five stars: understand how they work and why.',p:'nearby'},
+{e:tier(['ch']),n:['ch','ubal'],t:'Spread the load',d:'Consistent hashing balances the load within a cluster of services, and moves few keys when servers come and go.',p:'key'},
+{e:tier(['lk','tk']),n:['lk','tk','url'],t:'Limit the rate',d:'Leaky bucket and token bucket are the two classic rate limiters. Both are five stars.',p:'429'},
+{e:tier(['tr']),n:['tr','uac'],t:'Complete the query',d:'A trie stores strings by prefix, which is what search autocomplete needs.',p:'te…'},
+{e:tier(['rs','rp','bf','mk']),n:['rs','rp','bf','mk'],t:'Three stars',d:'Rsync for file transfers, Raft and Paxos for consensus, Bloom filters to skip costly lookups, Merkle trees to find where replicas differ. Important to some extent; you may not need the implementation details.',p:'sync'},
+{e:tier(['hl','cm','tw','ot']),n:['hl','cm','tw','ot'],t:'One star',d:'HyperLogLog, count-min sketch, hierarchical timing wheels and operational transformation are advanced: good to know for senior candidates.',p:'≈'}]});
+}
+
+/* geohash */
+{
+const B32='0123456789bcdefghjkmnpqrstuvwxyz';
+function enc(lat,lon,p){const la=[-90,90],lo=[-180,180];let s='',v=0,n=0,ev=true;const bits=[];
+  while(s.length<p){const r=ev?lo:la,x=ev?lon:lat,mid=(r[0]+r[1])/2,b=x>=mid?1:0;if(b)r[0]=mid;else r[1]=mid;bits.push([ev?'lon':'lat',b]);v=v*2+b;ev=!ev;if(++n===5){s+=B32[v];v=0;n=0}}
+  return {s,la,lo,bits}}
+const pre=(a,b)=>{let i=0;while(i<a.length&&a[i]===b[i])i++;return i};
+function draw(){
+  const p=+$('#g-p').value;let lat=parseFloat($('#g-lat').value),lon=parseFloat($('#g-lon').value);
+  $('#g-pv').textContent=p+(p>1?' characters':' character');
+  if(!(lat>=-90&&lat<=90&&lon>=-180&&lon<=180)){$('#g-st').className='st bad';$('#g-st').textContent='out of range';return}
+  if(lon===180)lon=-180;
+  const c=enc(lat,lon,p),dLa=c.la[1]-c.la[0],dLo=c.lo[1]-c.lo[0],cla=(c.la[0]+c.la[1])/2,clo=(c.lo[0]+c.lo[1])/2;
+  const wkm=dLo*111.32*Math.cos(cla*Math.PI/180),hkm=dLa*110.574;
+  const km=v=>v>=10?fmt(v)+' km':v>=1?v.toFixed(1)+' km':Math.round(v*1000)+' m';
+  let h='',minShare=p;
+  for(let dy=1;dy>=-1;dy--)for(let dx=-1;dx<=1;dx++){
+    const x=15+(dx+1)*150,y=15+(1-dy)*90,nla=cla+dy*dLa;let nlo=clo+dx*dLo;if(nlo>=180)nlo-=360;if(nlo<-180)nlo+=360;
+    const ok=nla>-90&&nla<90,g=ok?enc(nla,nlo,p).s:'',k=pre(g,c.s),me=!dx&&!dy;if(ok&&!me)minShare=Math.min(minShare,k);
+    h+='<rect x="'+x+'" y="'+y+'" width="150" height="90" style="fill:'+(me?'var(--green)':'#fff')+';stroke:var(--blue);stroke-width:1.2"/>';
+    h+=ok?'<text x="'+(x+75)+'" y="'+(y+50)+'" text-anchor="middle" style="font:600 16px var(--fm)"><tspan style="fill:var(--blue)">'+g.slice(0,k)+'</tspan><tspan style="fill:var(--ink)">'+g.slice(k)+'</tspan></text>':T(x+75,y+50,'past the pole','fill:var(--muted);'+MONO,'middle');
+    if(me)h+=T(x+75,y+72,'you are here','fill:var(--ink);'+MONO,'middle')}
+  $('#g-svg').innerHTML=h;
+  $('#g-st').className='st ok';$('#g-st').textContent=c.s;
+  const b10=c.bits.slice(0,10).map(b=>b[1]).join('');
+  $('#g-kv').innerHTML='<div><b>'+c.s+'</b><span>geohash</span></div><div><b>'+km(wkm)+' × '+km(hkm)+'</b><span>cell, wide × tall</span></div><div><b>'+(5*p)+'</b><span>bits</span></div>';
+  $('#g-txt').textContent='The first 10 bits are '+b10+', alternating longitude and latitude halves starting with longitude, which give "'+c.s.slice(0,2)+'"'+(p<2?' (only the first 5 are used here)':'')+'. A '+p+'-character cell is about '+km(wkm)+' wide here and '+km(hkm)+' tall. '+(minShare===p-1?'All 8 neighbors share the first '+(p-1)+' character'+(p-1===1?'':'s')+', so a prefix query on "'+c.s.slice(0,p-1)+'" covers them.':minShare===0?'Some neighbors share no prefix at all: this cell sits on a major border, which is why nearby search must look up neighbors explicitly.':'Some neighbors share only '+minShare+' character'+(minShare===1?'':'s')+', because the cell sits near a larger cell\'s border.')+' Shared prefixes are blue.'}
+['#g-lat','#g-lon','#g-p'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* consistent hashing */
+{
+const VS=[1,2,5,10,20,50,100,150,200],KN=10000,COL=['#1018eb','#e8282b','#0b7a15','#ff9800','#8e24aa','#00838f','#6d4c41','#c2185b','#558b2f','#37474f','#f06292'];
+const kh=Array.from({length:KN},(_,i)=>h32('key-'+i));
+function ring(n,v){const pts=[];for(let s=0;s<n;s++)for(let j=0;j<v;j++)pts.push([h32('server-'+s+'#'+j),s]);pts.sort((a,b)=>a[0]-b[0]);return pts}
+function own(pts,h){let lo=0,hi=pts.length;while(lo<hi){const m=(lo+hi)>>1;if(pts[m][0]<h)lo=m+1;else hi=m}return pts[lo===pts.length?0:lo][1]}
+function draw(){
+  const n=+$('#h-n').value,v=VS[+$('#h-v').value];$('#h-nv').textContent=n;$('#h-vv').textContent=v;
+  const r1=ring(n,v),r2=ring(n+1,v),load=new Array(n).fill(0);let mvR=0,mvM=0;
+  kh.forEach(h=>{const a=own(r1,h);load[a]++;if(own(r2,h)!==a)mvR++;if(h%n!==h%(n+1))mvM++});
+  const avg=KN/n,mx=Math.max(...load),cx=170,cy=165,R=130;
+  let s='<circle cx="'+cx+'" cy="'+cy+'" r="'+R+'" style="fill:none;stroke:var(--rule-strong);stroke-width:1.2"/>';
+  kh.slice(0,240).forEach(h=>{const a=h/4294967296*2*Math.PI-Math.PI/2,rr=R-14-(h%7)*3;s+='<circle cx="'+(cx+rr*Math.cos(a)).toFixed(1)+'" cy="'+(cy+rr*Math.sin(a)).toFixed(1)+'" r="1.6" style="fill:rgba(15,15,15,.25)"/>'});
+  r1.forEach(([h,sv])=>{const a=h/4294967296*2*Math.PI-Math.PI/2;s+='<line x1="'+(cx+(R-8)*Math.cos(a)).toFixed(1)+'" y1="'+(cy+(R-8)*Math.sin(a)).toFixed(1)+'" x2="'+(cx+(R+8)*Math.cos(a)).toFixed(1)+'" y2="'+(cy+(R+8)*Math.sin(a)).toFixed(1)+'" style="stroke:'+COL[sv]+';stroke-width:'+(v>50?1:2.4)+'"/>'});
+  s+=T(cx,cy+4,v===1?n+' points':fmt(n*v)+' points','fill:var(--muted);'+MONO,'middle');
+  const X0=420,X1=960,bw=Math.min(44,(X1-X0)/n-10),sc=v=>v/Math.max(mx,avg*1.5)*230;
+  load.forEach((l,i)=>{const x=X0+i*((X1-X0)/n);s+='<rect x="'+x+'" y="'+(280-sc(l))+'" width="'+bw+'" height="'+sc(l)+'" style="fill:'+COL[i]+'"/>'+T(x+bw/2,298,'S'+(i+1),'fill:var(--ink);'+MONO,'middle')+(sc(l)>22?T(x+bw/2,280-sc(l)+15,(l/KN*100).toFixed(0)+'%','fill:#fff;font:600 11px var(--fm)','middle'):T(x+bw/2,274-sc(l),(l/KN*100).toFixed(0)+'%','fill:var(--ink);'+MONO,'middle'))});
+  s+='<line x1="'+(X0-6)+'" y1="'+(280-sc(avg))+'" x2="'+X1+'" y2="'+(280-sc(avg))+'" style="stroke:var(--ink);stroke-dasharray:4 4"/>'+T(X1,272-sc(avg)-14,'fair share '+(100/n).toFixed(0)+'%','fill:var(--ink);'+MONO+';paint-order:stroke;stroke:#fff;stroke-width:4px','end');
+  s+='<line x1="'+(X0-6)+'" y1="280" x2="'+X1+'" y2="280" style="stroke:var(--rule-strong)"/>';
+  $('#h-svg').innerHTML=s;
+  const imb=mx/avg;
+  $('#h-kv').innerHTML='<div><b>'+imb.toFixed(2)+'×</b><span>busiest server vs fair share</span></div><div><b>'+(mvR/KN*100).toFixed(1)+'%</b><span>keys moved adding S'+(n+1)+', ring</span></div><div><b>'+(mvM/KN*100).toFixed(1)+'%</b><span>keys moved adding S'+(n+1)+', mod N</span></div>';
+  const st=$('#h-st');st.className='st '+(imb<1.3?'ok':imb<2?'wait':'bad');st.textContent=imb<1.3?'balanced':'busiest server has '+imb.toFixed(1)+'× its share';
+  $('#h-txt').textContent='Adding server '+(n+1)+' moves '+(mvR/KN*100).toFixed(1)+'% of the keys on the ring; on average a new server takes over 1/'+(n+1)+' = '+(100/(n+1)).toFixed(1)+'%. Mod-N hashing moves '+(mvM/KN*100).toFixed(1)+'%. '+(v===1?'With one point per server the arcs are uneven, so some servers get far more than their share. Add virtual nodes to even them out.':v<50?'More virtual nodes would even out the shares further.':'With '+v+' points per server, every server gets close to its fair share.')}
+['#h-n','#h-v'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* token bucket vs leaky bucket */
+{
+let pat='burst';const D=20;
+function traffic(){const a=[];if(pat==='steady'){for(let k=0;k<D*8;k++)a.push(k/8)}else{for(let k=0;k<D*4;k++)a.push(k/4+0.125);[3,9,15].forEach(t0=>{for(let i=0;i<25;i++)a.push(t0+i*0.02)})}return a.sort((x,y)=>x-y)}
+function draw(){
+  const r=+$('#k-r').value,Bk=+$('#k-b').value;$('#k-rv').textContent=r+' a second';$('#k-bv').textContent=Bk;
+  const arr=traffic();let tok=Bk,last=0;const tb=[],lb=[];let lastDep=-1e9;const q=[];
+  arr.forEach(t=>{tok=Math.min(Bk,tok+(t-last)*r);last=t;if(tok>=1){tok-=1;tb.push([t,1])}else tb.push([t,0])});
+  arr.forEach(t=>{while(q.length&&q[0]<=t)q.shift();if(q.length<Bk){const d=Math.max(t,lastDep+1/r);q.push(d);lastDep=d;lb.push([t,1,d])}else lb.push([t,0])});
+  const X0=110,X1=980,x=t=>X0+(X1-X0)*t/D;let s='';
+  s+=T(X0-10,44,'token','fill:var(--ink);font:600 12px var(--fm)','end')+T(X0-10,58,'bucket','fill:var(--ink);font:600 12px var(--fm)','end')+T(X0-10,114,'leaky','fill:var(--ink);font:600 12px var(--fm)','end')+T(X0-10,128,'bucket','fill:var(--ink);font:600 12px var(--fm)','end');
+  [50,120].forEach(y=>s+='<line x1="'+X0+'" y1="'+y+'" x2="'+X1+'" y2="'+y+'" style="stroke:var(--rule)"/>');
+  tb.forEach(([t,ok])=>s+=ok?'<line x1="'+x(t).toFixed(1)+'" y1="40" x2="'+x(t).toFixed(1)+'" y2="60" style="stroke:var(--green-deep);stroke-width:1.6"/>':'<path d="M'+(x(t)-3).toFixed(1)+' 67l6 6m0 -6l-6 6" style="stroke:var(--red);stroke-width:1.4"/>');
+  lb.forEach(([t,ok,d])=>s+=ok&&d>=D?'':ok?(d-t>0.01?'<line x1="'+x(t).toFixed(1)+'" y1="104" x2="'+x(d).toFixed(1)+'" y2="120" style="stroke:rgba(16,24,235,.25)"/>':'')+'<line x1="'+x(d).toFixed(1)+'" y1="110" x2="'+x(d).toFixed(1)+'" y2="130" style="stroke:var(--green-deep);stroke-width:1.6"/>':'<path d="M'+(x(t)-3).toFixed(1)+' 137l6 6m0 -6l-6 6" style="stroke:var(--red);stroke-width:1.4"/>');
+  const ps=(list,f)=>{const c=new Array(D).fill(0);list.forEach(e=>{if(e[1]){const t=f(e);if(t<D)c[Math.floor(t)]++}});return c};
+  const ct=ps(tb,e=>e[0]),cl=ps(lb,e=>e[2]),mx=Math.max(...ct,...cl,r,1),Y1=290,Y0=170,y=v=>Y1-(Y1-Y0)*v/mx,bw=(X1-X0)/D;
+  for(let i=0;i<D;i++){s+='<rect x="'+(X0+i*bw+3).toFixed(1)+'" y="'+y(ct[i]).toFixed(1)+'" width="'+(bw/2-4).toFixed(1)+'" height="'+(Y1-y(ct[i])).toFixed(1)+'" style="fill:var(--blue)"/><rect x="'+(X0+i*bw+bw/2+1).toFixed(1)+'" y="'+y(cl[i]).toFixed(1)+'" width="'+(bw/2-4).toFixed(1)+'" height="'+(Y1-y(cl[i])).toFixed(1)+'" style="fill:var(--green-deep)"/>';if(i%5===0)s+=T(X0+i*bw,Y1+16,i+' s','fill:var(--muted);font:500 10px var(--fm)','middle')}
+  s+='<line x1="'+X0+'" y1="'+y(r)+'" x2="'+X1+'" y2="'+y(r)+'" style="stroke:var(--ink);stroke-dasharray:4 4"/>'+T(X0-10,y(r)+4,'r = '+r,'fill:var(--ink);'+MONO,'end')+T(X0-10,Y0+4,mx+'/s','fill:var(--muted);'+MONO,'end');
+  s+='<rect x="'+X0+'" y="'+(Y1+24)+'" width="10" height="10" style="fill:var(--blue)"/>'+T(X0+16,Y1+33,'token bucket, passed per second','fill:var(--muted);'+MONO)+'<rect x="'+(X0+260)+'" y="'+(Y1+24)+'" width="10" height="10" style="fill:var(--green-deep)"/>'+T(X0+276,Y1+33,'leaky bucket, released per second','fill:var(--muted);'+MONO)+'<path d="M'+(X0+540)+' '+(Y1+25)+'l8 8m0 -8l-8 8" style="stroke:var(--red);stroke-width:1.4"/>'+T(X0+556,Y1+33,'rejected','fill:var(--muted);'+MONO);
+  $('#k-svg').innerHTML=s;
+  const pt=tb.filter(e=>e[1]).length,pl=lb.filter(e=>e[1]).length,wmax=Math.max(0,...lb.filter(e=>e[1]).map(e=>e[2]-e[0]));
+  $('#k-kv').innerHTML='<div><b>'+pt+' / '+(arr.length-pt)+'</b><span>token: passed / rejected</span></div><div><b>'+pl+' / '+(arr.length-pl)+'</b><span>leaky: passed / dropped</span></div><div><b>'+Math.max(...ct)+' vs '+Math.max(...cl)+'</b><span>busiest second, token vs leaky</span></div><div><b>'+wmax.toFixed(1)+' s</b><span>longest wait in the leaky bucket</span></div>';
+  const st=$('#k-st');st.className='st '+(arr.length-pt>0||arr.length-pl>0?'wait':'ok');st.textContent=arr.length-pt>0||arr.length-pl>0?'some requests rejected':'all requests pass';
+  $('#k-txt').textContent='Both let '+r+' a second through in the long run. The token bucket passes a burst at once while it has tokens, so its busiest second sees '+Math.max(...ct)+' requests. The leaky bucket never releases more than '+Math.ceil(r)+' a second; queued requests wait up to '+wmax.toFixed(1)+' s, and once the queue of '+Bk+' is full the rest are dropped.'}
+$$('[data-kp]').forEach(bt=>bt.addEventListener('click',()=>{pat=bt.dataset.kp;press('[data-kp]',bt);draw()}));
+['#k-r','#k-b'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* trie */
+{
+const W={a:15,to:7,tea:3,ted:4,ten:12,i:11,in:5,inn:9};
+const P={'':[280,32],t:[130,100],a:[280,100],i:[430,100],to:[70,170],te:[190,170],in:[430,170],tea:[130,240],ted:[190,240],ten:[250,240],inn:[430,240]};
+const keys=Object.keys(P);
+function draw(){
+  const raw=$('#t-in').value.toLowerCase().replace(/[^a-z]/g,''),top=$('#t-top').checked;
+  let p='',path=[''];for(const ch of raw){if(P[p+ch]!==undefined){p+=ch;path.push(p)}else break}
+  const found=p===raw,below=found?keys.filter(k=>k.startsWith(p)&&k!==p):[];
+  const comps=found?Object.keys(W).filter(w=>w.startsWith(p)).sort((x,y)=>W[y]-W[x]):[];
+  let s='';
+  keys.forEach(k=>{if(!k)return;const par=k.slice(0,-1),[x1,y1]=P[par],[x2,y2]=P[k],on=path.includes(k);
+    s+='<line x1="'+x1+'" y1="'+(y1+18)+'" x2="'+x2+'" y2="'+(y2-18)+'" style="stroke:'+(on?'var(--green-deep)':'var(--rule-strong)')+';stroke-width:'+(on?2.4:1.2)+'"/>'+T((x1+x2)/2+(x2<x1?-8:8),(y1+y2)/2+4,k.slice(-1),'fill:var(--blue);font:600 12px var(--fm)','middle')});
+  keys.forEach(k=>{const [x,y]=P[k],on=path.includes(k),end=k===p&&found,sub=below.includes(k);
+    s+='<circle cx="'+x+'" cy="'+y+'" r="18" style="fill:'+(end?'var(--green)':on?'var(--tint)':sub&&!top?'#fff6d6':'#fff')+';stroke:'+(on||end?'var(--ink)':'var(--rule-strong)')+';stroke-width:'+(on?1.8:1.2)+'"/>'+T(x,y+4,k||'root','fill:var(--ink);font:500 '+(k.length>2?10:11)+'px var(--fm)','middle');
+    if(W[k]!==undefined&&!(top&&found&&k===p))s+=T(x+22,y+5,W[k],'fill:var(--blue);font:600 11px var(--fm)')});
+  if(found&&top&&comps.length)s+=T(P[p][0]+(p?24:30),P[p][1]+(p?5:-6),'top 2: '+comps.slice(0,2).join(', '),'fill:var(--green-deep);font:600 11px var(--fm);paint-order:stroke;stroke:#fff;stroke-width:4px');
+  $('#t-svg').innerHTML=s;
+  const visits=path.length+(top?0:below.length);
+  $('#t-kv').innerHTML='<div><b>'+(comps.slice(0,3).map(w=>w+' ('+W[w]+')').join(', ')||'none')+'</b><span>suggestions, most searched first</span></div><div><b>'+(found?visits:path.length)+'</b><span>nodes visited</span></div>';
+  const st=$('#t-st');st.className='st '+(found?'ok':'wait');st.textContent=found?(raw?'"'+raw+'"':'empty prefix'):'no word starts with "'+raw+'"';
+  $('#t-txt').textContent=!found?'The walk stops at "'+(p||'root')+'": there is no edge for "'+raw[p.length]+'", so nothing completes this prefix.':top?'Walk '+(path.length-1)+' edge'+(path.length===2?'':'s')+' down to "'+(p||'root')+'" and read the list stored there. The cost doesn\'t depend on how many words sit below it.':'Walk down to "'+(p||'root')+'", then visit all '+below.length+' node'+(below.length===1?'':'s')+' below it (yellow) to collect and rank the words. With millions of queries in the trie that subtree can be huge, which is why real systems store the top k at each node.'}
+$('#t-in').addEventListener('input',draw);$('#t-top').addEventListener('change',draw);
+draw();
+}
+
+/* rsync */
+{
+function draw(){
+  const old=$('#y-old').value,nw=$('#y-new').value,L=+$('#y-b').value,M=65536;$('#y-bv').textContent=L+' bytes';
+  const blocks=[];for(let i=0;i+L<=old.length;i+=L)blocks.push(old.slice(i,i+L));
+  const weakOf=s=>{let a=0,b=0;for(let i=0;i<s.length;i++){a=(a+s.charCodeAt(i))%M;b=(b+(s.length-i)*s.charCodeAt(i))%M}return [a,b]};
+  const tab=new Map();blocks.forEach((s,i)=>{const [a,b]=weakOf(s),k=a+M*b;if(!tab.has(k))tab.set(k,[]);tab.get(k).push(i)});
+  const out=[];let k=0,lit='',weakHits=0,strongChecks=0;let a,b;
+  const reset=()=>{[a,b]=k+L<=nw.length?weakOf(nw.slice(k,k+L)):[0,0]};reset();
+  while(k+L<=nw.length){const key=a+M*b;let hit=-1;
+    if(tab.has(key)){weakHits++;const win=nw.slice(k,k+L),sh=h32(win);for(const i of tab.get(key)){strongChecks++;if(h32(blocks[i])===sh&&blocks[i]===win){hit=i;break}}}
+    if(hit>=0){if(lit){out.push(['l',lit]);lit=''}out.push(['b',hit,nw.slice(k,k+L)]);k+=L;reset()}
+    else{const x=nw.charCodeAt(k);lit+=nw[k];if(k+L<nw.length){const y=nw.charCodeAt(k+L);a=(a-x+y+M)%M;b=(b-L*x%M+a+M*L)%M}k++}}
+  lit+=nw.slice(k);if(lit)out.push(['l',lit]);
+  const refs=out.filter(o=>o[0]==='b').length,litB=out.filter(o=>o[0]==='l').reduce((s,o)=>s+o[1].length,0);
+  $('#y-out').innerHTML=out.map(o=>o[0]==='b'?'<span title="block '+o[1]+'" style="background:rgba(0,180,60,.18);border-bottom:2px solid var(--green-deep)">'+esc(o[2])+'<sup style="color:var(--green-deep);font-size:10px">'+o[1]+'</sup></span>':'<span style="background:#ffd9f6;border-bottom:2px solid #b0007e">'+esc(o[1])+'</span>').join('');
+  $('#y-kv').innerHTML='<div><b>'+refs+' of '+blocks.length+'</b><span>old blocks reused</span></div><div><b>'+fmt(litB)+' B</b><span>literal bytes sent</span></div><div><b>'+fmt(nw.length)+' B</b><span>whole new file</span></div><div><b>'+fmt(blocks.length*20)+' B</b><span>checksums sent back first</span></div>';
+  const st=$('#y-st');st.className='st '+(litB<nw.length/2?'ok':'wait');st.textContent=(nw.length?Math.round(litB/nw.length*100):0)+'% sent as literals';
+  $('#y-txt').textContent='Green runs are '+L+'-byte blocks the receiver already has, so the sender sends only the block number (superscript). Pink bytes are sent as they are. The receiver first sent '+blocks.length+' pairs of checksums, 4 bytes weak and 16 bytes strong each. Of the window positions checked, '+weakHits+' matched a weak checksum, and the strong hash was computed only for those. Smaller blocks find more matches but cost more checksums; edits that shift text don\'t matter, because the window checks every offset.'}
+['#y-old','#y-new','#y-b'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* Raft */
+Flow($('#f-raft'),{w:1000,h:380,minw:820,label:'Raft with five servers: S1 wins an election with a majority of votes, then replicates a client write and commits it once a majority stores it',
+nodes:{cl:{x:110,y:190,w:150,h:44,k:'app',t:'Client'},s1:{x:420,y:190,w:170,h:56,k:'dark',t:'S1',s:'candidate, then leader'},
+s2:{x:790,y:50,w:190,h:44,k:'svc',t:'S2 · follower'},s3:{x:790,y:143,w:190,h:44,k:'svc',t:'S3 · follower'},s4:{x:790,y:237,w:190,h:44,k:'svc',t:'S4 · follower'},s5:{x:790,y:330,w:190,h:44,k:'svc',t:'S5 · follower'}},
+edges:{c:{a:'cl',b:'s1',t:'write x=5',ly:-12},v2:{a:'s1',b:'s2'},v3:{a:'s1',b:'s3'},v4:{a:'s1',b:'s4'},v5:{a:'s1',b:'s5'}},
+steps:[{e:['v2','v3','v4','v5'],n:['s1'],t:'Election timeout',d:'S1 hasn\'t heard from a leader within its randomized timeout. It becomes a candidate for term 2, votes for itself and sends RequestVote to the other four.',p:'vote?'},
+{e:['-v2','-v3'],n:['s1'],t:'A majority elects a leader',d:'S2 and S3 vote yes. With its own vote S1 has 3 of 5, a majority, so it is the leader for term 2 and starts sending heartbeats. Each server votes once per term, so no other candidate can also reach 3.',p:'yes'},
+{e:['c'],n:['s1'],t:'A client writes',d:'The client sends x=5 to the leader. S1 appends it to its log as entry 7 of term 2. It is not committed yet.',p:'x=5'},
+{e:['v2','v3','v4','v5'],n:['s2','s3','s4','s5'],t:'Replicate',d:'S1 sends AppendEntries with the new entry to every follower. S4 is slow and S5 is down; that is fine.',p:'entry 7'},
+{e:['-v2','-v3','-c'],n:['s1'],t:'Commit on a majority',d:'S2 and S3 store the entry and acknowledge. Stored on 3 of 5 servers, the entry is committed: any future leader must have it, because any majority includes one of those 3. S1 applies it and answers the client.',p:'ok'},
+{e:[],n:['s4','s5'],t:'What failures it survives',d:'Five servers survive two failures. If three fail, the remaining two can\'t form a majority, so the cluster stops accepting writes instead of letting two sides disagree. Paxos reaches the same guarantee with a different, harder to follow protocol.',p:''}]});
+
+/* Merkle tree */
+{
+const base=[120,75,300,42,18,260,99,7];let ch=new Array(8).fill(false);
+$('#m-ctl').insertAdjacentHTML('beforeend',base.map((v,i)=>'<button type="button" class="tb" data-mk="'+i+'" aria-pressed="false">row '+i+'</button>').join(''));
+function tree(vals){const L=[vals.map((v,i)=>hx('row'+i+'='+v))];while(L[L.length-1].length>1){const p=L[L.length-1],n=[];for(let i=0;i<p.length;i+=2)n.push(hx(p[i]+p[i+1]));L.push(n)}return L}
+function draw(){
+  const a=tree(base),bv=base.map((v,i)=>ch[i]?v+1:v),b=tree(bv),mark={};let cmp=0;
+  const walk=(lv,i)=>{cmp++;const same=a[lv][i]===b[lv][i];mark[lv+'-'+i]=same?'same':'diff';if(!same&&lv>0){walk(lv-1,2*i);walk(lv-1,2*i+1)}};walk(3,0);
+  const Y=[250,180,110,40];let s='';
+  [[a,20,'Replica A',base],[b,520,'Replica B',bv]].forEach(([t,off,name,vals])=>{
+    const X=(lv,i)=>off+30+(i+0.5)*(57*8/t[lv].length)-28.5+26;
+    for(let lv=3;lv>0;lv--)t[lv].forEach((_,i)=>[2*i,2*i+1].forEach(c=>s+='<line x1="'+X(lv,i)+'" y1="'+(Y[lv]+13)+'" x2="'+X(lv-1,c)+'" y2="'+(Y[lv-1]-13)+'" style="stroke:var(--rule-strong)"/>'));
+    t.forEach((row,lv)=>row.forEach((h,i)=>{const m=mark[lv+'-'+i],x=X(lv,i);
+      s+='<rect x="'+(x-26)+'" y="'+(Y[lv]-13)+'" width="52" height="26" style="fill:'+(m==='diff'?'#ffd6d6':m==='same'?'#dcf5df':'#fff')+';stroke:'+(m==='diff'?'var(--red)':m==='same'?'var(--green-deep)':'var(--rule-strong)')+';stroke-width:'+(m?1.8:1)+'"/>'+T(x,Y[lv]+4,h,'fill:var(--ink);'+MONO,'middle');
+      if(lv===0)s+=T(x,Y[0]+30,'r'+i+'='+vals[i],'fill:'+(off>500&&ch[i]?'var(--red)':'var(--muted)')+';font:500 10px var(--fm)','middle')}));
+    s+=T(off+30,18,name,'fill:var(--ink);font:600 12px var(--fm)')});
+  $('#m-svg').innerHTML=s;
+  const d=ch.filter(Boolean).length;
+  $('#m-kv').innerHTML='<div><b>'+cmp+'</b><span>hash comparisons</span></div><div><b>'+d+'</b><span>rows that differ</span></div><div><b>8</b><span>comparisons row by row</span></div>';
+  const st=$('#m-st');st.className='st '+(d?'wait':'ok');st.textContent=d?d+' row'+(d>1?'s':'')+' to repair':'roots match';
+  $('#m-txt').textContent=d?'The roots differ, so the replicas compare children and follow only the red branches down to the changed row'+(d>1?'s':'')+'. Green nodes matched, so nothing below them was compared. Only the rows under red leaves are copied. With a million rows the tree is 20 levels deep, so one bad row costs about 40 comparisons.':'The roots match, so the replicas are identical after one comparison. Click a row on replica B to change it.'}
+$$('[data-mk]').forEach(bt=>bt.addEventListener('click',()=>{const i=+bt.dataset.mk;ch[i]=!ch[i];bt.setAttribute('aria-pressed',ch[i]);draw()}));
+draw();
+}
+
+/* HyperLogLog */
+{
+const NS=[100,1e3,5e3,1e4,5e4,1e5,5e5,1e6,2e6];
+function draw(){
+  const N=NS[+$('#l-n').value],p=+$('#l-m').value,m=1<<p,dup=$('#l-dup').checked;$('#l-nv').textContent=fmt(N);$('#l-mv').textContent=fmt(m);
+  const R=new Uint8Array(m);
+  for(let rep=0;rep<(dup?3:1);rep++)for(let i=0;i<N;i++){const h=fmix((Math.imul(i+1,0x9E3779B1)+0x7f4a7c15)>>>0),j=h>>>(32-p),w=(h<<p)>>>0,rho=w===0?33-p:Math.clz32(w)+1;if(rho>R[j])R[j]=rho}
+  let sum=0,z=0;for(let j=0;j<m;j++){sum+=Math.pow(2,-R[j]);if(!R[j])z++}
+  const al=m===16?0.673:m===32?0.697:m===64?0.709:0.7213/(1+1.079/m);let E=al*m*m/sum,lc=false;if(E<=2.5*m&&z>0){E=m*Math.log(m/z);lc=true}
+  const err=(E-N)/N*100,se=104/Math.sqrt(m);
+  const show=Math.min(m,96),bw=440/show,mx=Math.max(...R.slice(0,show),1);let s='';
+  for(let j=0;j<show;j++){const hgt=R[j]/mx*100;s+='<rect x="'+(20+j*bw).toFixed(1)+'" y="'+(120-hgt).toFixed(1)+'" width="'+Math.max(1,bw-1).toFixed(1)+'" height="'+hgt.toFixed(1)+'" style="fill:var(--blue)"/>'}
+  s+='<line x1="20" y1="120" x2="460" y2="120" style="stroke:var(--rule-strong)"/>'+T(20,138,(show<m?'first '+show+' of ':'')+fmt(m)+' registers: longest run of leading zeros + 1 (max '+Math.max(...R)+')','fill:var(--muted);font:500 10.5px var(--fm)');
+  $('#l-svg').innerHTML=s;
+  $('#l-kv').innerHTML='<div><b>'+fmt(E)+'</b><span>estimate</span></div><div><b>'+(err>=0?'+':'')+err.toFixed(2)+'%</b><span>error</span></div><div><b>'+fmt(m*6/8)+' B</b><span>sketch, 6 bits a register</span></div><div><b>±'+se.toFixed(2)+'%</b><span>standard error, 1.04/√m</span></div>';
+  const st=$('#l-st');st.className='st '+(Math.abs(err)<=2*se?'ok':'wait');st.textContent=Math.abs(err)<=se?'within 1 standard error':Math.abs(err)<=2*se?'within 2 standard errors':'unlucky draw';
+  $('#l-txt').textContent=fmt(N)+' distinct items'+(dup?', each fed 3 times,':'')+' are estimated as '+fmt(E)+' from '+fmt(m)+' registers taking '+fmt(m*6/8)+' bytes. An exact set of '+fmt(N)+' 8-byte IDs needs at least '+(N*8>=1e6?(N*8/1e6).toFixed(1)+' MB':fmt(N*8)+' B')+'.'+(lc?' With this few items many registers are still empty, so HLL switches to linear counting on the empty ones, which is more accurate at small counts.':'')+(dup?' The duplicates changed nothing: the same item always hashes the same way.':' Four times the registers halves the error.')}
+['#l-n','#l-m'].forEach(q=>$(q).addEventListener('input',draw));$('#l-dup').addEventListener('change',draw);
+draw();
+}
+
+/* count-min sketch */
+{
+const EPS=[0.1,0.05,0.02,0.01,0.005,0.0025,0.001],K=2000,N=100000;
+const wts=Array.from({length:K},(_,k)=>1/Math.pow(k+1,1.07)),ws=wts.reduce((a,b)=>a+b,0);
+const cnt=wts.map(w=>Math.floor(N*w/ws));let rest=N-cnt.reduce((a,b)=>a+b,0);for(let k=0;rest>0;k++,rest--)cnt[k%K]++;
+function draw(){
+  const eps=EPS[+$('#c-w').value],w=Math.ceil(Math.E/eps),d=+$('#c-d').value;$('#c-wv').textContent=fmt(w);$('#c-dv').textContent=d;
+  const tab=Array.from({length:d},()=>new Uint32Array(w)),col=(k,r)=>h32('item'+k,Math.imul(r+1,0x9e3779b9))%w;
+  for(let k=0;k<K;k++)for(let r=0;r<d;r++)tab[r][col(k,r)]+=cnt[k];
+  const est=k=>{let m=Infinity;for(let r=0;r<d;r++)m=Math.min(m,tab[r][col(k,r)]);return m};
+  let sum=0,mx=0;const E=new Array(K);for(let k=0;k<K;k++){E[k]=est(k);const o=E[k]-cnt[k];sum+=o;mx=Math.max(mx,o)}
+  const rows=[0,1,2,3,4,9,49,499,1499];
+  $('#c-tab').innerHTML='<thead><tr><th>Item (rank)</th><th>True</th><th>Estimate</th><th>Over by</th></tr></thead><tbody>'+rows.map(k=>'<tr><td>item '+(k+1)+'</td><td>'+fmt(cnt[k])+'</td><td>'+fmt(E[k])+'</td><td style="color:'+(E[k]-cnt[k]>cnt[k]?'var(--red)':'inherit')+'">'+(E[k]-cnt[k]?'+'+fmt(E[k]-cnt[k])+(cnt[k]?' ('+((E[k]-cnt[k])/cnt[k]*100<1?'under 1':Math.round((E[k]-cnt[k])/cnt[k]*100))+'%)':''):'0')+'</td></tr>').join('')+'</tbody>';
+  const bound=Math.E/w*N,dl=Math.exp(-d)*100;
+  $('#c-kv').innerHTML='<div><b>'+fmt(w*d*4)+' B</b><span>'+fmt(w)+' × '+d+' counters, 4 bytes each</span></div><div><b>+'+(sum/K).toFixed(1)+'</b><span>average overestimate</span></div><div><b>+'+fmt(mx)+'</b><span>worst overestimate</span></div><div><b>'+fmt(bound)+'</b><span>bound εN, holds with '+(100-dl).toFixed(1)+'%</span></div>';
+  const st=$('#c-st');st.className='st '+(mx<=bound?'ok':'wait');st.textContent=mx<=bound?'every item within the bound':'some items over the bound';
+  $('#c-txt').textContent='Estimates are never low. The top items are within a few percent because their own count dwarfs what collides with them. Rare items at rank 500 or 1,500 can be overestimated several times over, by noise from the heavy hitters that share their counters. Doubling w halves ε and the bound; each extra row cuts the chance of exceeding it by a factor of e.'}
+['#c-w','#c-d'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* hierarchical timing wheels */
+{
+let S;const SP=[1,8,64],CX=[170,500,830],CY=178,R=95;
+function place(t){const d=t.E-S.T;t.lv=d<8?0:d<64?1:2;t.sl=Math.floor(t.E/SP[t.lv])%8}
+function reset(){S={T:0,n:0,tm:[],log:[]};[3,21,75,300].forEach(add);lg('tick 0: four timers set, for 3, 21, 75 and 300 ticks')}
+function add(d){const t={id:'T'+(++S.n),E:S.T+d};place(t);S.tm.push(t);return t}
+function lg(m){S.log.push(m);if(S.log.length>7)S.log.shift();$('#w-log').textContent=S.log.join('\n')}
+function tick(){S.T++;let ev=false;const T=S.T;
+  [2,1].forEach(lv=>{if(T%SP[lv]===0){const sl=Math.floor(T/SP[lv])%8,mv=S.tm.filter(t=>t.lv===lv&&t.sl===sl);mv.forEach(t=>{place(t);lg('tick '+T+': wheel '+lv+' reaches slot '+sl+'; '+t.id+' moves down to wheel '+t.lv+', slot '+t.sl)});if(mv.length)ev=true}});
+  const fire=S.tm.filter(t=>t.lv===0&&t.E===T);fire.forEach(t=>lg('tick '+T+': '+t.id+' fires'));if(fire.length){ev=true;S.tm=S.tm.filter(t=>!fire.includes(t))}
+  return ev}
+function render(){
+  let s=T(500,22,'now: tick '+S.T,'fill:var(--ink);font:600 13px var(--fm)','middle');
+  [0,1,2].forEach(lv=>{const cx=CX[lv],cur=Math.floor(S.T/SP[lv])%8;
+    s+=T(cx,50,'wheel '+lv+' · '+SP[lv]+' tick'+(SP[lv]>1?'s':'')+' a slot','fill:var(--blue);font:600 11.5px var(--fm)','middle');
+    for(let i=0;i<8;i++){const a0=(-90+i*45-22.5)*Math.PI/180,a1=(-90+i*45+22.5)*Math.PI/180,r0=38;
+      const p=(r,a)=>(cx+r*Math.cos(a)).toFixed(1)+' '+(CY+r*Math.sin(a)).toFixed(1);
+      s+='<path d="M'+p(r0,a0)+' L'+p(R,a0)+' A'+R+' '+R+' 0 0 1 '+p(R,a1)+' L'+p(r0,a1)+' A'+r0+' '+r0+' 0 0 0 '+p(r0,a0)+' Z" style="fill:'+(i===cur?'var(--tint)':'#fff')+';stroke:'+(i===cur?'var(--blue)':'var(--rule-strong)')+';stroke-width:'+(i===cur?1.8:1)+'"/>';
+      const am=(-90+i*45)*Math.PI/180;s+=T((cx+(R+12)*Math.cos(am)).toFixed(1),(CY+(R+12)*Math.sin(am)+4).toFixed(1),i,'fill:var(--muted);font:500 10px var(--fm)','middle');
+      const here=S.tm.filter(t=>t.lv===lv&&t.sl===i);here.forEach((t,j)=>{const rr=R-16-j*15;s+=T((cx+rr*Math.cos(am)).toFixed(1),(CY+rr*Math.sin(am)+4).toFixed(1),t.id,'fill:var(--red);font:600 11px var(--fm)','middle')})}
+    const am=(-90+cur*45)*Math.PI/180;s+='<line x1="'+cx+'" y1="'+CY+'" x2="'+(cx+34*Math.cos(am)).toFixed(1)+'" y2="'+(CY+34*Math.sin(am)).toFixed(1)+'" style="stroke:var(--ink);stroke-width:2.4"/><circle cx="'+cx+'" cy="'+CY+'" r="4" style="fill:var(--ink)"/>'});
+  s+=T(500,312,S.tm.length?S.tm.map(t=>t.id+' fires at tick '+t.E).join(' · '):'no timers waiting','fill:var(--muted);font:500 11px var(--fm)','middle');
+  $('#w-svg').innerHTML=s;
+  const st=$('#w-st');st.className='st '+(S.tm.length?'wait':'ok');st.textContent='tick '+S.T+' · '+S.tm.length+' waiting'}
+$('#w-1').addEventListener('click',()=>{tick();render()});
+$('#w-8').addEventListener('click',()=>{for(let i=0;i<8;i++)tick();render()});
+$('#w-next').addEventListener('click',()=>{if(!S.tm.length){lg('nothing to wait for');return}for(let i=0;i<600;i++)if(tick())break;render()});
+$('#w-d').addEventListener('input',e=>$('#w-dv').textContent=e.target.value);
+$('#w-add').addEventListener('click',()=>{const t=add(+$('#w-d').value);lg('tick '+S.T+': '+t.id+' set for '+(t.E-S.T)+' ticks, expires at tick '+t.E+': wheel '+t.lv+', slot '+t.sl);render()});
+$('#w-reset').addEventListener('click',()=>{reset();render()});
+reset();render();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:480,minw:900,label:{aws:'Restaurant search on AWS: API Gateway throttling with a token bucket, a Lambda search API, ElastiCache for Valkey with GEOSEARCH and HyperLogLog, OpenSearch Service autocomplete and DynamoDB',az:'Restaurant search on Azure: API Management rate limiting, a search function, Azure Managed Redis with GEOSEARCH and HyperLogLog, Azure AI Search autocomplete and Cosmos DB'},
+nodes:{usr:{x:60,y:130,k:'user',any:['Customers','app']},prt:{x:60,y:340,k:'user',any:['Partners','API keys']},
+api:{x:250,y:235,w:170,k:'svc',aws:['API Gateway','rate + burst','Amazon API Gateway'],az:['API Management','rate-limit-by-key','Azure API Management'],r:'Rate limiter',n:'Token bucket; see the map for the Azure tiers.'},
+fn:{x:480,y:235,w:160,k:'svc',aws:['Lambda','search API','the search Lambda function'],az:['Functions','search API','the search function'],r:'Search API'},
+geo:{x:740,y:95,w:200,k:'db',aws:['ElastiCache','Valkey · GEOSEARCH','Amazon ElastiCache for Valkey'],az:['Azure Managed Redis','GEOSEARCH','Azure Managed Redis'],r:'Nearby (geohash)',n:'52-bit interleaved scores in a sorted set.'},
+ac:{x:740,y:235,w:200,k:'svc',aws:['OpenSearch Service','completion suggester','Amazon OpenSearch Service'],az:['AI Search','suggester','Azure AI Search'],r:'Autocomplete (prefixes)'},
+db:{x:740,y:380,w:200,k:'db',aws:['DynamoDB','restaurants, menus','Amazon DynamoDB'],az:['Cosmos DB','restaurants, menus','Azure Cosmos DB'],r:'Restaurant data (hash partitioning)'},
+uv:{x:985,y:95,w:190,k:'db',aws:['ElastiCache','PFADD, PFCOUNT','the same ElastiCache cluster'],az:['Azure Managed Redis','PFADD, PFCOUNT','the same Azure Managed Redis instance'],r:'Unique viewers (HyperLogLog)',n:'12 KB per key, 0.81% standard error.'},
+own:{x:985,y:370,k:'user',any:['Owners','dashboard']}},
+edges:{u1:{a:'usr',b:'api',t:'search',lx:22,ly:-14},u2:{a:'prt',b:'api',t:'partner calls',lx:40,ly:20},a1:{a:'api',b:'fn'},f1:{a:'fn',b:'geo',t:'GEOSEARCH 2 km',lx:-40,ly:-4},f2:{a:'fn',b:'ac',t:'prefix',ly:-12},f3:{a:'fn',b:'db',t:'get menu',lx:-34,ly:6},f4:{a:'fn',b:'uv',t:'PFADD',lx:60,ly:16},o1:{a:'uv',b:'own',t:'PFCOUNT',lx:38}},
+steps:[{e:['u2','a1'],n:['api'],t:'Rate limit',d:{aws:'Each partner has an API key in a usage plan. {api} keeps a token bucket per key: the rate is how fast tokens refill and the burst is the bucket\'s capacity. A partner that keeps sending after the bucket is empty gets 429 Too Many Requests.',az:'{api} applies rate-limit-by-key with the partner\'s subscription as the counter key. In the v2 tiers this is a token bucket; the classic tiers use a sliding window. Over the limit, a partner gets 429 Too Many Requests.'},p:'429'},
+{e:['u1','a1','f1'],n:['geo'],t:'Restaurants near me',d:'A customer opens the app. {fn} runs GEOSEARCH FROMLONLAT with BYRADIUS 2 km on {geo}. Each restaurant was added with GEOADD, which interleaves its latitude and longitude bits into a 52-bit integer, a geohash, and stores it as the score in a sorted set.',p:'2 km'},
+{e:['f2'],n:['ac'],t:'Type to search',d:{aws:'The customer types "ram". {fn} asks {ac} for completions from a completion suggester field, kept in a structure built for fast prefix lookups: ramen, ramen bar, rambutan juice.',az:'The customer types "ram". {fn} asks {ac} for autocomplete from a suggester, which builds a data structure of prefixes when the index loads and matches the start of terms.'},p:'ram'},
+{e:['f3'],n:['db'],t:'Open a restaurant',d:'{fn} reads the menu from {db}. The database hashes the restaurant ID, the partition key, to pick the partition that holds it. That spreads restaurants across partitions, the job consistent hashing does in the post.',p:'menu'},
+{e:['f4'],n:['uv'],t:'Count unique viewers',d:'Each menu view runs PFADD with the customer ID on a key per restaurant per day, in {uv}. A customer who opens the menu ten times still counts once.',p:'PFADD'},
+{e:['o1'],n:['own'],t:'Owner dashboard',d:'The dashboard reads PFCOUNT: a standard error of 0.81% in 12 KB per key, however many customers looked. An exact set of customer IDs would grow with every new customer.',p:'1,284'}],
+extra:[['Rate-limit algorithm','API Gateway: token bucket; rate refills, burst is the capacity','API Management: token bucket in v2 tiers, sliding window in classic tiers','Limits are approximate across a distributed fleet.'],
+['Sharding the cache','ElastiCache cluster mode, 16,384 hash slots','Azure Managed Redis, clustered','Redis clusters use hash slots, CRC16(key) mod 16384, rather than a ring.'],
+['Bloom filters','ElastiCache for Valkey 8.1 and later','Not used in this build','To skip database reads for restaurant IDs that never existed.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

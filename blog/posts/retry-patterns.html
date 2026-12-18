@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retry patterns</title>
+<meta name="description" content="Six ways to retry, animated, a retry lab with forty clients and a recovering service, a circuit breaker lab, and a courier booking workflow on AWS and Azure, plus Netflix's API stages, stop-loss orders and chaos engineering.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#r-svg,#s-svg,#b-svg,#x-svg{width:100%;height:auto;display:block;margin:12px 0 4px}
+#b-svg{max-width:480px}
+pre.code.wrap{white-space:pre-wrap;font-size:12.5px;min-height:1.6em}
+ol.xchk{list-style:none;padding:0;margin:12px 0 0;font-size:14px}
+ol.xchk li{padding:6px 0 6px 26px;position:relative;border-top:1px solid var(--rule)}
+ol.xchk li::before{position:absolute;left:2px;top:6px;font:700 13px var(--fm)}
+ol.xchk li.ok::before{content:"✓";color:var(--green-deep)}
+ol.xchk li.bad::before{content:"✗";color:var(--red)}
+</style>
+</head>
+<body data-root="../" data-post="retry-patterns">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>30</span></nav>
+<h1>Retry patterns</h1>
+<p class="lead">Some failures are transient, which makes the request a good candidate to retry. Episode 9 maps the ways a client can retry, the trouble retries cause, and the two patterns that keep the load in check. This page animates that map and runs the six strategies side by side in a retry lab, with forty clients failing at the same moment. It adds a circuit breaker lab and builds a courier booking workflow with retries, a circuit breaker and a chaos experiment on AWS and Azure. The issue's items on the Netflix API, stop-loss orders and chaos engineering follow, each with its own diagram or lab.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Retry lab</span><a class="chip" href="https://blog.bytebytego.com/p/retry-patterns-episode-9">Original post · May 28, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="patterns"><div class="in">
+<div class="cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The patterns</p>
+<h2 id="six" data-toc="Six ways to retry">Six ways to retry</h2>
+<p>If an application detects a failure when it tries an operation, it can handle the failure in one of these ways.</p>
+<ul>
+<li><b>Cancel.</b> The client cancels the request.</li>
+<li><b>Immediate retry.</b> The client resends the request right away.</li>
+<li><b>Fixed intervals.</b> The client waits a fixed amount of time between the failed attempt and the next one.</li>
+<li><b>Incremental intervals.</b> The client waits a short time before the first retry, then a little longer before each one after it.</li>
+<li><b>Exponential backoff.</b> The wait doubles after each failed retry: 1 second after the first failure, 2 after the second, 4 after the third.</li>
+<li><b>Exponential backoff with jitter.</b> If all the failed calls back off at the same time, they cause contention or overload again when they retry. Jitter adds randomness to the backoff to spread the retries out.</li>
+</ul>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The trouble</p>
+<h2 id="issues" data-toc="Issues and limits">Issues, and how to limit load</h2>
+<p>Retry is not perfect. The post names three problems.</p>
+<ul>
+<li><b>Overload.</b> Retries add load to a system that is already struggling, and can keep it down.</li>
+<li><b>The same operation, twice.</b> A request can succeed and its reply still get lost. Retrying it then runs the operation again, so the operation has to be idempotent, usually through an idempotency key.</li>
+<li><b>Amplification.</b> If every layer retries, a single failure turns into a storm. Three layers each trying 3 times send up to 27 calls to the bottom service.</li>
+</ul>
+<p><b>Rate limiting</b> and <b>circuit breakers</b> are the patterns commonly used to limit the load and avoid overloading a service. A rate limiter caps how fast requests go out or come in. A circuit breaker stops calling a dependency that keeps failing, and tries again later.</p>
+</div>
+</div>
+<table class="stack" style="margin-top:28px">
+<thead><tr><th>Strategy</th><th>Waits before retries 1 to 4, base 1 s</th><th>Time spent waiting</th><th>Best for</th></tr></thead>
+<tbody>
+<tr><td><b>Immediate retry</b></td><td>0, 0, 0, 0</td><td>0 s</td><td>A one-off glitch, such as a dropped connection</td></tr>
+<tr><td><b>Fixed intervals</b></td><td>1, 1, 1, 1</td><td>4 s</td><td>A few clients and short outages</td></tr>
+<tr><td><b>Incremental intervals</b></td><td>1, 2, 3, 4</td><td>10 s</td><td>Gentle slowdown when exponential feels too steep</td></tr>
+<tr><td><b>Exponential backoff</b></td><td>1, 2, 4, 8</td><td>15 s</td><td>Unknown outage length; cap the wait at a maximum</td></tr>
+<tr><td><b>With full jitter</b></td><td>random up to 1, 2, 4, 8</td><td>7.5 s on average</td><td>Many clients that failed together</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="retrylab" data-toc="Retry lab">Retry lab</h2>
+<p class="lead">Forty clients call a service at the same moment, just as it goes down. Each row is one client and each dot one attempt: red failed, green succeeded, grey means the client gave up. Once the service is back it can serve a fixed number of calls per second, and calls above that fail too. The bars underneath are the load the service sees.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Clients × attempts over time</span><span id="r-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Strategy"><span class="muted">Strategy</span><button type="button" class="tb" data-rs="cancel" aria-pressed="false">Cancel</button><button type="button" class="tb" data-rs="imm" aria-pressed="false">Immediate</button><button type="button" class="tb" data-rs="fixed" aria-pressed="false">Fixed</button><button type="button" class="tb" data-rs="inc" aria-pressed="false">Incremental</button><button type="button" class="tb" data-rs="exp" aria-pressed="true">Exponential</button><button type="button" class="tb" data-rs="jit" aria-pressed="false">Exponential + jitter</button></div>
+<div class="cols3">
+<label class="rng"><span>Outage <b id="r-dv">5 s</b></span><input type="range" id="r-d" min="0" max="20" step="0.5" value="5"></label>
+<label class="rng"><span>Capacity after recovery <b id="r-cv">10 calls/s</b></span><input type="range" id="r-c" min="2" max="40" value="10"></label>
+<label class="rng"><span>Max attempts <b id="r-mv">6</b></span><input type="range" id="r-m" min="1" max="10" value="6"></label>
+</div>
+<svg id="r-svg" viewBox="0 0 1000 440" role="img" aria-label="Attempts by each client over time, and the load per second the service receives"></svg>
+<div class="kv" id="r-kv"></div>
+<p class="muted" id="r-why"></p>
+<div class="ctl"><button type="button" class="tb" id="r-roll">New random jitter</button><span class="muted">Base wait 1 s, doubling, capped at 16 s. Immediate retries come 100 ms apart.</span></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="breaker"><div class="in">
+<div class="cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Limit the load</p>
+<h2 id="cb" data-toc="Circuit breaker lab">Circuit breaker lab</h2>
+<p>Backoff spaces out one client's retries. A circuit breaker protects the dependency from all of them at once. It sits in front of the call and has three states.</p>
+<ul>
+<li><b>Closed.</b> Calls go through. Consecutive failures are counted, and too many open the circuit.</li>
+<li><b>Open.</b> Calls fail at once, without touching the dependency, until a cool-down passes.</li>
+<li><b>Half-open.</b> One trial call goes through. Success closes the circuit; failure opens it again.</li>
+</ul>
+<p>Failing fast is the point: the caller gets an answer in microseconds instead of waiting on a timeout, and the dependency gets room to recover. For the load side, the <a href="amazon-builders-library.html#lab">retry storm lab</a> on the Amazon Builders' Library page shows what retries do to a service with a fixed capacity.</p>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">Opens after 5 failures · cool-down 10 s</span><span id="b-st" class="st ok">Closed</span></div>
+<div class="sim-b">
+<svg id="b-svg" viewBox="0 0 480 190" role="img" aria-label="Circuit breaker states: closed, open and half-open"></svg>
+<label class="chk"><input type="checkbox" id="b-down"> The dependency is failing</label>
+<div class="ctl"><button type="button" class="tb pri" id="b-one">Send 1 call</button><button type="button" class="tb" id="b-ten">Send 10 calls</button><button type="button" class="tb" id="b-wait">Wait 10 s</button><button type="button" class="tb" id="b-reset">Reset</button></div>
+<div class="kv" id="b-kv"></div>
+<pre class="code wrap" id="b-log"></pre>
+</div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Oskar's team runs fulfillment for a meal-kit company. After checkout, a workflow books a courier through a partner API that returns 503 when it is busy and sometimes goes down for minutes at a time. No order may be lost or booked twice, and the team wants proof that the setup holds before the next holiday rush.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Retry in one layer only.</b> The workflow retries; the function and the HTTP client inside it do not. Otherwise each layer multiplies the others, the amplification the post warns about.</li>
+<li><b>Know what "max attempts" counts.</b> Step Functions' MaxAttempts counts retries after the first try (3 by default). Durable Functions' max number of attempts includes the first try, so 1 means no retries.</li>
+<li><b>Retry only what is transient.</b> 503, 429 and timeouts are worth another try. A 400 for a bad address will fail the same way every time, so send it straight to a person.</li>
+<li><b>Chaos with a stop button.</b> The experiment has a hypothesis, a small blast radius, alarms on every service in it, and a runbook that says how to stop it, the four steps from the post.</li>
+</ul>
+</div></section>
+
+<section class="sec" id="netflix"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="netflix-h" data-toc="Netflix API evolution">Evolution of the Netflix API architecture</h2>
+<p class="lead">The Netflix API architecture went through four main stages. Take a screen that needs three APIs, movie, production and talent, to render, and follow how the device gets that data at each stage.</p>
+<figure class="hero-fig" id="f-nf"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<ol>
+<li><b>Monolith.</b> The application is packaged and deployed as one unit, such as a single Java WAR file or a Rails app. Most startups begin here.</li>
+<li><b>Direct access.</b> Client apps call the microservices directly. With hundreds or thousands of microservices, exposing all of them to clients is not ideal.</li>
+<li><b>Gateway aggregation layer.</b> Some use cases span several services, so a gateway aggregates them. The app makes one call and the gateway gathers movie, production and talent data.</li>
+<li><b>Federated gateway.</b> As the number of developers and the domain complexity grew, the aggregation layer got harder to develop. GraphQL federation lets Netflix run a single GraphQL gateway that fetches data from all the other APIs.</li>
+</ol>
+</div>
+<div class="prose">
+<p><b>The post asks why Netflix uses GraphQL instead of REST.</b> A few reasons fit the story above. A GraphQL query names exactly the fields a screen needs, so one request replaces several REST calls without over-fetching. The schema is typed and shared, so client and server teams agree on one contract. Federation is the key part: each domain team owns its slice of the graph and the gateway stitches the slices together, so the aggregation layer stops being one team's bottleneck.</p>
+<p class="muted">The post's references are Netflix's <a href="https://netflixtechblog.com/how-netflix-scales-its-api-with-graphql-federation-part-1-ae3557c187e2">How Netflix Scales its API with GraphQL Federation (Part 1)</a>, the source of its diagram, and SmartBear's <a href="https://smartbear.com/blog/why-you-cant-talk-about-microservices-without-ment/">Why You Can't Talk About Microservices Without Mentioning Netflix</a>.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="stoploss"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="stop-h" data-toc="How a stop-loss works">How does a stop-loss order work?</h2>
+<p class="lead">A stop-loss order sets a price, the stop-loss price, at which the investor will sell to limit a loss. When the stock hits that price, the order is triggered and turns into a market order to sell at the current market price. Say an investor holds 100 shares of ABC Inc. at $40 and wants out if the price falls to $36 or below.</p>
+<figure class="hero-fig" id="f-sl"></figure>
+<div class="sim" style="margin-top:28px">
+<div class="sim-h"><span class="label">100 shares of ABC Inc.</span><span id="s-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Market"><span class="muted">Market</span><button type="button" class="tb" data-sm="slide" aria-pressed="true">Steady slide (the post's example)</button><button type="button" class="tb" data-sm="gap" aria-pressed="false">Gap down overnight</button><button type="button" class="tb" data-sm="flash" aria-pressed="false">Sudden 20% drop and rebound</button></div>
+<div class="ctl" role="group" aria-label="Order type"><span class="muted">Order</span><button type="button" class="tb" data-so="stop" aria-pressed="true">Stop-loss (becomes a market order)</button><button type="button" class="tb" data-so="limit" aria-pressed="false">Stop-limit, limit $1 below the stop</button></div>
+<label class="rng"><span>Stop price <b id="s-pv">$36.00</b></span><input type="range" id="s-p" min="30" max="39" step="0.5" value="36"></label>
+<svg id="s-svg" viewBox="0 0 1000 300" role="img" aria-label="ABC Inc. price over time, the stop price, and where the order filled"></svg>
+<div class="kv" id="s-kv"></div>
+<p class="muted" id="s-why"></p>
+</div>
+</div>
+<p style="margin-top:18px"><b>The post asks:</b> what happens to a stop-loss order when the price drops suddenly by 20%? The order triggers, but as a market order it sells at whatever buyers are paying at that moment, which can be far below the stop. Try the gap and the sudden drop above. A stop-limit order avoids selling below its limit, at the cost of maybe not selling at all.</p>
+</div></section>
+
+<section class="sec" id="chaos"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="chaos-h" data-toc="Chaos engineering">Chaos engineering</h2>
+<div class="cols">
+<div class="prose">
+<p>Why do big tech firms intentionally destroy their services in production? To verify that their distributed system is as reliable as they designed it to be. This is chaos engineering, which Netflix first used about twelve years before the post. It is done to find pain points in the system, as a service to clients, not for fun. The post's four steps to prepare:</p>
+<ol>
+<li><b>Have a plan.</b> Pick the service to bring down and state a hypothesis for how the system will behave.</li>
+<li><b>Calculate the blast radius.</b> A failure can cascade to other services. Know how wide the impact will be.</li>
+<li><b>Good monitoring.</b> Make sure every service in the blast radius is monitored, so you can see how the experiment goes and whether the radius widens.</li>
+<li><b>Have a runbook.</b> Write down how to bring the service down, how to bring it back up, and above all the emergency plan to stop the experiment.</li>
+</ol>
+<p><b>The post asks</b> how to convince QA and SRE teams who are against it. Start where they are: run it in staging first, keep the blast radius tiny, agree on stop conditions in advance, and show the first incident it would have caught. A failure found on a Tuesday afternoon with everyone watching is cheaper than the same failure at 3 a.m.</p>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">Plan an experiment</span><span id="x-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Service to bring down" id="x-pick"><span class="muted">Bring down</span></div>
+<svg id="x-svg" viewBox="0 0 480 300" role="img" aria-label="Service dependency graph with the blast radius of the chosen service"></svg>
+<label class="chk"><input type="checkbox" id="x-fb" checked> Recommendations has a fallback (show popular titles)</label>
+<div class="kv" id="x-kv"></div>
+<ol class="xchk" id="x-chk"></ol>
+</div>
+</div>
+</div>
+</div>
+<div class="card" style="margin-top:28px"><span class="label">Free ebook: Software Engineering at Google</span><p>The issue also points to <a href="https://abseil.io/resources/swe-book">Software Engineering at Google: Lessons Learned from Programming Over Time</a>, curated by Titus Winters, Tom Manshreck and Hyrum Wright, which Google offers free to read online. It covers how to make code resilient over time, how software practices are affected by scale, and the trade-offs engineers make during design and development. The issue closes with links to the author's own books, which are promotional and left out here.</p></div>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "how should this client handle failures?"</p></div>
+<ol class="steps">
+<li><p>Retry only transient errors: timeouts, 429, 503. Fail fast on the rest.</p></li>
+<li><p>Exponential backoff with a cap, plus jitter so clients don't retry in step.</p></li>
+<li><p>Bound attempts, and retry in one layer to avoid amplification.</p></li>
+<li><p>Make the operation idempotent so a retried success is harmless.</p></li>
+<li><p>Circuit breaker and rate limits to protect a struggling dependency.</p></li>
+<li><p>After the last attempt: dead-letter queue, alert, and a way to replay.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>With exponential backoff and a 1 s base, how long does a client wait before its fourth retry?</summary><div><p>8 seconds: 1, 2, 4, then 8.</p></div></details>
+<details class="qa"><summary>Why add jitter if every client already backs off exponentially?</summary><div><p>Clients that failed together back off by the same amounts, so they retry together and overload the service again. Randomness spreads them out.</p></div></details>
+<details class="qa"><summary>A payment call times out and the client retries. What can go wrong, and what prevents it?</summary><div><p>The first call may have succeeded, so the retry charges twice. An idempotency key lets the server recognize the repeat and return the first result.</p></div></details>
+<details class="qa"><summary>What does a circuit breaker do in the open state?</summary><div><p>Fails calls immediately without calling the dependency, until a cool-down passes and a trial call is allowed.</p></div></details>
+<details class="qa"><summary>What problem did Netflix's gateway aggregation layer solve, and what replaced it?</summary><div><p>It let a device make one call for a screen that needs several services. As teams grew it became hard to develop, and a federated GraphQL gateway replaced it.</p></div></details>
+<details class="qa"><summary>A stock with a $36 stop-loss opens at $30 after bad news. What happens?</summary><div><p>The stop triggers at the open and becomes a market order, which fills near $30, not $36.</p></div></details>
+<details class="qa"><summary>What are the four steps the post lists before a chaos experiment?</summary><div><p>A plan with a hypothesis, the blast radius, monitoring on everything in it, and a runbook with a way to stop.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/retry-patterns-episode-9">“EP9: Retry patterns”</a> (May 28, 2022) by Alex Xu, ByteByteGo newsletter, including its items on the evolution of the Netflix API architecture, how a stop-loss order works, chaos engineering, and the free ebook <a href="https://abseil.io/resources/swe-book">Software Engineering at Google</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const SVGNS='http://www.w3.org/2000/svg';
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+
+/* hero: the post's map of retry patterns, issues and load limits */
+{
+const leaf=(y,t)=>({x:800,y,w:280,h:30,k:'txt',t});
+const ed=(a,b,ya,yb)=>({a,b,ap:[505,ya],bp:[660,yb]});
+Flow($('#f-main'),{w:1000,h:500,minw:860,label:'Retry patterns: six ways to retry, three issues retries cause, and two patterns that limit the load',
+nodes:{root:{x:130,y:270,w:190,h:64,k:'dark',t:'Retry patterns'},
+pat:{x:420,y:130,w:170,t:'Patterns'},iss:{x:420,y:330,w:170,t:'Issues'},lim:{x:420,y:440,w:170,t:'Limit load'},
+p1:leaf(30,'Cancel'),p2:leaf(70,'Immediate retry'),p3:leaf(110,'Fixed intervals'),p4:leaf(150,'Incremental intervals'),p5:leaf(190,'Exponential backoff'),p6:leaf(230,'Exponential backoff with jitter'),
+i1:leaf(295,'Degrade or overload the system'),i2:leaf(330,'Idempotency'),i3:leaf(365,'Retry amplification'),
+l1:leaf(420,'Rate limiting'),l2:leaf(460,'Circuit breakers')},
+edges:{rp:{a:'root',b:'pat'},ri:{a:'root',b:'iss'},rl:{a:'root',b:'lim'},
+e1:ed('pat','p1',118,30),e2:ed('pat','p2',122,70),e3:ed('pat','p3',126,110),e4:ed('pat','p4',134,150),e5:ed('pat','p5',138,190),e6:ed('pat','p6',142,230),
+f1:ed('iss','i1',324,295),f2:ed('iss','i2',330,330),f3:ed('iss','i3',336,365),g1:ed('lim','l1',436,420),g2:ed('lim','l2',444,460)},
+steps:[{e:['rp'],n:['root'],t:'A transient failure',d:'Some failures are transient: a dropped connection, a busy server, a brief network blip. That makes the request a good candidate to retry, if it is done with care.',p:'503'},
+{e:['e1','e2','e3'],n:['pat','p1','p2','p3'],t:'Give up, retry now, or wait',d:'The client can cancel the request, resend it immediately, or wait a fixed amount of time between the failed attempt and the next one.',p:'retry'},
+{e:['e4','e5','e6'],n:['pat','p4','p5','p6'],t:'Wait longer each time',d:'Incremental intervals add a little to each wait. Exponential backoff doubles it: 1, 2, 4 seconds. Jitter adds randomness so clients that failed together don\'t all retry at the same moment.',p:'backoff'},
+{e:['ri','f1','f2','f3'],n:['iss','i1','i2','i3'],t:'Retry is not perfect',d:'Retries can overload a system that is already struggling, run the same operation more than once, and amplify one problem into a storm of requests.',p:'storm'},
+{e:['rl','g1','g2'],n:['lim','l1','l2'],t:'Limit the load',d:'Rate limiting and circuit breakers are the patterns commonly used to limit the load and avoid overloading a service.',p:'limit'}]});
+}
+
+/* retry lab */
+{
+const N=40,BASE=1,CAP=16,SLOT=0.25;
+let strat='exp',seed=7;
+function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function wait(s,k,r){const e=Math.min(CAP,BASE*2**(k-1));
+  return s==='imm'?0.1:s==='fixed'?BASE:s==='inc'?k*BASE:s==='exp'?e:r()*e}
+function run(s,D,C,M,sd){
+  const r=rng(sd),q=[],ev=[],used={};
+  for(let c=0;c<N;c++)q.push({c,t:c*0.004,k:1});
+  const allow=b=>Math.floor(C*SLOT*(b+1))-Math.floor(C*SLOT*b);
+  const res=Array(N).fill(null);
+  while(q.length){
+    q.sort((a,b)=>a.t-b.t);const a=q.shift();
+    let ok=false;
+    if(a.t>=D){const b=Math.floor(a.t/SLOT);used[b]=used[b]||0;if(used[b]<allow(b)){used[b]++;ok=true}}
+    const e={c:a.c,t:a.t,ok,gave:false};ev.push(e);
+    if(ok){res[a.c]={ok:true,t:a.t,n:a.k};continue}
+    if(s==='cancel'||a.k>=M){e.gave=true;res[a.c]={ok:false,t:a.t,n:a.k};continue}
+    q.push({c:a.c,t:a.t+wait(s,a.k,r),k:a.k+1})}
+  return {ev,res}}
+const svg=$('#r-svg');
+function draw(){
+  const D=+$('#r-d').value,C=+$('#r-c').value,M=+$('#r-m').value;
+  $('#r-dv').textContent=D+' s';$('#r-cv').textContent=C+' calls/s';$('#r-mv').textContent=M;
+  const {ev,res}=run(strat,D,C,M,seed);
+  const tEnd=Math.max(D+2,...ev.map(e=>e.t))+1,X0=74,X1=985,x=t=>X0+(X1-X0)*t/tEnd,RT=24,RH=6.6;
+  let h='<rect x="'+X0+'" y="'+(RT-6)+'" width="'+(x(D)-X0)+'" height="'+(N*RH+8)+'" style="fill:#FFE3E3"/>';
+  if(D>0)h+=T(x(D)-4,RT-10,'service down until '+D+' s','fill:var(--red);font:500 11px var(--fm)','end');
+  h+=T(X0-8,RT+4,'client 1','fill:var(--muted);font:500 10px var(--fm)','end')+T(X0-8,RT+N*RH,'client 40','fill:var(--muted);font:500 10px var(--fm)','end');
+  for(const e of ev){const col=e.ok?'var(--green-deep)':e.gave?'#8a8f98':'var(--red)';h+='<circle cx="'+x(e.t).toFixed(1)+'" cy="'+(RT+e.c*RH).toFixed(1)+'" r="2.6" style="fill:'+col+'"/>'}
+  const bins=Math.ceil(tEnd),cnt=Array(bins).fill(0),okc=Array(bins).fill(0);
+  ev.forEach(e=>{const b=Math.min(bins-1,Math.floor(e.t));cnt[b]++;if(e.ok)okc[b]++});
+  const HB=392,HH=78,mx=Math.max(C,...cnt),bw=(X1-X0)/tEnd;
+  h+='<line x1="'+X0+'" y1="'+HB+'" x2="'+X1+'" y2="'+HB+'" style="stroke:var(--rule-strong)"/>';
+  cnt.forEach((n,b)=>{if(!n)return;const hh=HH*n/mx,ho=HH*okc[b]/mx;h+='<rect x="'+(x(b)+1).toFixed(1)+'" y="'+(HB-hh).toFixed(1)+'" width="'+Math.max(1,bw-2).toFixed(1)+'" height="'+hh.toFixed(1)+'" style="fill:#F6B3B3"/>';if(ho)h+='<rect x="'+(x(b)+1).toFixed(1)+'" y="'+(HB-ho).toFixed(1)+'" width="'+Math.max(1,bw-2).toFixed(1)+'" height="'+ho.toFixed(1)+'" style="fill:var(--green)"/>'});
+  const cy=HB-HH*C/mx;h+='<line x1="'+X0+'" y1="'+cy.toFixed(1)+'" x2="'+X1+'" y2="'+cy.toFixed(1)+'" style="stroke:var(--ink);stroke-dasharray:5 4"/>'+T(X1,cy-5,'capacity '+C+'/s','fill:var(--ink);font:500 11px var(--fm)','end');
+  h+=T(X0-8,HB-HH/2,'calls','fill:var(--muted);font:500 10px var(--fm)','end')+T(X0-8,HB-HH/2+12,'per s','fill:var(--muted);font:500 10px var(--fm)','end');
+  const step=tEnd>60?10:tEnd>25?5:tEnd>10?2:1;
+  for(let t=0;t<=tEnd;t+=step)h+='<line x1="'+x(t)+'" y1="'+HB+'" x2="'+x(t)+'" y2="'+(HB+5)+'" style="stroke:var(--muted)"/>'+T(x(t),HB+18,t+' s','fill:var(--muted);font:500 10px var(--fm)','middle');
+  h+=T(X0,HB+38,'peak '+Math.max(...cnt)+' calls in one second · green part served, pink part refused','fill:var(--muted);font:500 11px var(--fm)');
+  svg.innerHTML=h;
+  const okN=res.filter(r=>r.ok).length,gave=N-okN,tot=ev.length,last=Math.max(0,...res.filter(r=>r.ok).map(r=>r.t));
+  $('#r-kv').innerHTML='<div><b>'+okN+' / '+N+'</b><span>got through</span></div><div><b>'+gave+'</b><span>gave up</span></div><div><b>'+(tot/N).toFixed(1)+'</b><span>attempts per client</span></div><div><b>'+(okN?last.toFixed(1)+' s':'n/a')+'</b><span>last success</span></div>';
+  const st=$('#r-st');st.className='st '+(gave?'bad':'ok');st.textContent=gave?gave+' clients gave up':'All '+N+' got through';
+  const W={cancel:'Cancel adds no load at all, and every request that hit the outage fails, even though the service came back a few seconds later.',
+  imm:'Immediate retries come 100 ms apart, so a client uses up its attempts in well under a second. Unless the outage is shorter than that, they fail, and they hammer the service while it is down.',
+  fixed:'Every client waits the same second, so they retry in lockstep: one tall bar per second, mostly refused.',
+  inc:'Each wait is a second longer than the last, but all clients still move together, so each wave lands at once and most of it is refused.',
+  exp:'Doubling waits reach far in time with few attempts, but the clients still retry in step, so each wave arrives as one spike that the service can only partly serve.',
+  jit:'Randomness spreads each wave across its whole backoff window. The service sees a trickle instead of spikes, so far more clients fit under its capacity.'};
+  $('#r-why').textContent=W[strat];
+  $('#r-roll').disabled=strat!=='jit'}
+$$('[data-rs]').forEach(b=>b.addEventListener('click',()=>{strat=b.dataset.rs;$$('[data-rs]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+['#r-d','#r-c','#r-m'].forEach(s=>$(s).addEventListener('input',draw));
+$('#r-roll').addEventListener('click',()=>{seed++;draw()});
+draw();
+window.__retryRun=run;
+}
+
+/* circuit breaker lab */
+{
+let S;
+const reset=()=>{S={st:'closed',fails:0,t:0,open:0,dep:0,fast:0,ok:0,log:[]};};
+const L=m=>{S.log.push(S.t.toFixed(1).padStart(5)+' s  '+m);if(S.log.length>12)S.log.shift()};
+function call(){const down=$('#b-down').checked;S.t+=0.1;
+  if(S.st==='open'){S.fast++;L('fail fast: circuit open');return}
+  if(S.st==='half'){S.dep++;if(down){S.st='open';S.open=S.t;L('trial call failed: open again for 10 s')}else{S.ok++;S.st='closed';S.fails=0;L('trial call succeeded: closed')}return}
+  S.dep++;if(down){S.fails++;L('call failed ('+S.fails+' in a row)');if(S.fails>=5){S.st='open';S.open=S.t;L('5 failures: circuit opens for 10 s')}}else{S.ok++;S.fails=0;L('call succeeded')}}
+function wait(){S.t+=10;if(S.st==='open'&&S.t-S.open>=10){S.st='half';L('10 s passed: half-open, the next call is a trial')}else L('10 s passed')}
+function draw(){
+  const on=s=>S.st===s;
+  const box=(x,y,id,t,sub)=>'<rect x="'+x+'" y="'+y+'" width="128" height="50" rx="25" style="fill:'+(on(id)?(id==='open'?'#FFE3E3':id==='half'?'#FFF6DD':'#E3FFE5'):'#fff')+';stroke:'+(on(id)?'var(--ink)':'var(--rule-strong)')+';stroke-width:'+(on(id)?2.2:1.2)+'"/>'+T(x+64,y+22,t,'fill:var(--ink);font:600 14px var(--fb)','middle')+T(x+64,y+38,sub,'fill:var(--muted);font:400 10.5px var(--fm)','middle');
+  const ar=(d,lx,ly,t)=>'<path d="'+d+'" style="fill:none;stroke:var(--blue);stroke-width:1.4" marker-end="url(#b-ar)"/>'+T(lx,ly,t,'fill:var(--blue);font:500 10.5px var(--fm)','middle');
+  let h='<defs><marker id="b-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--blue)"/></marker></defs>';
+  h+=box(20,20,'closed','Closed','calls go through')+box(332,20,'open','Open','fail fast')+box(176,128,'half','Half-open','one trial call');
+  h+=ar('M150 38 L330 38',240,30,'5 failures in a row')+ar('M396 72 C396 110 350 140 306 150',398,118,'10 s')+ar('M176 150 C120 140 84 110 84 72',56,120,'trial ok')+ar('M300 145 L360 72',286,104,'trial fails');
+  $('#b-svg').innerHTML=h;
+  const st=$('#b-st');st.className='st '+(S.st==='closed'?'ok':S.st==='open'?'bad':'wait');st.textContent=S.st==='half'?'Half-open':S.st[0].toUpperCase()+S.st.slice(1);
+  $('#b-kv').innerHTML='<div><b>'+S.dep+'</b><span>reached the dependency</span></div><div><b>'+S.fast+'</b><span>failed fast</span></div><div><b>'+S.ok+'</b><span>succeeded</span></div>';
+  $('#b-log').textContent=S.log.join('\n')||'Send calls, then tick "The dependency is failing".'}
+$('#b-one').addEventListener('click',()=>{call();draw()});
+$('#b-ten').addEventListener('click',()=>{for(let i=0;i<10;i++)call();draw()});
+$('#b-wait').addEventListener('click',()=>{wait();draw()});
+$('#b-reset').addEventListener('click',()=>{reset();draw()});
+$('#b-down').addEventListener('change',()=>{L($('#b-down').checked?'the dependency starts failing':'the dependency recovers');draw()});
+reset();draw();
+}
+
+/* cloud build: courier booking with retries, a circuit breaker and a chaos experiment */
+Cloud($('#cl-main'),{w:1060,h:500,minw:860,label:{aws:'Courier booking on AWS: API Gateway, a Step Functions workflow with Retry and a DynamoDB circuit state, a Lambda function calling the courier API, an SQS queue, a CloudWatch alarm and an AWS FIS experiment',az:'Courier booking on Azure: a starter function, a Durable Functions orchestration with a durable entity for circuit state, an activity calling the courier API, a Service Bus queue, an Azure Monitor alert and an Azure Chaos Studio experiment'},
+nodes:{usr:{x:60,y:110,k:'user',any:['Checkout','web and app']},
+api:{x:230,y:110,w:150,k:'svc',aws:['API Gateway','POST /orders','Amazon API Gateway'],az:['Functions','HTTP starter','an HTTP-triggered starter function']},
+wf:{x:480,y:110,w:200,k:'dark',aws:['Step Functions','ship-order workflow','the Step Functions workflow'],az:['Durable Functions','ship-order orchestration','the Durable Functions orchestration'],r:'Retries with backoff',n:'One place retries; nothing below it does.'},
+cb:{x:230,y:290,w:170,k:'db',aws:['DynamoDB','circuit state','a DynamoDB item holding the circuit state'],az:['Durable entity','circuit state','a durable entity holding the circuit state'],r:'Circuit breaker state',n:'Shared by all orders, so they agree on open or closed.'},
+fn:{x:480,y:290,w:200,k:'svc',aws:['Lambda','book courier','the book-courier Lambda function'],az:['Functions','book-courier activity','the book-courier activity'],r:'The call',n:'Sends the order ID as the idempotency key.'},
+ext:{x:800,y:290,w:180,k:'ext',any:['Courier API','partner, rate limited','the courier API']},
+q:{x:800,y:110,w:180,k:'queue',aws:['SQS','needs attention','an SQS queue for orders that need a person'],az:['Service Bus','needs attention','a Service Bus queue for orders that need a person'],r:'After the last attempt'},
+chaos:{x:480,y:440,w:200,k:'svc',aws:['FIS','experiment','an AWS Fault Injection Service experiment'],az:['Chaos Studio','experiment','an Azure Chaos Studio experiment'],r:'Chaos experiment'},
+mon:{x:800,y:440,w:180,k:'svc',aws:['CloudWatch','alarm on failed orders','a CloudWatch alarm on failed orders'],az:['Azure Monitor','alert on failed orders','an Azure Monitor alert on failed orders'],r:'Monitoring'}},
+edges:{a1:{a:'usr',b:'api',t:'checkout',ly:-12},a2:{a:'api',b:'wf',t:'start',ly:-12},c1:{a:'wf',b:'cb',t:'circuit open?',lx:-40,ly:-8},b1:{a:'wf',b:'fn',t:'book',lx:26},x1:{a:'fn',b:'ext',t:'POST /bookings',ly:-12},
+g1:{a:'wf',b:'q',t:'gave up',ly:-12},k1:{a:'chaos',b:'fn',t:'inject faults',lx:52},m1:{a:'fn',b:'mon',t:'errors',lx:34,ly:-16},s1:{a:'mon',b:'chaos',t:{aws:'stop condition',az:'alert'},ly:-12}},
+steps:[{e:['a1','a2'],t:'Checkout starts the workflow',d:'A customer checks out and {api} starts {wf} for the order. Everything after this happens without the customer waiting.',p:'order 7731'},
+{e:['c1'],n:['cb'],t:'Check the circuit',d:{aws:'The workflow first reads the courier circuit from {cb} with a direct DynamoDB task. It is closed, so the booking goes ahead.',az:'The orchestration first asks {cb} whether the courier circuit is open. It is closed, so the booking goes ahead.'},p:'closed'},
+{e:['b1','x1'],t:'Book, with an idempotency key',d:'{fn} calls the courier API with the order ID as idempotency key, so a retried booking that already went through isn\'t made twice. The courier answers 503: it is busy.',p:'503'},
+{e:['b1'],n:['wf'],t:'Back off with jitter',d:{aws:'The Retry rule on the task catches the error: IntervalSeconds 1, BackoffRate 2, MaxAttempts 4, MaxDelaySeconds 30 and JitterStrategy FULL. Each retry waits a random time up to 1, 2, 4 and 8 seconds, so orders that failed together don\'t retry together.',az:'The built-in retry policy (first retry interval 1 s, backoff coefficient 2, max attempts 5, max retry interval 30 s) has no jitter setting. So the orchestration schedules its retries with durable timers and adds a delay derived from the order ID, since orchestrator code must be deterministic.'},p:'wait'},
+{e:['c1'],n:['cb'],t:'The circuit opens',d:'This time the courier is down for longer. After 5 failed bookings within a minute across all orders, the workflow marks the circuit open in {cb}. For the next 30 seconds new orders skip the call and wait, instead of adding to the courier\'s load.',p:'open'},
+{e:['c1','b1','x1'],t:'Half-open, then closed',d:'After the cool-down, one order goes through as a trial. It succeeds, the circuit closes, and the waiting orders book in turn.',p:'trial'},
+{e:['g1'],n:['q'],t:'Give up cleanly',d:'An order whose attempts all fail is caught by the workflow and sent to {q}. Support books it by phone or replays it when the courier recovers. Nothing is lost.',p:'order 7731'},
+{e:['k1','m1','s1'],n:['chaos'],t:'Prove it with chaos',d:{aws:'Before the holiday rush the team runs {chaos} against {fn} in business hours: a share of invocations fail for ten minutes. The hypothesis is that every order still ships. {mon} is the experiment\'s stop condition, so the experiment halts on its own if failed orders climb.',az:'Before the holiday rush the team runs {chaos} with an NSG security rule fault that blocks the activity\'s outbound traffic to the courier for ten minutes (the function app is integrated with a virtual network). The hypothesis is that every order still ships. {mon} fires if failed orders climb, and the runbook names who cancels the experiment.'},p:'fault'}],
+extra:[['Retry settings','Retry on the task: IntervalSeconds, BackoffRate, MaxAttempts, MaxDelaySeconds, JitterStrategy FULL','Retry policy: first retry interval, backoff coefficient, max number of attempts, max retry interval, retry timeout','Step Functions MaxAttempts counts retries (default 3); Durable Functions counts attempts, including the first.'],
+['Managed circuit breaker','Built here from the workflow and DynamoDB','API Management backend circuit breaker, if the calls go through API Management','A trip rule sets failure count, interval, status codes and trip duration; while tripped it returns 503 and can honor Retry-After. Not in the Consumption tier.'],
+['Stopping an experiment','A CloudWatch alarm as stop condition','Cancel the experiment, per the runbook','A stopped FIS experiment can\'t be resumed.']]});
+
+/* Netflix API evolution, four stages */
+{
+const cx=[150,450,750,1050],nodes={},edges={},notes=[],regions=[],steps=[];
+const names=['Monolith','Direct access','Gateway aggregation','Federated gateway'];
+const calls=['1 call','3 calls from the device','1 call; the gateway makes 3','1 GraphQL query'];
+cx.forEach((c,i)=>{regions.push({x:c-145,y:20,w:290,h:390,t:(i+1)+' · '+names[i]});
+  nodes['d'+i]={x:c,y:95,w:170,h:46,k:'app',t:'TV · phone · laptop'};
+  notes.push({x:c,y:392,t:calls[i]});
+  const svc=(y)=>{['movie','production','talent'].forEach((s,j)=>{nodes['s'+i+j]={x:c-94+94*j,y,w:90,h:40,k:'svc',t:s}})};
+  if(i===0){nodes.m0={x:c,y:300,w:170,h:60,k:'dark',t:'Monolith\nWAR or Rails app'};edges.e0={a:'d0',b:'m0'};steps.push({e:['e0'],n:['d0','m0'],t:'Monolith',d:'The application is packaged and deployed as one unit, such as a single Java WAR file or a Rails app. Every device talks to it, and most startups begin this way.',p:'GET /home'})}
+  if(i===1){svc(320);['0','1','2'].forEach(j=>edges['e1'+j]={a:'d1',b:'s1'+j});steps.push({e:['e10','e11','e12'],n:['d1'],t:'Direct access',d:'The app calls the microservices itself: movie, production and talent for one screen. With hundreds or thousands of microservices, exposing all of them to clients is not ideal.',p:'call'})}
+  if(i===2){nodes.g2={x:c,y:205,w:170,h:52,k:'dark',t:'Gateway\naggregation layer'};svc(320);edges.e2={a:'d2',b:'g2'};['0','1','2'].forEach(j=>edges['e2'+j]={a:'g2',b:'s2'+j});steps.push({e:['e2','e20','e21','e22'],n:['g2'],t:'Gateway aggregation layer',d:'Some use cases span several services, so a gateway aggregates them. The app makes one call; the gateway fetches movie, production and talent data and returns one response.',p:'1 call'})}
+  if(i===3){nodes.g3={x:c,y:205,w:190,h:52,k:'dark',t:'GraphQL gateway\nfederated'};svc(320);edges.e3={a:'d3',b:'g3'};['0','1','2'].forEach(j=>edges['e3'+j]={a:'g3',b:'s3'+j});steps.push({e:['e3','e30','e31','e32'],n:['g3','s30','s31','s32'],t:'Federated gateway',d:'As developers and domain complexity grew, one aggregation layer got hard to develop. With GraphQL federation each domain team publishes its part of the graph, and a single GraphQL gateway fetches data from all of them.',p:'query'})}
+});
+Flow($('#f-nf'),{w:1200,h:420,minw:960,label:'Four stages of the Netflix API: a monolith, devices calling microservices directly, a gateway aggregation layer, and a federated GraphQL gateway',regions,nodes,edges,notes,steps});
+}
+
+/* stop-loss: the post's eight steps */
+Flow($('#f-sl'),{w:1000,h:340,minw:860,label:'Stop-loss order flow between the investor, the trading engine and the exchange, in eight steps',
+nodes:{inv:{x:90,y:170,k:'user',t:'Investor'},eng:{x:480,y:170,w:180,h:220,k:'dark',t:'Trading engine'},ex:{x:890,y:170,w:140,k:'ext',t:'Exchange'}},
+edges:{e1:{a:'inv',b:'eng',ap:[130,110],bp:[390,110],t:'1 · sell 100 ABC, stop $36',ly:-9},e8:{a:'eng',b:'inv',ap:[390,240],bp:[130,240],t:'8 · sold 100 at $35.50',ly:-9},
+e3:{a:'eng',b:'ex',ap:[570,85],bp:[820,85],t:'3 · subscribe to ABC prices',ly:-9},e4:{a:'ex',b:'eng',ap:[820,140],bp:[570,140],t:'4 · market data, constantly',ly:-9},
+e6:{a:'eng',b:'ex',ap:[570,205],bp:[820,205],t:'6 · market order: sell 100',ly:-9},e7:{a:'ex',b:'eng',ap:[820,260],bp:[570,260],t:'7 · fill report: $35.50',ly:-9}},
+steps:[{e:['e1'],t:'1 · Submit the order',d:'The investor submits a stop-loss order to the trading system: sell 100 shares of ABC Inc. if the price falls to $36.',p:'stop $36'},
+{e:[],n:['eng'],t:'2 · Create the stop-loss order',d:'The trading engine creates the stop-loss order. Nothing is sent to the exchange yet.',p:''},
+{e:['e3','e4'],t:'3 and 4 · Watch the price',d:'The engine subscribes to ABC Inc.\'s market data from the exchange and monitors its real-time price.',p:'$38.10'},
+{e:['e6'],n:['eng'],t:'5 and 6 · Triggered',d:'The engine sees the price fall to $35, at or below the stop. It immediately creates a market order and sends it to the exchange to sell 100 shares at the best price available.',p:'sell 100'},
+{e:['e7'],t:'7 · Filled',d:'The order is matched with the best buy orders, usually instantly, and the exchange sends a fill report: 100 shares sold at $35.50.',p:'$35.50'},
+{e:['e8'],t:'8 · Tell the investor',d:'The trading system notifies the investor that the 100 shares were sold at $35.50 each.',p:'sold'}]});
+
+/* stop-loss lab */
+{
+const P={slide:[40,39.6,39.1,38.5,38,37.4,36.9,36.4,35,35.5,35.2,34.6,34],
+gap:[40,39.5,39.8,39.2,38.9,30.5,30,30.8,31.5,31.2,31,31.4,31.6],
+flash:[40,39.8,39.6,39.7,32,31.8,34.5,37.5,39,39.4,39.6,39.8,40.1]};
+let mk='slide',ot='stop';
+function sim(px,stop,lim){
+  let trig=-1;for(let i=0;i<px.length;i++)if(px[i]<=stop){trig=i;break}
+  if(trig<0)return {trig:-1};
+  if(lim==null){const f=Math.min(trig+1,px.length-1);return {trig,fill:f,price:px[f]}}
+  const n=trig+1;if(n<px.length&&px[n]>=lim)return {trig,fill:n,price:px[n]};
+  for(let i=n+1;i<px.length;i++)if(px[i]>=lim)return {trig,fill:i,price:lim};
+  return {trig,fill:-1}}
+const svg=$('#s-svg');
+function draw(){
+  const stop=+$('#s-p').value,lim=ot==='limit'?stop-1:null,px=P[mk];
+  $('#s-pv').textContent='$'+stop.toFixed(2);
+  const r=sim(px,stop,lim),X0=60,X1=970,Y0=26,Y1=262,lo=27,hi=41;
+  const x=i=>X0+(X1-X0)*i/(px.length-1),y=v=>Y1-(Y1-Y0)*(v-lo)/(hi-lo);
+  let h='';
+  for(let v=28;v<=40;v+=2)h+='<line x1="'+X0+'" y1="'+y(v)+'" x2="'+X1+'" y2="'+y(v)+'" style="stroke:var(--rule)"/>'+T(X0-8,y(v)+4,'$'+v,'fill:var(--muted);font:500 10px var(--fm)','end');
+  if(mk==='gap'){const gx=(x(4)+x(5))/2;h+='<line x1="'+gx+'" y1="'+Y0+'" x2="'+gx+'" y2="'+Y1+'" style="stroke:var(--muted);stroke-dasharray:3 4"/>'+T(gx,Y0-6,'market closed overnight','fill:var(--muted);font:500 10.5px var(--fm)','middle')}
+  h+='<line x1="'+X0+'" y1="'+y(stop)+'" x2="'+X1+'" y2="'+y(stop)+'" style="stroke:var(--red);stroke-dasharray:6 4"/>'+T(X1,y(stop)-6,'stop $'+stop.toFixed(2),'fill:var(--red);font:500 11px var(--fm)','end');
+  if(lim!=null)h+='<line x1="'+X0+'" y1="'+y(lim)+'" x2="'+X1+'" y2="'+y(lim)+'" style="stroke:var(--amber);stroke-dasharray:2 3"/>'+T(X1,y(lim)+14,'limit $'+lim.toFixed(2),'fill:#8a5a00;font:500 11px var(--fm)','end');
+  h+='<polyline points="'+px.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'" style="fill:none;stroke:var(--blue);stroke-width:2.2"/>';
+  px.forEach((v,i)=>h+='<circle cx="'+x(i)+'" cy="'+y(v)+'" r="3" style="fill:var(--blue)"/>');
+  if(r.trig>=0)h+='<circle cx="'+x(r.trig)+'" cy="'+y(px[r.trig])+'" r="8" style="fill:none;stroke:var(--red);stroke-width:2"/>'+T(x(r.trig),y(px[r.trig])+24,'triggered','fill:var(--red);font:500 11px var(--fm)','middle');
+  if(r.fill>=0&&r.trig>=0)h+='<circle cx="'+x(r.fill)+'" cy="'+y(r.price)+'" r="7" style="fill:var(--green);stroke:var(--green-deep);stroke-width:2"/>'+T(x(r.fill)+12,y(r.price)-10,'sold $'+r.price.toFixed(2),'fill:var(--green-deep);font:600 12px var(--fm)');
+  svg.innerHTML=h;
+  const kv=$('#s-kv'),st=$('#s-st'),why=$('#s-why'),end=px[px.length-1];
+  if(r.trig<0){kv.innerHTML='<div><b>never</b><span>triggered</span></div><div><b>$'+end.toFixed(2)+'</b><span>price at the end</span></div><div><b>$'+((40-end)*100).toFixed(0)+'</b><span>paper loss on 100 shares</span></div>';st.className='st wait';st.textContent='Not triggered';why.textContent='The price never reached the stop, so the order is still waiting and the shares are still held.';return}
+  const tp=px[r.trig];
+  if(r.fill<0){kv.innerHTML='<div><b>$'+tp.toFixed(2)+'</b><span>triggered at</span></div><div><b>unsold</b><span>limit $'+lim.toFixed(2)+' never reached</span></div><div><b>$'+((40-end)*100).toFixed(0)+'</b><span>paper loss at $'+end.toFixed(2)+'</span></div>';st.className='st bad';st.textContent='Triggered, not sold';why.textContent='The stop triggered, but the limit order can\'t sell below $'+lim.toFixed(2)+' and the price never came back up to it. The investor still holds 100 shares, now worth $'+(end*100).toFixed(0)+'.';return}
+  const loss=(40-r.price)*100,below=stop-r.price;
+  kv.innerHTML='<div><b>$'+tp.toFixed(2)+'</b><span>triggered at</span></div><div><b>$'+r.price.toFixed(2)+'</b><span>sold at</span></div><div><b>$'+(r.price*100).toFixed(0)+'</b><span>proceeds</span></div><div><b>$'+loss.toFixed(0)+'</b><span>loss vs $40</span></div>';
+  const bad=below>1;st.className='st '+(bad?'bad':'ok');st.textContent=bad?'Sold $'+below.toFixed(2)+' below the stop':'Sold near the stop';
+  let t=r.price>=stop-1?'The market order filled close to the stop, as in the post: triggered on a $'+tp.toFixed(2)+' print and sold at $'+r.price.toFixed(2)+'.':'The stop only guarantees a trigger, not a price. By the time the market order reached the exchange, buyers were paying $'+r.price.toFixed(2)+'.';
+  if(mk==='flash'&&r.fill<6)t+=' Then the price recovered to $'+end.toFixed(2)+', after the shares were sold.';
+  if(lim!=null&&r.fill===r.trig+1)t='The price was still above the $'+lim.toFixed(2)+' limit when the order reached the exchange, so the limit order sold at once, at $'+r.price.toFixed(2)+'.';
+  if(lim!=null&&r.fill>r.trig+1)t='The limit order rested until the price came back up to $'+lim.toFixed(2)+', then sold there, better than selling at the bottom. Had the price not recovered, it would never have sold.';
+  why.textContent=t}
+$$('[data-sm]').forEach(b=>b.addEventListener('click',()=>{mk=b.dataset.sm;$$('[data-sm]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+$$('[data-so]').forEach(b=>b.addEventListener('click',()=>{ot=b.dataset.so;$$('[data-so]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+$('#s-p').addEventListener('input',draw);
+draw();
+}
+
+/* chaos experiment planner */
+{
+const N={edge:{x:240,y:36,t:'Edge API',m:1},home:{x:110,y:120,t:'Home page',m:1},play:{x:370,y:120,t:'Playback',m:1},
+rec:{x:60,y:205,t:'Recommendations',m:1},cat:{x:240,y:205,t:'Catalog',m:1},prof:{x:240,y:280,t:'Profiles',m:1},lic:{x:420,y:205,t:'Licenses',m:1},rat:{x:60,y:280,t:'Ratings',m:0}};
+const E=[['edge','home'],['edge','play'],['home','rec'],['home','cat'],['home','prof'],['play','lic'],['play','cat'],['rec','rat']];
+let tgt='rec';
+const pick=$('#x-pick');
+pick.insertAdjacentHTML('beforeend',['rec','cat','rat','lic','prof'].map(k=>'<button type="button" class="tb" data-x="'+k+'" aria-pressed="'+(k===tgt)+'">'+N[k].t+'</button>').join(''));
+function radius(){
+  const fb=$('#x-fb').checked,down=new Set([tgt]),deg=new Set();let grew=true;
+  while(grew){grew=false;for(const [a,b] of E){if(down.has(b)&&!down.has(a)&&!deg.has(a)){if(a==='edge'||(fb&&a==='home'&&b==='rec')){deg.add(a)}else{down.add(a);grew=true}}}}
+  return {down,deg}}
+function draw(){
+  const {down,deg}=radius();
+  let h='';
+  for(const [a,b] of E){const A=N[a],Bn=N[b];h+='<line x1="'+A.x+'" y1="'+A.y+'" x2="'+Bn.x+'" y2="'+Bn.y+'" style="stroke:'+(down.has(a)&&down.has(b)?'var(--red)':'var(--rule-strong)')+';stroke-width:1.5"/>'}
+  for(const k in N){const n=N[k],w=k==='rec'?128:100,col=k===tgt?'var(--red)':down.has(k)?'#FFD6D6':deg.has(k)?'#FFF0C2':'#fff';
+    h+='<rect x="'+(n.x-w/2)+'" y="'+(n.y-15)+'" width="'+w+'" height="30" style="fill:'+col+';stroke:'+(down.has(k)||deg.has(k)?'var(--ink)':'var(--rule-strong)')+';stroke-width:1.3'+(n.m?'':';stroke-dasharray:4 3')+'"/>'+T(n.x,n.y+4,n.t,'fill:'+(k===tgt?'#fff':'var(--ink)')+';font:500 11px var(--fm)','middle')}
+  h+=T(470,296,'dashed: no monitoring','fill:var(--muted);font:500 10px var(--fm)','end');
+  $('#x-svg').innerHTML=h;
+  const uf=['home','play'].filter(k=>down.has(k)).map(k=>N[k].t),allDown=uf.length>0,unmon=[...down,...deg].filter(k=>!N[k].m),list=[...down].filter(k=>k!==tgt).map(k=>N[k].t);
+  $('#x-kv').innerHTML='<div><b>'+down.size+'</b><span>services down</span></div><div><b>'+deg.size+'</b><span>degraded</span></div><div><b>'+unmon.length+'</b><span>unmonitored in radius</span></div>';
+  const hyp=allDown?'If '+N[tgt].t+' goes down, '+uf.join(' and ')+' go'+(uf.length===1?'es':'')+' down with it. That outage is certain, so there is nothing to learn yet: add a fallback first.':deg.has('home')?'If '+N[tgt].t+' goes down, the home page still loads, with popular titles in place of recommendations.':'If '+N[tgt].t+' goes down, only '+(list.length?list.join(' and '):'that service')+' fail'+(list.length===1?'s':'')+' and everything else keeps working.';
+  const items=[[!allDown,'Plan',hyp],[!allDown,'Blast radius',list.length?'Fails with it: '+list.join(', ')+'.'+(deg.size?' Degraded: '+[...deg].map(k=>N[k].t).join(', ')+'.':''):deg.size?'Degraded: '+[...deg].map(k=>N[k].t).join(', ')+'; nothing else fails.':'Nothing else fails.'],
+  [!unmon.length,'Monitoring',unmon.length?unmon.map(k=>N[k].t).join(', ')+' has no monitoring. Add it before the experiment.':'Every service in the radius has dashboards and alerts.'],
+  [true,'Runbook','How to bring '+N[tgt].t+' down, how to bring it back, and who stops the experiment, and when.']];
+  $('#x-chk').innerHTML=items.map(([ok,t,d])=>'<li class="'+(ok?'ok':'bad')+'"><b>'+t+'.</b> '+esc(d)+'</li>').join('');
+  const go=!allDown&&!unmon.length,st=$('#x-st');st.className='st '+(go?'ok':'bad');st.textContent=go?'Ready to run':'Not ready yet'}
+$$('[data-x]').forEach(b=>b.addEventListener('click',()=>{tgt=b.dataset.x;$$('[data-x]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+$('#x-fb').addEventListener('change',draw);
+draw();
+}
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

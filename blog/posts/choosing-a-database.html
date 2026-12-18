@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which database should I use?</title>
+<meta name="description" content="The post's map of relational, non-relational and in-memory databases, with AWS and Azure equivalents, five questions that pick a database, and a picker.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="choosing-a-database">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>44</span></nav>
+<h1>Which database should I use?</h1>
+<p class="lead">The original post calls this one of the most important questions in a system design interview, and admits that choosing the right database is hard. Instead of a long answer it shares a Google Cloud sketchnote that sorts the options into three groups: relational, non-relational and in-memory, each with what it is good for and where it is used. This page walks through that map, adds the AWS and Azure equivalents, and turns it into questions you can ask about any workload.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Database picker</span><a class="chip" href="https://blog.bytebytego.com/p/which-database-shall-i-use">Original post · Jan 10, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="map"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The map in the post</p>
+<h2 id="three-groups" data-toc="Three groups, six databases">Three groups, six databases</h2>
+<p class="lead">The sketchnote in the post covers six Google Cloud databases. For each it gives a one-line description, what it is good for, and typical use cases.</p>
+<table class="stack">
+<thead><tr><th>Group</th><th>Database</th><th>What it is</th><th>Good for</th><th>Use cases in the post</th></tr></thead>
+<tbody>
+<tr><td><b>Relational</b></td><td>Cloud SQL</td><td>Managed MySQL, PostgreSQL and SQL Server</td><td>General-purpose SQL database</td><td>Web frameworks, ERP, CRM, e-commerce and web, SaaS applications</td></tr>
+<tr><td><b>Relational</b></td><td>Cloud Spanner</td><td>Cloud-native, large scale, consistent, 99.999% availability</td><td>Relational at large scale, high availability, HTAP</td><td>Gaming, global financial ledgers, supply chain and inventory</td></tr>
+<tr><td><b>Relational</b></td><td>Bare Metal Solution</td><td>Lift and shift Oracle workloads to Google Cloud</td><td>Same as Spanner in the sketch: scale, HA, HTAP</td><td>Legacy applications, data center retirement</td></tr>
+<tr><td><b>Non-relational</b></td><td>Firestore (document)</td><td>Serverless document database, backend as a service, global strong consistency, 99.999% SLA</td><td>Large-scale, complex hierarchical data</td><td>Mobile, web and IoT apps; real-time sync; offline sync; personalized apps</td></tr>
+<tr><td><b>Non-relational</b></td><td>Cloud Bigtable (key-value, wide column)</td><td>Cloud-native wide-column store for large-scale, low-latency workloads</td><td>Heavy reads and writes, events</td><td>Personalization, adtech, recommendation engines, fraud detection</td></tr>
+<tr><td><b>In memory</b></td><td>Memorystore</td><td>Fully managed Redis and Memcached for sub-millisecond access</td><td>In-memory and key-value store</td><td>Caching, session store, gaming, leaderboards, personalization, adtech, social chat or news feed</td></tr>
+</tbody>
+</table>
+<p class="muted">HTAP means hybrid transactional and analytical processing: running reports on the same database that takes the transactions.</p>
+</div></section>
+
+<section class="sec soft" id="equivalents"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Other clouds</p>
+<h2 id="aws-azure" data-toc="The same map on AWS and Azure">The same map on AWS and Azure</h2>
+<p class="lead">Every major cloud has the same three groups. The names differ, and a few products have no exact match.</p>
+<table class="stack">
+<thead><tr><th>Google Cloud</th><th>AWS</th><th>Azure</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><b>Cloud SQL</b></td><td>Amazon RDS (MySQL, PostgreSQL, SQL Server, MariaDB, Oracle, Db2); Aurora</td><td>Azure Database for PostgreSQL or MySQL flexible server; Azure SQL Database</td><td>The default answer for most business applications.</td></tr>
+<tr><td><b>Cloud Spanner</b></td><td>Aurora DSQL, a distributed SQL database that can be active in several regions</td><td>No exact match. Azure SQL Database Hyperscale for large single-region SQL; Cosmos DB when global writes matter more than SQL</td><td>Few workloads need this. Ask whether one primary region would do.</td></tr>
+<tr><td><b>Bare Metal Solution</b></td><td>RDS for Oracle, RDS Custom for Oracle, or Oracle on EC2</td><td>Oracle Database@Azure</td><td>For moving Oracle as it is, licenses and all.</td></tr>
+<tr><td><b>Firestore</b></td><td>DynamoDB; AppSync or Amplify for real-time and offline sync</td><td>Cosmos DB for NoSQL</td><td>Firestore bundles sync for mobile clients; elsewhere that is a separate service.</td></tr>
+<tr><td><b>Cloud Bigtable</b></td><td>DynamoDB; Amazon Keyspaces (Cassandra-compatible)</td><td>Cosmos DB for Apache Cassandra; Azure Managed Instance for Apache Cassandra</td><td>Wide rows keyed by one row key, built for very high write rates.</td></tr>
+<tr><td><b>Memorystore</b></td><td>ElastiCache (Valkey, Redis OSS, Memcached); MemoryDB for a durable copy</td><td>Azure Managed Redis</td><td>Usually in front of another database, not instead of it.</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">Missing from the sketch</span><p>Analytics warehouses (BigQuery, Redshift, Microsoft Fabric or Synapse), search engines (Elasticsearch, OpenSearch, Azure AI Search), graph databases (Neptune, Cosmos DB for Apache Gremlin) and time-series databases. If the main job is scanning billions of rows for reports, full-text search or following relationships, none of the six is the first choice.</p></div>
+</div></section>
+
+<section class="sec" id="questions"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>How to decide</p>
+<h2 id="five-questions" data-toc="Five questions that pick the database">Five questions that pick the database</h2>
+<p>The sketch is organized by product. In an interview it helps to turn it around and start from the workload. Five questions narrow the field quickly.</p>
+<ol>
+<li><b>What shape is the data?</b> Tables with relationships and joins point to relational. Nested documents per user or device point to a document store. Long rows keyed by an ID and time, written constantly, point to wide column. Simple values by key point to key-value or in-memory.</li>
+<li><b>How big, and where?</b> If one primary in one region can take the writes, a managed SQL database is enough for a long time. Only when writes must be accepted in several regions with strong consistency do you need a Spanner-style database.</li>
+<li><b>How fast must a read be?</b> A few milliseconds is fine for most databases. Sub-millisecond reads need memory: Redis, Valkey or Memcached.</li>
+<li><b>What must never be wrong?</b> Money and inventory need transactions and strong consistency. Feeds, recommendations and counters can be a little stale.</li>
+<li><b>What already exists?</b> An Oracle estate with stored procedures is moved as it is first, and changed later, if ever.</li>
+</ol>
+</div>
+<div>
+<h3 style="margin-top:0">Access patterns decide more than size</h3>
+<table class="stack">
+<thead><tr><th>Access pattern</th><th>Fits</th><th>Struggles with</th></tr></thead>
+<tbody>
+<tr><td><b>Ad hoc queries and joins</b></td><td>Relational</td><td>Key-value and wide column</td></tr>
+<tr><td><b>Get everything for one user</b></td><td>Document, key-value</td><td>Relational with many joins at high scale</td></tr>
+<tr><td><b>Append events by key and time</b></td><td>Wide column</td><td>Relational, as tables grow into billions of rows</td></tr>
+<tr><td><b>Rank and count in real time</b></td><td>In memory (sorted sets, counters)</td><td>Disk-based stores under heavy update</td></tr>
+<tr><td><b>Scan and aggregate history</b></td><td>Analytics warehouse</td><td>All six in the sketch</td></tr>
+</tbody>
+</table>
+<p>With DynamoDB, Firestore or Bigtable you design keys around the queries you know you will run. With a relational database you can add a query later and an index to support it.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="picker"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="picker-h" data-toc="Database picker">Database picker</h2>
+<p class="lead">Answer the five questions for a workload. The picker scores each of the six databases from the post and shows the top match with its AWS and Azure equivalents. It is a starting point for discussion, not a verdict.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Describe the workload</span><span id="d-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" data-q="shape"><span class="label">Data</span><button type="button" class="tb" data-v="tables" aria-pressed="true">Tables and joins</button><button type="button" class="tb" data-v="docs" aria-pressed="false">Nested documents</button><button type="button" class="tb" data-v="wide" aria-pressed="false">Events by key and time</button><button type="button" class="tb" data-v="kv" aria-pressed="false">Values by key</button></div>
+<div class="ctl" data-q="scale"><span class="label">Writes</span><button type="button" class="tb" data-v="one" aria-pressed="true">One region is enough</button><button type="button" class="tb" data-v="global" aria-pressed="false">Many regions, strongly consistent</button></div>
+<div class="ctl" data-q="lat"><span class="label">Reads</span><button type="button" class="tb" data-v="ms" aria-pressed="true">Milliseconds are fine</button><button type="button" class="tb" data-v="sub" aria-pressed="false">Sub-millisecond</button></div>
+<div class="ctl" data-q="truth"><span class="label">Correctness</span><button type="button" class="tb" data-v="strict" aria-pressed="true">Must be exact (money, stock)</button><button type="button" class="tb" data-v="loose" aria-pressed="false">A little stale is fine</button></div>
+<div class="ctl" data-q="origin"><span class="label">Starting point</span><button type="button" class="tb" data-v="new" aria-pressed="true">New build</button><button type="button" class="tb" data-v="oracle" aria-pressed="false">Existing Oracle</button><button type="button" class="tb" data-v="mobile" aria-pressed="false">Mobile app with offline use</button></div>
+<div class="kv" id="d-kv"></div>
+<div class="bars" id="d-bars"></div>
+<p id="d-why" class="muted" style="margin-top:12px"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="mistakes"><div class="in">
+<p class="eyebrow"><span class="tri"></span>In practice</p>
+<h2 id="mistakes-h" data-toc="Common mistakes">Common mistakes</h2>
+<div class="cols3">
+<div class="card"><span class="label">Too much, too early</span><h4>Picking for a scale you don't have</h4><p>A globally distributed database costs more and is harder to reason about. One PostgreSQL primary with read replicas runs a large business. Move when you can name the limit you are hitting.</p></div>
+<div class="card"><span class="label">NoSQL without the queries</span><h4>Choosing a key-value store first</h4><p>DynamoDB and Bigtable are fast because you model data around known access patterns. When the product team later wants "all orders over $100 last week by region", there is no index for it.</p></div>
+<div class="card"><span class="label">Cache as the database</span><h4>Keeping the only copy in Redis</h4><p>Memorystore and ElastiCache are built to be fast, not to be the system of record. Keep the truth in a durable database, or use a durable option such as MemoryDB on purpose.</p></div>
+<div class="card"><span class="label">One database for everything</span><h4>Reports on the transaction database</h4><p>Long analytical queries compete with checkout for the same CPU and locks. Copy data to a warehouse, or use a database built for HTAP.</p></div>
+<div class="card"><span class="label">Forgetting operations</span><h4>Backups, upgrades and failover</h4><p>Ask how the database is backed up, restored, upgraded and failed over before asking how fast it is. Managed services are worth most here.</p></div>
+<div class="card"><span class="label">Ignoring the team</span><h4>Nobody knows how to run it</h4><p>A database your team understands, with tools they already use, often beats a better fit nobody can debug at 3 a.m.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A mobile game uses four of the six kinds of database from the post, each for the job it is good at. Ava, a player, signs in, plays a round, buys a skin and checks the leaderboard. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Four databases, four jobs.</b> Profiles are documents, purchases are relational rows that must add up, game events are wide rows written constantly, and the leaderboard lives in memory.</li>
+<li><b>No global SQL here.</b> The ledger runs in one primary region with a standby. The game's players are global, but purchases are rare enough that one region handles them. That keeps the Spanner-style option off the table until it is needed.</li>
+<li><b>The leaderboard is rebuilt, not trusted.</b> Scores are also written as events, so the sorted set can be rebuilt from the event store if the cache is lost.</li>
+<li><b>Analytics is separate.</b> A nightly export of events to object storage feeds the warehouse, so reports never touch the game's databases.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Say what the data looks like and how it is read before you name a product.</p></div>
+<ol class="steps">
+<li><p>Data shape: tables, documents, wide rows or key-value.</p></li>
+<li><p>Access patterns: the five most frequent reads and writes, with rates.</p></li>
+<li><p>Consistency: which data must be exact, and which can be stale.</p></li>
+<li><p>Scale: one region or many; reads versus writes; growth per year.</p></li>
+<li><p>Latency: milliseconds or sub-millisecond; add a cache only where it pays.</p></li>
+<li><p>Operations: backups, failover, upgrades, and who runs it.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>An online shop with orders, customers and products, in one country. Which group from the post, and which service on AWS?</summary><div><p>Relational: Cloud SQL in the sketch, Amazon RDS or Aurora on AWS. The data has relationships and the orders must be exact; one region handles the load.</p></div></details>
+<details class="qa"><summary>A fraud system writes 200,000 card events a second and reads the last hour of events for one card. Which kind of database?</summary><div><p>Wide column, like Bigtable, with a row key of card ID plus time. DynamoDB or Cassandra-compatible stores (Keyspaces, Cosmos DB for Apache Cassandra) fit on AWS and Azure.</p></div></details>
+<details class="qa"><summary>When is a Spanner-style database worth its cost?</summary><div><p>When writes must be accepted in several regions with strong consistency, for example a global ledger or inventory that can't be split by region. If one primary region is acceptable, a managed SQL database is simpler.</p></div></details>
+<details class="qa"><summary>Why does the post list gaming under both Spanner and Memorystore?</summary><div><p>Different parts of a game: player inventories and purchases need a consistent database, while leaderboards, sessions and matchmaking state need sub-millisecond reads from memory.</p></div></details>
+<details class="qa"><summary>A team wants to store user sessions in Redis only. What do you ask?</summary><div><p>What happens if the cache restarts. For sessions, logging users out may be acceptable. If not, enable replication and persistence, or use a durable store such as MemoryDB.</p></div></details>
+<details class="qa"><summary>What important group of databases is not in the sketch?</summary><div><p>Analytics warehouses such as BigQuery, Redshift and Microsoft Fabric. Search, graph and time-series databases are missing too.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/which-database-shall-i-use">“Which database shall I use?”</a> (Jan 10, 2022) by Alex Xu, ByteByteGo newsletter, which shares a Google Cloud sketchnote by Priyanka Vergadia. Diagrams, examples and the picker drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the sketchnote as a decision tree */
+Flow($('#f-main'),{w:1000,h:500,minw:760,label:'The post\'s three groups of databases and the six products',
+regions:[{x:560,y:20,w:410,h:200,t:'Relational'},{x:560,y:236,w:410,h:150,t:'Non-relational'},{x:560,y:402,w:410,h:84,t:'In memory'}],
+nodes:{q:{x:120,y:250,w:170,k:'app',t:'Your workload',s:'what shape, what scale'},
+rel:{x:360,y:120,w:150,t:'Relational',s:'tables, SQL'},nos:{x:360,y:310,w:150,t:'Non-relational',s:'NoSQL'},mem:{x:360,y:444,w:150,t:'In memory',s:'key-value'},
+sql:{x:765,y:65,w:300,h:44,k:'box',t:'Cloud SQL',s:'general purpose'},span:{x:765,y:125,w:300,h:44,k:'box',t:'Cloud Spanner',s:'scale, consistency, 99.999%'},
+bm:{x:765,y:185,w:300,h:44,k:'box',t:'Bare Metal Solution',s:'Oracle, lift and shift'},
+doc:{x:765,y:280,w:300,h:44,k:'box',t:'Firestore',s:'document · hierarchical data'},big:{x:765,y:345,w:300,h:44,k:'box',t:'Cloud Bigtable',s:'wide column · heavy read and write'},
+ms:{x:765,y:444,w:300,h:44,k:'box',t:'Memorystore',s:'Redis, Memcached · sub-ms'}},
+edges:{e1:{a:'q',b:'rel'},e2:{a:'q',b:'nos'},e3:{a:'q',b:'mem'},r1:{a:'rel',b:'sql'},r2:{a:'rel',b:'span'},r3:{a:'rel',b:'bm'},n1:{a:'nos',b:'doc'},n2:{a:'nos',b:'big'},m1:{a:'mem',b:'ms'}},
+steps:[{e:[],n:['q'],t:'Start from the workload',d:'The post\'s map groups databases into relational, non-relational and in-memory. Each group fits a different shape of data.'},
+{e:['e1','r1'],t:'Cloud SQL: the general-purpose choice',d:'Managed MySQL, PostgreSQL and SQL Server. The post lists web frameworks, ERP, CRM, e-commerce and SaaS applications. On AWS: RDS or Aurora. On Azure: Azure Database for PostgreSQL or MySQL, or Azure SQL Database.',p:'SQL'},
+{e:['e1','r2'],t:'Cloud Spanner: relational at global scale',d:'Large scale with strong consistency and 99.999% availability. The post\'s use cases are gaming, global financial ledgers and supply chain or inventory.',p:'SQL'},
+{e:['e1','r3'],t:'Bare Metal Solution: bring Oracle as it is',d:'For legacy applications and data center retirement, where rewriting for another database isn\'t worth it yet.',p:'Oracle'},
+{e:['e2','n1'],t:'Firestore: documents',d:'A serverless document database with global strong consistency. Good for complex hierarchical data, and used for mobile, web and IoT apps with real-time and offline sync.',p:'doc'},
+{e:['e2','n2'],t:'Bigtable: wide column',d:'Built for heavy reads and writes and event data, keyed by one row key. The post lists personalization, adtech, recommendations and fraud detection.',p:'row'},
+{e:['e3','m1'],t:'Memorystore: in memory',d:'Managed Redis and Memcached for sub-millisecond access: caching, session stores, leaderboards, chat and news feeds.',p:'key'}],
+cap:'The post\'s map, as a decision tree. AWS and Azure equivalents are in the table below.'});
+
+/* database picker */
+{
+const A={shape:'tables',scale:'one',lat:'ms',truth:'strict',origin:'new'};
+const D=[
+ {k:'sql',n:'Cloud SQL',aws:'Amazon RDS or Aurora',az:'Azure Database for PostgreSQL or MySQL; Azure SQL Database',
+  sc:a=>(a.shape==='tables'?4:a.shape==='docs'?1:0)+(a.scale==='one'?3:-2)+(a.lat==='ms'?1:-1)+(a.truth==='strict'?2:0)+(a.origin==='new'?1:a.origin==='oracle'?0:-1),
+  why:'Relational data that fits one primary region. It is the default for business applications, with transactions, joins and a huge choice of tools.'},
+ {k:'span',n:'Cloud Spanner',aws:'Aurora DSQL',az:'No exact match: Azure SQL Hyperscale, or Cosmos DB for global writes',
+  sc:a=>(a.shape==='tables'?4:0)+(a.scale==='global'?5:-1)+(a.lat==='ms'?1:-1)+(a.truth==='strict'?2:0)+(a.origin==='oracle'?-1:0),
+  why:'Relational data with writes in several regions that must stay strongly consistent, such as a global ledger.'},
+ {k:'bm',n:'Bare Metal Solution (Oracle)',aws:'RDS for Oracle, RDS Custom, or EC2',az:'Oracle Database@Azure',
+  sc:a=>(a.origin==='oracle'?8:-3)+(a.shape==='tables'?1:-1)+(a.truth==='strict'?1:0),
+  why:'An existing Oracle estate moved as it is. Change the database later, if at all.'},
+ {k:'fs',n:'Firestore',aws:'DynamoDB, with AppSync or Amplify for sync',az:'Cosmos DB for NoSQL',
+  sc:a=>(a.shape==='docs'?4:a.shape==='kv'?1:0)+(a.origin==='mobile'?5:0)+(a.scale==='global'?1:0)+(a.lat==='ms'?1:-1),
+  why:'Nested documents per user or device, especially for mobile and web apps that sync in real time or work offline.'},
+ {k:'bt',n:'Cloud Bigtable',aws:'DynamoDB or Amazon Keyspaces',az:'Cosmos DB for Apache Cassandra',
+  sc:a=>(a.shape==='wide'?6:a.shape==='kv'?1:0)+(a.truth==='loose'?1:0)+(a.lat==='ms'?1:0),
+  why:'Huge volumes of events written by key and time and read by row key: personalization, adtech, fraud detection.'},
+ {k:'ms',n:'Memorystore',aws:'ElastiCache (Valkey, Redis OSS, Memcached)',az:'Azure Managed Redis',
+  sc:a=>(a.lat==='sub'?6:0)+(a.shape==='kv'?3:0)+(a.truth==='loose'?1:-1),
+  why:'Sub-millisecond reads of values by key: caching, sessions, leaderboards. Keep a durable copy of anything that matters somewhere else.'}];
+function draw(){const r=D.map(d=>({...d,s:d.sc(A)})).sort((x,y)=>y.s-x.s),top=r[0],mx=Math.max(1,...r.map(x=>x.s));
+  $('#d-kv').innerHTML=[[top.n,'Best match in the post'],[top.aws,'On AWS'],[top.az,'On Azure']].map(([v,l])=>`<div class="small"><b>${esc(v)}</b><span>${l}</span></div>`).join('');
+  $('#d-bars').innerHTML=r.map(x=>`<div class="row"><span>${esc(x.n)}</span><span class="tr"><span class="fill ${x===top?'g':''}" style="width:${Math.max(2,x.s/mx*100)}%"></span></span><span class="v">${x.s}</span></div>`).join('');
+  $('#d-why').textContent=top.why+(A.lat==='sub'&&top.k!=='ms'?' Add an in-memory cache for the sub-millisecond reads.':'')+(A.lat==='sub'&&top.k==='ms'?' Pair it with a durable database for the source of truth.':'');
+  const close=r[1].s>=top.s-1;const st=$('#d-st');st.className='st '+(close?'wait':'ok');st.textContent=close?'Close call: also consider '+r[1].n:'Clear match'}
+$$('.ctl[data-q]').forEach(c=>c.addEventListener('click',e=>{const b=e.target.closest('[data-v]');if(!b)return;A[c.dataset.q]=b.dataset.v;$$('[data-v]',c).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));draw()}));
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'Mobile game on AWS with four kinds of database',az:'Mobile game on Azure with four kinds of database'},
+nodes:{ava:{x:70,y:250,k:'user',any:['Ava','player']},
+api:{x:300,y:250,w:190,k:'svc',aws:['Game API','ECS on Fargate','Amazon ECS on AWS Fargate'],az:['Game API','Container Apps','Azure Container Apps'],r:'Application',n:'Stateless; every call carries the player ID.'},
+cache:{x:600,y:80,w:230,k:'svc',aws:['ElastiCache','Valkey · sessions, leaderboard','Amazon ElastiCache for Valkey'],az:['Azure Managed Redis','sessions, leaderboard','Azure Managed Redis'],r:'In memory (Memorystore)',n:'Sorted set per season for the leaderboard.'},
+doc:{x:600,y:200,w:230,k:'db',aws:['DynamoDB','player-profiles','Amazon DynamoDB (player-profiles table)'],az:['Cosmos DB','profiles container','Azure Cosmos DB for NoSQL (profiles container)'],r:'Document (Firestore)',n:'One item per player: settings, inventory, friends.'},
+led:{x:600,y:330,w:230,k:'db',aws:['Aurora PostgreSQL','purchases ledger','Amazon Aurora PostgreSQL'],az:['Azure SQL Database','purchases ledger','Azure SQL Database (zone redundant)'],r:'Relational (Cloud SQL)',n:'Double-entry rows for every purchase, in transactions.'},
+ev:{x:600,y:450,w:230,k:'queue',aws:['Kinesis','game-events','Amazon Kinesis Data Streams'],az:['Event Hubs','game-events','Azure Event Hubs'],r:'Event stream',n:'Every round, score and click.'},
+wide:{x:960,y:450,w:220,k:'db',aws:['Keyspaces','events by player and time','Amazon Keyspaces (for Apache Cassandra)'],az:['Cosmos DB Cassandra','events by player and time','Azure Cosmos DB for Apache Cassandra'],r:'Wide column (Bigtable)',n:'Row key: player ID; clustering: time.'},
+pay:{x:930,y:330,w:190,k:'ext',any:['App store','receipt check']}},
+edges:{a1:{a:'ava',b:'api',t:'HTTPS',ly:-12},c1:{a:'api',b:'cache',t:'session · ZADD',lx:-30,ly:-6},d1:{a:'api',b:'doc',t:'profile',ly:-10},l1:{a:'api',b:'led',t:'purchase',ly:10},e1:{a:'api',b:'ev',t:'events',lx:-20,ly:10},
+w1:{a:'ev',b:'wide',t:'write',ly:-12},p1:{a:'led',b:'pay',t:'verify receipt',ly:-12}},
+steps:[{e:['a1','c1','-c1'],t:'Sign in',d:'Ava opens the game. The {api} creates a session in {cache} with a 30-minute TTL, so every later call checks the session in memory.',p:'session'},
+{e:['d1','-d1'],t:'Load the profile',d:'The API reads Ava\'s profile document from {doc} by player ID: settings, inventory and friends in one item, one read.',p:'GetItem'},
+{e:['e1','w1'],t:'Play a round',d:'Each move and the final score are sent to {ev}. A consumer writes them to {wide}, partitioned by player and ordered by time.',p:'event'},
+{e:['c1'],t:'Update the leaderboard',d:'The score goes into this season\'s sorted set with ZADD. Ava\'s rank comes back with ZREVRANK in well under a millisecond.',p:'ZADD'},
+{e:['l1','p1','-p1'],t:'Buy a skin',d:'The purchase is recorded in {led} inside a transaction, after {pay} confirms the receipt. Money data goes only to the relational ledger.',p:'$4.99'},
+{e:['d1'],t:'Add the skin to the inventory',d:'After the ledger commits, the API adds the skin to Ava\'s profile document. If this step fails, a retry job reads the ledger and fixes the profile.',p:'UpdateItem'},
+{e:['c1','-c1'],t:'Check the leaderboard',d:'The top 100 come from the sorted set. If the cache is lost, the leaderboard is rebuilt from the scores in {wide}.',p:'top 100'}],
+extra:[['Analytics','Nightly export to S3, queried with Athena or Redshift','Nightly export to ADLS, queried with Microsoft Fabric or Synapse','Reports never run on the game databases.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

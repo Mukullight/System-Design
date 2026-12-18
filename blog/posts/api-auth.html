@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to design secure web API access for your website</title>
+<meta name="description" content="Token-based and HMAC authentication from the post, a working HMAC-SHA256 signing lab with tampering and replays, and a shipments API that uses both on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.pane h3{margin:0 0 10px}
+.fld{display:block;margin:0 0 10px}
+.fld>span{display:block;font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 4px}
+.fld input,.fld select,.fld textarea{width:100%;box-sizing:border-box}
+.row2{display:flex;gap:10px}.row2 .fld:first-child{flex:0 0 120px}.row2 .grow{flex:1;min-width:0}
+.sim textarea{font:400 14px/1.5 var(--fm);padding:8px 12px;border:1.5px solid var(--rule-strong);background:#fff;color:var(--ink);border-radius:0;resize:vertical}
+.sim textarea:focus{outline:0;border-color:var(--blue);box-shadow:0 0 0 3px var(--tint)}
+.sim p.sub{font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:14px 0 0}
+pre.code.wrap{white-space:pre-wrap;word-break:break-all;font-size:12.5px;margin:6px 0 0;min-height:1.6em}
+pre.code .g{color:var(--green)}pre.code .r{color:#ff8f8f}
+ol.checks{list-style:none;padding:0;margin:14px 0 0;border-top:1px solid var(--rule)}
+ol.checks li{display:flex;gap:12px;justify-content:space-between;align-items:baseline;padding:8px 0 8px 26px;border-bottom:1px solid var(--rule);position:relative;font-size:15px}
+ol.checks li::before{position:absolute;left:2px;font-weight:700}
+ol.checks li.ok::before{content:'✓';color:var(--green-deep)}
+ol.checks li.bad::before{content:'✗';color:var(--red)}
+ol.checks li.skip{color:var(--muted)}ol.checks li.skip::before{content:'–'}
+ol.checks li span{font:12px/1.4 var(--fm);color:var(--muted);text-align:right}
+#h-kv{grid-template-columns:1fr 1fr}
+</style>
+</head>
+<body data-root="../" data-post="api-auth">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Security</span><span>/</span><span>66</span></nav>
+<h1>How to design secure web API access for your website</h1>
+<p class="lead">When a website opens its API to users, every call has to be authenticated: the caller must be who they claim to be. The original post compares two common ways. With token-based authentication, the user logs in once and sends a token with each request. With HMAC authentication, the client signs every request with a secret key that never travels with it. This page animates both flows from the post, answers its two closing questions, lets you sign and verify real HMAC-SHA256 requests and try to tamper with them, and builds an API that uses both methods on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">HMAC signing lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-design-a-secture-web-api-access">Original post · Apr 15, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="token"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Method 1</p>
+<h2 id="tokens" data-toc="Token-based">Token-based authentication</h2>
+<p>The post's four steps:</p>
+<ol>
+<li>The user enters their password into the client, and the client sends it to the authentication server.</li>
+<li>The authentication server checks the credentials and generates a token with an expiry time.</li>
+<li>The client sends requests for server resources with the token in an HTTP header.</li>
+<li>The server returns the resource. Access is valid until the token expires.</li>
+</ol>
+<p>The password crosses the network once. After that the token stands in for it, and because it expires, a stolen token is useful for a limited time.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>In practice</p>
+<h2 id="bearer" data-toc="Bearer tokens in practice">Bearer tokens in practice</h2>
+<ul>
+<li><b>Bearer means bearer.</b> Whoever holds the token can use it. That is why tokens only travel over TLS and why expiry times are short, often an hour or less.</li>
+<li><b>Refresh tokens.</b> A longer-lived refresh token gets a new access token when the old one expires, so the user doesn't type the password again.</li>
+<li><b>Opaque or self-contained.</b> An opaque token is a random string the server looks up. A JSON Web Token (JWT) carries signed claims, so any server holding the issuer's public key can check it without a lookup.</li>
+<li><b>Revocation.</b> A self-contained token stays valid until it expires. Short lifetimes, plus a deny list for emergencies, cover that gap.</li>
+</ul>
+<p>For more on sessions, cookies and JWTs, see the later post in this series on session, cookie, JWT, token, SSO and OAuth 2.0.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="hmac"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Method 2</p>
+<h2 id="hmac-steps" data-toc="HMAC authentication">HMAC authentication</h2>
+<p>HMAC stands for hash-based message authentication code: a signature computed with a hash function and a secret key. The post's seven steps:</p>
+<ol>
+<li>The client asks for an API key, and</li>
+<li>the server generates two values: a public app ID and a secret API key.</li>
+<li>The client generates a signature, <b>hmac A</b>, from the request's attributes and the API key.</li>
+<li>The client sends the request with hmac A in an HTTP header.</li>
+<li>The server extracts the same attributes from the request and uses the API key it stored to generate <b>hmac B</b>.</li>
+<li>The server compares hmac A and hmac B.</li>
+<li>If they match, it returns the requested resource.</li>
+</ol>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>What gets signed</p>
+<h2 id="inputs" data-toc="What gets signed">The signature's inputs</h2>
+<p>The post's diagram lists six attributes that go into the signature along with the API key:</p>
+<pre class="code">public app ID
+request URI
+request content
+HTTP method
+request timestamp
+nonce
+<span class="c">+ API key (secret)  →  HMAC signature</span></pre>
+<p>Two notes on the wording. The post calls the app ID a public key and the API key a private key. They aren't a public/private key pair as in public-key cryptography: the app ID is just an identifier, and the API key is a shared secret that both sides hold. And the post allows SHA-256 or MD5 as the hash function. HMAC-SHA256 is the usual choice today, and it is what AWS Signature Version 4 and Azure Storage's Shared Key authorization use.</p>
+</div>
+</div></section>
+
+<section class="sec" id="answers"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The post's questions</p>
+<h2 id="qs" data-toc="Integrity and timestamps">Integrity, and why the timestamp is signed</h2>
+<div class="cols">
+<div class="card"><h3>How does HMAC ensure data integrity?</h3><p>The signature covers the method, URI and content. Change any of them in transit and the server's hmac B no longer matches hmac A. An attacker can't compute a new valid signature without the API key, and the key itself is never sent. The server should compare the two values in constant time, so the comparison doesn't leak how many leading characters matched.</p></div>
+<div class="card"><h3>Why include the request timestamp?</h3><p>Without it, a captured request could be replayed later and would still verify. With a signed timestamp, the server rejects requests outside a short window, such as five minutes, and changing the timestamp breaks the signature. The nonce closes the remaining gap: the server remembers nonces it has seen within the window and rejects a second request with the same one.</p></div>
+</div>
+<table class="stack">
+<thead><tr><th></th><th>Token</th><th>HMAC</th></tr></thead>
+<tbody>
+<tr><td><b>Sent with each request</b></td><td>The token</td><td>App ID, timestamp, nonce and signature; never the key</td></tr>
+<tr><td><b>A thief who copies one request gets</b></td><td>The token, usable until it expires</td><td>One request, rejected if replayed</td></tr>
+<tr><td><b>Protects the request body from changes</b></td><td>No, only TLS does</td><td>Yes</td></tr>
+<tr><td><b>Server work per request</b></td><td>Validate the token or look it up</td><td>Look up the key, check time and nonce, compute a hash</td></tr>
+<tr><td><b>Typical callers</b></td><td>People, through browsers and mobile apps</td><td>Other servers: partners, webhooks, integrations</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="signer" data-toc="HMAC signing lab">HMAC signing lab</h2>
+<p class="lead">The client builds the string to sign from the post's six attributes and computes a real HMAC-SHA256 with its API key. The server rebuilds the string from what it received, signs it with its own copy of the key, and compares. Send a request, then try to break it. Editing the client's API key has the same effect as a wrong key, because the server only trusts the copy it issued.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Client and server</span><span id="h-st" class="st wait">Nothing sent yet</span></div>
+<div class="sim-b">
+<div class="ctl"><button type="button" class="tb pri" id="h-send">Send request</button><button type="button" class="tb" id="h-tamper">Send, body changed in transit</button><button type="button" class="tb" id="h-replay">Replay last request</button><button type="button" class="tb" id="h-late">Replay 10 minutes later</button><button type="button" class="tb" id="h-wrong">Sign with a guessed key</button></div>
+<div class="cols">
+<div class="pane"><h3>Client</h3>
+<label class="fld"><span>App ID</span><input type="text" id="h-app" value="app-7731" spellcheck="false"></label>
+<label class="fld"><span>API key (secret, never sent)</span><input type="text" id="h-key" value="k9X2-wq81-Lm4t-secret" spellcheck="false"></label>
+<div class="row2"><label class="fld"><span>Method</span><select id="h-m"><option>GET</option><option selected>POST</option><option>PUT</option><option>DELETE</option></select></label><label class="fld grow"><span>Request URI</span><input type="text" id="h-uri" value="/v1/shipments" spellcheck="false"></label></div>
+<label class="fld"><span>Request content</span><textarea id="h-body" rows="2" spellcheck="false">{"order":"A-1042","pallets":3}</textarea></label>
+<p class="sub">String to sign: method, URI, app ID, timestamp, nonce, SHA-256 of the content</p><pre class="code wrap" id="h-sts"></pre>
+<p class="sub">hmac A = HMAC-SHA256(API key, string to sign)</p><pre class="code wrap" id="h-a"></pre>
+</div>
+<div class="pane"><h3>Server</h3>
+<p class="muted" style="margin:0">It holds its own copy of the key it issued to app-7731, accepts timestamps within 5 minutes of its clock, and remembers nonces for that long.</p>
+<p class="sub">Request received</p><pre class="code wrap" id="h-rx">(nothing yet)</pre>
+<p class="sub">Signatures</p><pre class="code wrap" id="h-b">(nothing yet)</pre>
+<ol class="checks" id="h-chk"></ol>
+<div class="kv" id="h-kv"></div>
+</div>
+</div>
+<div class="log" id="h-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Ngozi's team runs a shipments API for a logistics company. Delivery drivers use a phone app and sign in with a password, so they get tokens. Partner warehouses call the same API from their own servers, so they sign requests with HMAC. Both kinds of caller go through one front door.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The body is verified where the body is.</b> An API Gateway Lambda authorizer gets the headers and path of a request but not its body. The HMAC covers the body, so on both clouds the check runs in the API code, with the key fetched from the secret store and cached for a few minutes.</li>
+<li><b>Nonces need an atomic write.</b> "Insert if not present" in one operation means two copies of a request arriving together can't both pass.</li>
+<li><b>Two keys during rotation.</b> Each partner has a current and a next key, and the server accepts either until the old one is retired. Rotation never needs a coordinated cutover.</li>
+<li><b>TLS still matters.</b> HMAC proves who sent a request and that it wasn't changed. It doesn't hide the content, so every call still goes over HTTPS.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "how do clients authenticate to your API?"</p></div>
+<ol class="steps">
+<li><p>People: tokens with short expiry and refresh tokens, over TLS.</p></li>
+<li><p>Servers: HMAC signatures with an app ID and a shared secret key.</p></li>
+<li><p>Sign method, URI, body hash, timestamp and nonce.</p></li>
+<li><p>Reject old timestamps and repeated nonces to stop replays.</p></li>
+<li><p>Compare signatures in constant time; prefer SHA-256 over MD5.</p></li>
+<li><p>Store keys in a secret store and plan for rotation.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>In token-based authentication, how often does the password cross the network?</summary><div><p>Once, at login. After that the client sends the token, which expires.</p></div></details>
+<details class="qa"><summary>In HMAC authentication, does the API key travel with the request?</summary><div><p>No. Only the app ID, the signed attributes and the signature are sent. Both sides already hold the key.</p></div></details>
+<details class="qa"><summary>An attacker changes the body of a signed request in transit. What happens?</summary><div><p>The server computes hmac B over the changed content, it no longer matches hmac A, and the request is rejected.</p></div></details>
+<details class="qa"><summary>Why sign a timestamp and a nonce?</summary><div><p>The timestamp limits how long a captured request could be replayed. The nonce stops a replay within that window, because the server rejects a nonce it has already seen.</p></div></details>
+<details class="qa"><summary>Are the app ID and API key a public/private key pair?</summary><div><p>No. The app ID is an identifier and the API key is a secret shared by client and server. HMAC is symmetric.</p></div></details>
+<details class="qa"><summary>Which method suits a partner's server calling your API, and which suits a mobile app's user?</summary><div><p>HMAC for the server, which can keep a secret key safe; tokens from a login for the person using the mobile app.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-design-a-secture-web-api-access">“How to design a secure web API access for your website?”</a> (Apr 15, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/flowchart-of-how-slack-decides-to-923">Episode 3</a> (Apr 16, 2022). Diagrams, examples and the simulator drawn for this blog; the simulator computes real HMAC-SHA256 signatures in the browser.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's two flows side by side */
+Flow($('#f-main'),{w:1000,h:540,minw:860,label:'Two ways to authenticate web API calls: token-based on the left, HMAC on the right',
+regions:[{x:15,y:30,w:470,h:490,t:'Token based'},{x:515,y:30,w:470,h:490,t:'HMAC based'}],
+nodes:{tu:{x:50,y:185,k:'user',t:'User'},tc:{x:160,y:185,w:110,k:'app',t:'Client',s:'browser · app'},
+ta:{x:385,y:110,w:160,t:'Auth server',s:'checks password'},tw:{x:385,y:260,w:160,t:'Web server',s:'checks token'},
+tr:{x:385,y:400,w:160,h:56,k:'db',t:'Resource'},
+hc:{x:595,y:110,w:130,k:'app',t:'Client',s:'holds API key'},hs:{x:880,y:110,w:140,t:'Server',s:'issues the keys'},
+ha:{x:595,y:250,w:140,k:'doc',t:'hmac A',s:'signed by the client'},hb:{x:880,y:250,w:140,k:'doc',t:'hmac B',s:'signed by the server'},
+hk:{x:880,y:400,w:140,h:56,k:'db',t:'Stored API key'},cmp:{x:715,y:400,w:120,h:44,k:'dark',t:'A = B ?'}},
+edges:{tu1:{a:'tu',b:'tc'},t1:{a:'tc',b:'ta',t:'password ⇄ token',lx:-46,ly:-14},t3:{a:'tc',b:'tw',t:'token in header',lx:-34,ly:18},t4:{a:'tw',b:'tr',t:'read',lx:22},
+k1:{a:'hc',b:'hs',t:'app ID + API key',ly:-12},s1:{a:'hc',b:'ha',t:'sign',lx:20},r1:{a:'ha',b:'hb',t:'request + hmac A',ly:-12},
+kk:{a:'hk',b:'hb',t:'key',lx:18},ca:{a:'ha',b:'cmp'},cb:{a:'hb',b:'cmp'}},
+notes:[{x:750,y:490,t:'Signed: app ID · URI · content · method · timestamp · nonce',c:'m'},{x:250,y:490,t:'Access is valid until the token expires',c:'m'}],
+steps:[{e:['tu1','t1'],t:'Token 1 · the password goes to the auth server',d:'The user enters a password into the client, and the client sends it to the authentication server.',p:'password'},
+{e:['-t1'],t:'Token 2 · a token with an expiry time',d:'The authentication server checks the credentials and generates a token with an expiry time.',p:'token'},
+{e:['t3','t4'],t:'Token 3 · requests carry the token',d:'The client sends requests for server resources with the token in an HTTP header. The password is not sent again.',p:'token'},
+{e:['-t4','-t3'],t:'Token 4 · the resource comes back',d:'The server returns the resource. This works until the token expires; after that the client needs a new one.',p:'200'},
+{e:['k1','-k1'],t:'HMAC 1 and 2 · two keys',d:'The client asks for API access. The server generates a public app ID and a secret API key. The post calls them the public and private key, but both sides hold the same secret.',p:'keys'},
+{e:['s1'],t:'HMAC 3 · the client signs',d:'The client builds a string from the request\'s attributes and computes hmac A from it with the API key, using a hash function such as SHA-256.',p:'hmac A'},
+{e:['r1'],t:'HMAC 4 · the request carries hmac A',d:'The request goes out with hmac A in an HTTP header. The API key itself never travels.',p:'request'},
+{e:['kk'],t:'HMAC 5 · the server signs too',d:'The server extracts the same attributes from what it received and computes hmac B with the API key it stored.',p:'key'},
+{e:['ca','cb'],t:'HMAC 6 · compare',d:'If any signed attribute changed on the way, or the sender didn\'t have the key, hmac A and hmac B differ.',p:'A = B'},
+{e:['-r1'],t:'HMAC 7 · the resource comes back',d:'They match, so the server returns the requested resource to the client.',p:'200'}],
+cap:'An original diagram of the two flows in the post. Steps 1 to 4 are token based; steps 1 to 7 on the right are HMAC based.'});
+
+/* SHA-256 and HMAC, written out so the lab runs anywhere */
+const SHA=(()=>{
+  const K=[],H0=[];let n=2,c=0;
+  const prime=x=>{for(let d=2;d*d<=x;d++)if(x%d===0)return false;return true};
+  while(c<64){if(prime(n)){if(c<8)H0.push((Math.sqrt(n)%1)*4294967296>>>0);K.push((Math.cbrt(n)%1)*4294967296>>>0);c++}n++}
+  const ror=(x,r)=>(x>>>r)|(x<<(32-r));
+  function hash(bytes){
+    const l=bytes.length,nb=((l+9+63)>>6)<<6,m=new Uint8Array(nb);m.set(bytes);m[l]=0x80;
+    const dv=new DataView(m.buffer);dv.setUint32(nb-4,(l*8)>>>0);dv.setUint32(nb-8,Math.floor(l/536870912));
+    const h=H0.slice(),w=new Uint32Array(64);
+    for(let o=0;o<nb;o+=64){
+      for(let i=0;i<16;i++)w[i]=dv.getUint32(o+i*4);
+      for(let i=16;i<64;i++){const x=w[i-15],y=w[i-2];w[i]=(w[i-16]+(ror(x,7)^ror(x,18)^(x>>>3))+w[i-7]+(ror(y,17)^ror(y,19)^(y>>>10)))>>>0}
+      let [a,b,cc,d,e,f,g,hh]=h;
+      for(let i=0;i<64;i++){const t1=(hh+(ror(e,6)^ror(e,11)^ror(e,25))+((e&f)^(~e&g))+K[i]+w[i])>>>0,t2=((ror(a,2)^ror(a,13)^ror(a,22))+((a&b)^(a&cc)^(b&cc)))>>>0;
+        hh=g;g=f;f=e;e=(d+t1)>>>0;d=cc;cc=b;b=a;a=(t1+t2)>>>0}
+      [a,b,cc,d,e,f,g,hh].forEach((v,i)=>h[i]=(h[i]+v)>>>0)}
+    const out=new Uint8Array(32);h.forEach((v,i)=>new DataView(out.buffer).setUint32(i*4,v));return out}
+  const enc=s=>new TextEncoder().encode(s),hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+  function hmac(key,msg){let k=enc(key);if(k.length>64)k=hash(k);const kp=new Uint8Array(64);kp.set(k);
+    const ip=kp.map(x=>x^0x36),op=kp.map(x=>x^0x5c),mb=enc(msg);
+    const inner=new Uint8Array(64+mb.length);inner.set(ip);inner.set(mb,64);
+    const ih=hash(inner),outer=new Uint8Array(96);outer.set(op);outer.set(ih,64);return hex(hash(outer))}
+  return{sha:s=>hex(hash(enc(s))),hmac}})();
+window.SHA=SHA;
+
+/* HMAC signing lab */
+{
+const STORED={'app-7731':'k9X2-wq81-Lm4t-secret'},WIN=300;
+let now=Math.floor(Date.now()/1000),nonce=mkNonce(),last=null,acc=0,rej=0;const seen=new Map();
+function mkNonce(){const a=new Uint8Array(8);try{crypto.getRandomValues(a)}catch(e){a.forEach((_,i)=>a[i]=Math.random()*256|0)}return[...a].map(x=>x.toString(16).padStart(2,'0')).join('')}
+const iso=t=>new Date(t*1000).toISOString().replace(/\.\d+Z$/,'Z'),hms=t=>iso(t).slice(11,19);
+const sts=r=>[r.m,r.uri,r.app,r.ts,r.nonce,SHA.sha(r.body)].join('\n');
+function draft(){return{m:$('#h-m').value,uri:$('#h-uri').value.trim()||'/',app:$('#h-app').value.trim(),body:$('#h-body').value,ts:iso(now),nonce}}
+function preview(){const r=draft(),s=sts(r);$('#h-sts').textContent=s;$('#h-a').textContent=SHA.hmac($('#h-key').value,s)}
+function ctEq(a,b){if(a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
+function kv(){const live=[...seen.values()].filter(t=>now-t<=WIN).length;
+  $('#h-kv').innerHTML=[[acc,'Accepted'],[rej,'Rejected'],[live,'Nonces remembered'],[hms(now),'Server time, UTC']].map(([v,l])=>`<div><b>${esc(String(v))}</b><span>${l}</span></div>`).join('')}
+function verify(rq,why){
+  for(const [k,t] of seen)if(now-t>WIN)seen.delete(k);
+  const key=STORED[rq.app],tsec=Date.parse(rq.ts)/1000,age=now-tsec;
+  const B=key?SHA.hmac(key,sts(rq)):'';
+  const C=[['App ID is known',key?'ok':'bad',key?`${rq.app} has a stored key`:`no key stored for "${rq.app}"`],
+    ['Timestamp within 5 minutes',null,`sent ${age} s ago`],
+    ['hmac A equals hmac B, compared in constant time',null,''],
+    ['Nonce not seen in the last 5 minutes',null,'']];
+  let fail=key?null:'unknown app ID';
+  if(!fail){const okT=Math.abs(age)<=WIN;C[1][1]=okT?'ok':'bad';if(!okT){fail='timestamp outside the window';C[1][2]=`sent ${Math.round(age/60)} minutes ago`}}
+  if(!fail){const okS=ctEq(rq.sig,B);C[2][1]=okS?'ok':'bad';C[2][2]=okS?'they match':'they differ';if(!okS)fail='signature mismatch'}
+  if(!fail){const okN=!seen.has(rq.nonce);C[3][1]=okN?'ok':'bad';C[3][2]=okN?'stored for 5 minutes':`first used at ${hms(seen.get(rq.nonce))}`;if(!okN)fail='nonce already used (replay)';else seen.set(rq.nonce,now)}
+  C.forEach(c=>{if(!c[1]){c[1]='skip';c[2]='not checked'}});
+  $('#h-rx').textContent=`${rq.m} ${rq.uri}\nX-App-Id: ${rq.app}\nX-Timestamp: ${rq.ts}\nX-Nonce: ${rq.nonce}\nX-Signature: ${rq.sig}\n\n${rq.body}`;
+  $('#h-b').innerHTML=`A ${esc(rq.sig)}\nB ${key?esc(B):'(no stored key)'}`+(key&&C[1][1]==='ok'?`\n<span class="${rq.sig===B?'g':'r'}">${rq.sig===B?'match':'no match'}</span>`:'');
+  $('#h-chk').innerHTML=C.map(([t,s,d])=>`<li class="${s}"><b>${t}</b><span>${esc(d)}</span></li>`).join('');
+  const st=$('#h-st');if(fail){rej++;st.className='st bad';st.textContent='401 · '+fail}else{acc++;st.className='st ok';st.textContent='200 · resource returned'}
+  const lg=$('#h-log');lg.insertAdjacentHTML('afterbegin',`<div><span class="d">${hms(now)}</span> <span class="b">${esc(why)}</span> → ${fail?`<span class="r">401 ${esc(fail)}</span>`:'<span class="g">200 OK</span>'}</div>`);
+  while(lg.children.length>10)lg.lastElementChild.remove();
+  kv()}
+function sign(key){const r=draft();r.sig=SHA.hmac(key,sts(r));return r}
+function fresh(){now+=15;nonce=mkNonce();preview();kv()}
+$('#h-send').addEventListener('click',()=>{const r=sign($('#h-key').value);last=r;verify({...r},`${r.m} ${r.uri}, nonce ${r.nonce.slice(0,6)}…`);fresh()});
+$('#h-tamper').addEventListener('click',()=>{const r=sign($('#h-key').value);last=r;let ch='';
+  const body=/\d/.test(r.body)?r.body.replace(/(\d+)(?!.*\d)/s,m=>{ch=`${m} → ${+m*10}`;return String(+m*10)}):r.body+' ';
+  verify({...r,body},`body changed in transit${ch?' ('+ch+')':''}`);fresh()});
+$('#h-replay').addEventListener('click',()=>{if(!last){$('#h-st').className='st wait';$('#h-st').textContent='Send a request first';return}
+  verify({...last},`replay of nonce ${last.nonce.slice(0,6)}…`);fresh()});
+$('#h-late').addEventListener('click',()=>{if(!last){$('#h-st').className='st wait';$('#h-st').textContent='Send a request first';return}
+  now+=600;verify({...last},`replay 10 minutes later, nonce ${last.nonce.slice(0,6)}…`);fresh()});
+$('#h-wrong').addEventListener('click',()=>{const r=sign('k9X2-wq81-guess-1234');last=r;verify({...r},'signed with a guessed key');fresh()});
+['#h-app','#h-key','#h-m','#h-uri','#h-body'].forEach(s=>$(s).addEventListener('input',preview));
+preview();kv();
+$('#h-log').innerHTML='<div class="d">The server\'s answers appear here.</div>';
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'A shipments API on AWS: Cognito tokens for drivers, HMAC signatures for partner servers',az:'A shipments API on Azure: Entra External ID tokens for drivers, HMAC signatures for partner servers'},
+nodes:{drv:{x:60,y:110,k:'user',any:['Driver','phone app']},
+idp:{x:290,y:110,w:180,k:'svc',aws:['Cognito','user pool','Amazon Cognito'],az:['Entra External ID','customer tenant','Microsoft Entra External ID'],r:'Sign-in and tokens',n:'Issues a short-lived access token and a refresh token.'},
+part:{x:120,y:400,w:170,k:'ext',any:['Partner warehouse','server, holds a key','the partner\'s server']},
+gw:{x:520,y:250,w:180,k:'svc',aws:['API Gateway','HTTP API, JWT authorizer','Amazon API Gateway'],az:['API Management','validate-jwt policy','Azure API Management'],r:'API front door',n:'Driver routes need a valid token; partner routes go on to the HMAC check.'},
+api:{x:770,y:250,w:170,k:'svc',aws:['Lambda','shipments API','the shipments function on AWS Lambda'],az:['Functions','shipments API','the shipments app on Azure Functions'],r:'Shipments service',n:'Also runs the HMAC check, because it covers the body.'},
+db:{x:1000,y:250,w:150,k:'db',aws:['DynamoDB','shipments','Amazon DynamoDB'],az:['Cosmos DB','shipments','Azure Cosmos DB'],r:'Shipment data'},
+sec:{x:700,y:440,w:180,k:'svc',aws:['Secrets Manager','partner keys','AWS Secrets Manager'],az:['Key Vault','partner keys','Azure Key Vault'],r:'Partner API keys',n:'A current and a next key per partner, for rotation.'},
+non:{x:960,y:440,w:170,k:'db',aws:['DynamoDB','nonces, TTL','a DynamoDB nonce table'],az:['Azure Managed Redis','nonces, 10 min expiry','Azure Managed Redis'],r:'Nonce store',n:'One atomic insert-if-absent per request.'}},
+edges:{a1:{a:'drv',b:'idp',t:'sign in',ly:-12},t1:{a:'drv',b:'gw',t:'Bearer token',lx:40,ly:-16},jw:{a:'gw',b:'idp',t:'signing keys',lx:30,ly:-6},
+p1:{a:'part',b:'gw',t:'request + signature',lx:-60,ly:-12},g1:{a:'gw',b:'api',ly:-12},d1:{a:'api',b:'db',ly:-12},
+s1:{a:'api',b:'sec',t:'key',lx:-20},n1:{a:'api',b:'non',t:'nonce',lx:34}},
+steps:[{e:['a1','-a1'],t:'A driver signs in',d:'Ngozi\'s team runs a shipments API for a logistics company. A driver opens the phone app and signs in. The password goes only to {idp}, which returns an access token that expires after about an hour, plus a refresh token.',p:'password'},
+{e:['t1','g1','d1','-d1','-g1','-t1'],t:'Requests carry the token',d:{aws:'The app calls GET /v1/routes/today with the token in the Authorization header. A JWT authorizer on {gw} checks the signature, issuer, audience and expiry before {api} sees the request.',az:'The app calls GET /v1/routes/today with the token in the Authorization header. The validate-jwt policy on {gw} checks the signature, issuer, audience and expiry before {api} sees the request.'},p:'token'},
+{e:['jw'],t:'Checking tokens without a call per request',d:'The gateway fetches {idp}\'s public signing keys once and caches them. Each token is then checked locally, so sign-in traffic and API traffic stay separate.',p:'keys'},
+{e:['a1','-a1'],t:'The token expires',d:'An hour later the app sends the refresh token to {idp} and gets a new access token. The driver isn\'t asked for the password again.',p:'refresh'},
+{e:[],n:['part','sec'],t:'A partner gets an app ID and a key',d:'A partner warehouse wants to post pallet counts from its own server. Ngozi\'s team creates an app ID and a random secret key, stores the key in {sec}, and hands it over once through a secure channel.',p:''},
+{e:['p1','g1'],t:'The partner signs each request',d:'The warehouse\'s server builds the string to sign: method, path, app ID, a timestamp, a nonce and a SHA-256 hash of the body. It computes hmac A with HMAC-SHA256 and its key, and sends it in a header.',p:'hmac A'},
+{e:['s1','-s1'],t:'The service recomputes the signature',d:'{api} looks up the app ID, gets the key from {sec} (cached for a few minutes), computes hmac B over what it received and compares the two in constant time.',p:'key'},
+{e:['n1','-n1'],t:'Replays are rejected',d:{aws:'The timestamp must be within five minutes. Then the nonce is written to {non} with a conditional put that fails if it already exists. TTL clears old nonces later.',az:'The timestamp must be within five minutes. Then the nonce is written to {non} with SET, NX and a 10-minute expiry. If the nonce was already there, the request is a replay.'},p:'nonce'},
+{e:['d1','-d1','-g1','-p1'],t:'Accepted',d:'Every check passed, so the pallet count is written to {db} and the partner gets 201 Created. A copy of the same request sent a minute later fails the nonce check.',p:'201'},
+{e:[],n:['sec'],t:'Rotating a key',d:'Each partner has a current and a next key in {sec}. The service accepts either while the partner switches over, then the old one is deleted. No coordinated cutover is needed.',p:''}],
+extra:[['A real HMAC scheme','AWS Signature Version 4: HMAC-SHA256 over a canonical request','Azure Storage Shared Key: HMAC-SHA256 over a string to sign','Both sign the method, path, selected headers and a date, as the post describes.'],
+['Transport','HTTPS only, enforced at API Gateway','HTTPS only, enforced at API Management','HMAC proves who sent a request; TLS keeps it private.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

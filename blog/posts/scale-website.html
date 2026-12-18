@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to scale a website to support millions of users</title>
+<meta name="description" content="Six steps from one server to services: split the database, add app servers and a load balancer, read replicas, partitioning and caching.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.pipe{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px;align-items:center}
+.pipe span{font:500 13px var(--fm);padding:9px 12px;border:1.5px solid var(--rule-strong);background:#fff;color:var(--muted)}
+.pipe span.on{border-color:var(--blue);background:var(--tint);color:var(--blue-deep)}
+.pipe b{color:var(--muted);font-weight:400}
+</style>
+</head>
+<body data-root="../" data-post="scale-website">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>52</span></nav>
+<h1>How to scale a website to support millions of users</h1>
+<p class="lead">The original post follows a simplified e-commerce site with two services, inventory (product descriptions and stock) and user (registration, login, profiles), from a single server to a service-oriented architecture in six steps. Each step answers the bottleneck the previous one exposed: split off the database, run several app servers, balance the load, separate reads from writes, partition and cache, and finally split into services. This page animates the steps, lets you push traffic through each stage to find what breaks, answers the post's closing question about Amazon's scale, and builds the final design on AWS and Azure.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Bottleneck lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-scale-a-website-to-support">Original post · Mar 29, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="steps"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The six steps</p>
+<h2 id="six" data-toc="Six steps from one server">Six steps from one server</h2>
+<p class="lead">At the start, one application server runs both services and a local database with an inventory table and a user table. Each step below is in the post; the "why" column is the problem that forces it.</p>
+<table class="stack">
+<thead><tr><th>Step</th><th>Change</th><th>Why</th><th>New problem it creates</th></tr></thead>
+<tbody>
+<tr><td><b>1</b></td><td>Put the application and the database on separate servers</td><td>One server can't handle the traffic; app and database fight for CPU, memory and disk</td><td>The single app server is now the limit</td></tr>
+<tr><td><b>2</b></td><td>Deploy a cluster of application servers</td><td>One app server is no longer enough</td><td>Requests have to be spread across the servers</td></tr>
+<tr><td><b>3</b></td><td>Add a load balancer</td><td>Each app server should get an even share of the load</td><td>All servers hit one database</td></tr>
+<tr><td><b>4</b></td><td>Send reads to read replicas, writes to the primary</td><td>The database becomes the bottleneck; most queries are reads</td><td>Replica lag; writes still go to one server</td></tr>
+<tr><td><b>5</b></td><td>Scale the database up or out, and add a cache</td><td>One database can't carry the inventory and user tables together</td><td>Cross-shard queries, cache invalidation</td></tr>
+<tr><td><b>6</b></td><td>Split into services</td><td>The two parts of the business grow and change at different speeds</td><td>Network calls between services, distributed failures</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="db"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Steps 4 and 5</p>
+<h2 id="database" data-toc="When the database is the bottleneck">When the database is the bottleneck</h2>
+<p>App servers are easy to add because they keep no state; any of them can serve any request. The database keeps the state, so it is where scaling gets hard, and the post spends two steps on it.</p>
+<p><b>Step 4, separate reads and writes.</b> Frequent read queries go to read replicas, and the primary handles writes. Because the primary no longer serves reads, its capacity goes to writes, which is why the post says write throughput can be greatly increased. Replicas copy the primary asynchronously, so a read right after a write may not see it; the <a href="read-replicas.html">read replica post</a> covers that.</p>
+<p><b>Step 5, when one database still can't cope</b> with the inventory table and the user table, the post lists three options:</p>
+<ol>
+<li><b>A bigger server.</b> More CPU and RAM for the database. The post calls this vertical partition; it is more often called vertical scaling, or scaling up. It is the simplest option and it has a hard limit: the largest machine you can buy.</li>
+<li><b>Horizontal partition</b> by adding database servers, each holding part of the rows. See the <a href="partitioning.html">partitioning post</a>.</li>
+<li><b>A caching layer</b> to take read requests off the database. See <a href="caching-strategies.html">caching strategies</a>.</li>
+</ol>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Step 6</p>
+<h2 id="services" data-toc="Splitting into services">Splitting into services</h2>
+<p>The last step modularizes the functions into separate services. In the post's final diagram, a load balancer sends traffic to Product and Login front ends, which call an Inventory service and a User service. Each of those has its own cache, its own database and its own read replicas.</p>
+<p>The gain is independence. Inventory can add shards for a sale without touching login. A bug in the user service doesn't take down product pages. Teams deploy on their own schedules.</p>
+<p>The cost is distribution. A page that was one function call is now several network calls, each of which can be slow or fail. That brings timeouts, retries, circuit breakers and tracing. Data that used to be joined in one query now lives in two databases. Step 6 is the right move when the organization and the traffic are big enough to need it, and not before.</p>
+<div class="callout"><span class="label">Stateless first</span><p>Steps 2 and 3 only work if app servers keep no session data in memory. Move sessions to a shared store or a signed token before adding the second server, or users get logged out whenever the load balancer sends them somewhere new.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="bottleneck" data-toc="Bottleneck lab">Bottleneck lab</h2>
+<p class="lead">Turn up the traffic and see which part breaks first at each stage. Then apply the post's next step. Every request makes one database query, 10% of them writes. Capacities are round numbers: an app server handles 1,000 requests a second, a database server 5,000 queries a second, of which at most 1,500 can be writes.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">E-commerce site under load</span><span id="b-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng" for="b-load">Requests per second <b id="b-loadv"></b><input type="range" id="b-load" min="0" max="30" value="8"></label>
+<div class="ctl" id="b-stage"><span class="label">Stage</span><button type="button" class="tb" data-s="0" aria-pressed="true">0 · one server</button><button type="button" class="tb" data-s="1" aria-pressed="false">1</button><button type="button" class="tb" data-s="2" aria-pressed="false">2</button><button type="button" class="tb" data-s="3" aria-pressed="false">3</button><button type="button" class="tb" data-s="4" aria-pressed="false">4</button><button type="button" class="tb" data-s="5" aria-pressed="false">5</button><button type="button" class="tb" data-s="6" aria-pressed="false">6</button></div>
+<div class="pipe" id="b-pipe"></div>
+<div class="bars" id="b-bars"></div>
+<p class="muted" id="b-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="amazon"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="amazon-scale" data-toc="What else at Amazon's scale">What else at Amazon's scale?</h2>
+<p class="lead">The post ends by asking what else an e-commerce site needs at Amazon's scale. Six things the six steps leave out:</p>
+<div class="cols3">
+<div class="card"><span class="label">Edge</span><h3 style="margin-top:0">A CDN</h3><p>Images, scripts and even whole product pages served from locations near shoppers, so most bytes never reach the data center.</p></div>
+<div class="card"><span class="label">Async work</span><h3 style="margin-top:0">Queues</h3><p>Order confirmation, emails, invoices and warehouse updates go through a message queue, so checkout returns quickly and a slow consumer doesn't slow the customer.</p></div>
+<div class="card"><span class="label">Search</span><h3 style="margin-top:0">A search index</h3><p>Product search and filters run on a search engine fed from the inventory database, not on SQL <code>LIKE</code> queries.</p></div>
+<div class="card"><span class="label">Regions</span><h3 style="margin-top:0">Several regions</h3><p>Copies of the stack close to customers, for latency and for surviving the loss of a whole region.</p></div>
+<div class="card"><span class="label">Protection</span><h3 style="margin-top:0">Rate limits and a WAF</h3><p>Bots and abusive clients are stopped at the edge before they use up capacity meant for shoppers.</p></div>
+<div class="card"><span class="label">Visibility</span><h3 style="margin-top:0">Metrics, logs, traces</h3><p>With dozens of services, finding why checkout is slow needs tracing across every call. Autoscaling is driven by the same metrics.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The post's step 6 as managed services, with a CDN in front. Inventory is sharded by product ID; users sit on one primary with read replicas, since they are far fewer writes. On Black Friday morning, Theo opens a product page, logs in and buys the last pair of shoes in his size, while the app tier scales out under him. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Each step maps to a managed service.</b> Step 3 is the load balancer, steps 2 and 3 together are container services with autoscaling, step 4 is the database's reader endpoint, step 5 is the cache plus a sharded database, and step 6 is one container service per business service.</li>
+<li><b>Sharded Postgres on both clouds.</b> Aurora PostgreSQL Limitless Database and Azure Cosmos DB for PostgreSQL (built on Citus) both spread a table across shards by a key you choose, here the product ID, and route each query to the right shard.</li>
+<li><b>Scale on the right signal.</b> The app tier scales on CPU and request count. The database doesn't scale in seconds, so it is sized for the peak ahead of a known event, and the cache absorbs surprises.</li>
+<li><b>Stock is a write, not a cache read.</b> Product pages may show stock from the cache, a few seconds stale. The purchase itself decrements stock on the shard with a conditional update, so the last pair can only be sold once.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Scale in response to a measured bottleneck, one step at a time.</p></div>
+<ol class="steps">
+<li><p>Separate the database from the app server.</p></li>
+<li><p>Make app servers stateless, then run several behind a load balancer.</p></li>
+<li><p>Send reads to replicas and writes to the primary; mind replica lag.</p></li>
+<li><p>Cache hot reads; scale the database up, then out by sharding.</p></li>
+<li><p>Split into services when teams and traffic need independent scaling.</p></li>
+<li><p>Then add a CDN, queues, search, more regions, rate limiting and observability.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why does moving the database to its own server help even before adding app servers?</summary><div><p>The app and the database stop competing for the same CPU, memory and disk, and each machine can be sized for its own job.</p></div></details>
+<details class="qa"><summary>You add a second app server and users start getting logged out at random. Why?</summary><div><p>Sessions were stored in the first server's memory. Requests sent to the other server have no session. Store sessions in a shared cache or use signed tokens.</p></div></details>
+<details class="qa"><summary>How do read replicas increase write throughput?</summary><div><p>They take the read queries off the primary, so all of its capacity can go to writes.</p></div></details>
+<details class="qa"><summary>The post calls adding CPU and RAM to the database "vertical partition". What is it usually called, and what is its limit?</summary><div><p>Vertical scaling, or scaling up. Its limit is the biggest machine available, and it is still a single point of failure.</p></div></details>
+<details class="qa"><summary>Writes reach 20,000 per second and one primary can take 1,500. What do you do?</summary><div><p>Partition horizontally: split the data across shards by a key so each shard takes a share of the writes, about 14 shards or more with headroom.</p></div></details>
+<details class="qa"><summary>Name two costs of moving to microservices.</summary><div><p>Network calls between services that can fail or be slow, so you need timeouts, retries and tracing; and data split across databases, so joins and transactions across services are harder.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-scale-a-website-to-support">“How to scale a website to support millions of users?”</a> (Mar 29, 2022) by Alex Xu, ByteByteGo newsletter. The same text appears in <a href="https://blog.bytebytego.com/p/aws-lamda-http-10-http-11-http-20">Episode 1</a> (Apr 2, 2022). Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's final architecture, built up step by step */
+Flow($('#f-main'),{w:1120,h:540,minw:860,label:'The e-commerce site after six scaling steps: load balancer, front ends, inventory and user services, caches, partitioned databases and read replicas',
+regions:[{x:340,y:60,w:390,h:430,t:'Services'}],
+nodes:{users:{x:60,y:275,k:'user',t:'Users'},
+lb:{x:215,y:275,w:140,t:'Load balancer'},
+product:{x:430,y:150,w:130,k:'app',t:'Product',s:'× N'},login:{x:430,y:400,w:130,k:'app',t:'Login',s:'× N'},
+inv:{x:635,y:150,w:150,t:'Inventory',s:'service'},usr:{x:635,y:400,w:150,t:'User',s:'service'},
+icache:{x:830,y:70,w:120,t:'Cache'},ucache:{x:830,y:320,w:120,t:'Cache'},
+idb:{x:860,y:200,w:170,k:'db',t:'Inventory DB',s:'shards A, B'},udb:{x:860,y:450,w:170,k:'db',t:'User DB',s:'shards A, B'},
+irep:{x:1040,y:200,w:120,k:'db',t:'Read',s:'replica'},urep:{x:1040,y:450,w:120,k:'db',t:'Read',s:'replica'}},
+edges:{u1:{a:'users',b:'lb'},l1:{a:'lb',b:'product'},l2:{a:'lb',b:'login'},
+p1:{a:'product',b:'inv'},p2:{a:'product',b:'usr'},g1:{a:'login',b:'usr'},
+i1:{a:'inv',b:'icache',t:'read',lx:-6,ly:-12},i2:{a:'inv',b:'idb',t:'write',ly:16},s1:{a:'usr',b:'ucache',t:'read',lx:-6,ly:-12},s2:{a:'usr',b:'udb',t:'write',ly:16},
+ir:{a:'idb',b:'irep',t:'copy',ly:-14},ur:{a:'udb',b:'urep',t:'copy',ly:-14},ic:{a:'irep',b:'icache',t:'fill',lx:24},uc:{a:'urep',b:'ucache',t:'fill',lx:24}},
+steps:[{e:[],n:['inv','usr','idb','udb'],t:'At first: one server',d:'The inventory service, the user service and a local database with an inventory table and a user table all run on one application server.'},
+{e:['i2','s2'],t:'Step 1: split off the database',d:'One server can\'t handle the traffic, so the application server and the database server are put on separate machines.',p:'SQL'},
+{e:[],n:['product','login','inv','usr'],t:'Step 2: a cluster of app servers',d:'A single application server is no longer enough, so the business deploys a cluster of them.'},
+{e:['u1','l1','l2'],t:'Step 3: a load balancer',d:'Incoming requests now have to be routed to many application servers. The load balancer gives each an even share.',p:'req'},
+{e:['ir','ur'],t:'Step 4: separate reads and writes',d:'The database becomes the bottleneck. Frequent reads go to read replicas, leaving the primary\'s capacity for writes.',p:'copy'},
+{e:['i1','s1','ic','uc'],t:'Step 5: partition and cache',d:'One database can\'t carry both tables. Each is split across servers (shards A and B), and a cache takes read requests off the databases.',p:'hit'},
+{e:['p1','p2','g1'],t:'Step 6: services',d:'The functions are split into services: Product and Login front ends call the Inventory and User services, each with its own cache and databases.',p:'call'},
+{e:['u1','l1','p1','i1','-i1','p2','s1','-s1'],t:'One product page, end to end',d:'A request passes the load balancer to a Product server, which asks Inventory for stock (from its cache) and User for the shopper\'s profile (from its cache). Neither database is touched.',p:'GET'}],
+cap:'The post\'s final diagram (step 6), with each earlier step lit as it is introduced.'});
+
+/* bottleneck lab */
+{
+let stage=0;
+const loadOf=v=>{const x=100*Math.pow(2000,v/30);const m=Math.pow(10,Math.floor(Math.log10(x)));return Math.round(x/m*2)/2*m};
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const STEP={server:'Step 1: move the database to its own server.',app:'Step 2: run a cluster of app servers.',uneven:'Step 3: add a load balancer so each server gets an even share.',db:'Step 4: send reads to read replicas and writes to the primary.',primary:'Step 5: partition the database and add a cache.',replicas:'Step 5: add a cache to take reads off the replicas.',shards:'Step 6: split into services, each with its own partitioned database.',max:'Beyond this page: more shards per service, more regions.'};
+function model(L){const W=0.1*L,Rd=0.9*L,C=[];let pipe=['Users'];const app=n=>Math.max(2,Math.ceil(L/800));
+  if(stage===0){C.push(['Server (app + DB)',L/600,'server']);pipe.push('One server: app + DB')}
+  else if(stage<=3){
+    if(stage===1){C.push(['App server',L/1000,'app']);pipe.push('App server')}
+    else if(stage===2){C.push(['Busiest app server (40%)',0.4*L/1000,'uneven']);pipe.push('App servers × 4, uneven')}
+    else{const n=app();C.push([`App servers × ${n}`,L/(n*1000),'app']);pipe.push('Load balancer',`App × ${n}`)}
+    C.push(['Database',Math.max(L/5000,W/1500),'db']);pipe.push('Database')}
+  else if(stage===4){const n=app(),R=Math.min(5,Math.max(1,Math.ceil(Rd/4000)));C.push([`App servers × ${n}`,L/(n*1000),'app'],['Primary (writes)',W/1500,'primary'],[`Read replicas × ${R}`,Rd/(R*5000),'replicas']);pipe.push('Load balancer',`App × ${n}`,'Primary: writes',`Replicas × ${R}: reads`)}
+  else if(stage===5){const n=app(),hit=0.8,dbR=Rd*(1-hit),S=Math.min(4,Math.max(1,Math.ceil(W/1200))),R=Math.min(5,Math.max(1,Math.ceil(dbR/4000))),K=Math.max(1,Math.ceil(Rd/80000));
+    C.push([`App servers × ${n}`,L/(n*1000),'app'],[`Cache × ${K}`,Rd/(K*100000),'max'],[`Shards × ${S} (writes)`,W/(S*1500),'shards'],[`Read replicas × ${R}`,dbR/(R*5000),'replicas']);pipe.push('Load balancer',`App × ${n}`,`Cache × ${K}, 80% hits`,`Shards × ${S}`,`Replicas × ${R}`)}
+  else{const n=app(),Wi=0.07*L,Wu=0.03*L,Si=Math.min(16,Math.max(1,Math.ceil(Wi/1200))),Su=Math.min(16,Math.max(1,Math.ceil(Wu/1200))),Ri=Math.min(8,Math.max(1,Math.ceil(0.63*L*0.2/4000))),Ru=Math.min(8,Math.max(1,Math.ceil(0.27*L*0.2/4000)));
+    C.push([`Front ends × ${n}`,L/(n*1000),'app'],[`Inventory shards × ${Si}`,Wi/(Si*1500),'max'],[`Inventory replicas × ${Ri}`,0.63*L*0.2/(Ri*5000),'max'],[`User shards × ${Su}`,Wu/(Su*1500),'max'],[`User replicas × ${Ru}`,0.27*L*0.2/(Ru*5000),'max']);
+    pipe.push('Load balancer',`Product, Login × ${n}`,`Inventory: cache, ${Si} shards, ${Ri} replicas`,`User: cache, ${Su} shards, ${Ru} replicas`)}
+  return{C,pipe}}
+function run(){const L=loadOf(+$('#b-load').value);$('#b-loadv').textContent=fmt(L)+' requests/s';
+  const {C,pipe}=model(L),worst=C.reduce((a,b)=>b[1]>a[1]?b:a);
+  $('#b-pipe').innerHTML=pipe.map((p,i)=>`<span class="on">${esc(p)}</span>`).join('<b>→</b>');
+  $('#b-bars').innerHTML=C.map(([n,u])=>`<div class="row"><span>${esc(n)}</span><span class="tr"><span class="fill ${u>1?'r':u>.8?'y':'g'}" style="width:${Math.min(100,u*100)}%"></span></span><span class="v">${Math.round(u*100)}%</span></div>`).join('');
+  const st=$('#b-st');st.className='st '+(worst[1]>1?'bad':worst[1]>.8?'wait':'ok');st.textContent=worst[1]>1?`${worst[0]} overloaded`:worst[1]>.8?`${worst[0]} near its limit`:'All parts under 80%';
+  $('#b-note').textContent=worst[1]>.8?`Bottleneck: ${worst[0]}. Next: ${STEP[worst[2]]}`:'Healthy. Push the traffic up to find the next bottleneck.'}
+$('#b-stage').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;$$('#b-stage .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));stage=+b.dataset.s;run()});
+$('#b-load').addEventListener('input',run);run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1160,h:500,minw:920,label:{aws:'The post\'s step 6 on AWS: CloudFront, ALB, ECS services, ElastiCache and Aurora',az:'The post\'s step 6 on Azure: Front Door, Application Gateway, Container Apps, Azure Managed Redis and PostgreSQL'},
+nodes:{theo:{x:60,y:260,k:'user',any:['Theo','shopper']},
+cdn:{x:225,y:260,w:150,k:'svc',aws:['CloudFront + WAF','edge','Amazon CloudFront with AWS WAF'],az:['Front Door + WAF','edge','Azure Front Door with a WAF policy'],r:'CDN and protection',n:'Serves images and scripts; blocks bots.'},
+lb:{x:410,y:260,w:150,k:'svc',aws:['ALB','path routing','Application Load Balancer'],az:['App Gateway','path routing','Azure Application Gateway'],r:'Load balancer (step 3)',n:'Routes /products and /login to their services.'},
+prod:{x:620,y:140,w:180,k:'svc',aws:['Product, Inventory','ECS, autoscaled','Amazon ECS services with Service Auto Scaling'],az:['Product, Inventory','Container Apps','Azure Container Apps with scale rules'],r:'Services (steps 2 and 6)',n:'Stateless tasks; scale on CPU and requests.'},
+user:{x:620,y:380,w:180,k:'svc',aws:['Login, User','ECS, autoscaled','Amazon ECS services (Login, User)'],az:['Login, User','Container Apps','Azure Container Apps (Login, User)']},
+cache:{x:840,y:260,w:150,k:'db',aws:['Caches','Valkey','Amazon ElastiCache for Valkey'],az:['Caches','Redis','Azure Managed Redis'],r:'Cache (step 5)',n:'One logical cache per service.'},
+q:{x:840,y:50,w:150,k:'queue',aws:['Order events','SQS','Amazon SQS'],az:['Order events','Service Bus','Azure Service Bus'],r:'Async work',n:'Emails, invoices and the warehouse read from here.'},
+invdb:{x:1060,y:140,w:170,k:'db',aws:['Inventory DB','sharded by product','Aurora PostgreSQL Limitless Database'],az:['Inventory DB','sharded by product','Azure Cosmos DB for PostgreSQL'],r:'Partitioned database (step 5)',n:'Each product ID lives on one shard.'},
+userdb:{x:1060,y:380,w:170,k:'db',aws:['User DB','writer + readers','Aurora PostgreSQL with Aurora Replicas'],az:['User DB','primary + replicas','Azure Database for PostgreSQL flexible server with read replicas'],r:'Read replicas (step 4)',n:'Logins write; profiles read from replicas.'}},
+edges:{t1:{a:'theo',b:'cdn',ly:-14,t:'GET'},c1:{a:'cdn',b:'lb'},l1:{a:'lb',b:'prod',t:'/products',lx:-30,ly:-6},l2:{a:'lb',b:'user',t:'/login',lx:-26,ly:6},
+p1:{a:'prod',b:'cache',lx:20,ly:-8,t:'stock'},u1:{a:'user',b:'cache',t:'session',lx:20,ly:8},p2:{a:'prod',b:'invdb',t:'UPDATE stock',ly:-14},u2:{a:'user',b:'userdb',t:'SELECT',ly:-14},p3:{a:'prod',b:'q',t:'order placed',lx:-10,ly:-10}},
+steps:[{e:['t1','c1','l1'],t:'Theo opens a product page',d:'Images, scripts and the page shell come from {cdn}. The API call for the product goes to the {lb}, which routes /products to the {prod}.',p:'GET'},
+{e:['p1','-p1'],t:'Stock from the cache',d:'The Inventory service reads product 8812 and its stock count from the {cache}: a hit, a few seconds old, good enough for a product page.',p:'hit'},
+{e:['l2','u1','u2'],t:'Theo logs in',d:'The Login service checks his password against the {userdb} writer and stores a session in the cache. His profile page later reads from a replica.',p:'login'},
+{e:['l1','p2','-p2'],t:'He buys the last pair',d:'The purchase is a write, not a cache read. The service decrements stock on the shard that owns product 8812, with a condition that stock is above zero. One row updated: the shoes are his. The cached stock is deleted.',p:'qty-1'},
+{e:['p3'],t:'The rest happens later',d:'An order-placed event goes to {q}. The confirmation email, the invoice and the warehouse pick list are handled by consumers, so Theo\'s checkout returns at once.',p:'event'},
+{e:[],n:['prod','user'],t:'Black Friday traffic',d:'Average CPU across the Product tasks passes 60%, and autoscaling adds tasks within minutes. The load balancer starts sending them traffic as soon as they pass health checks. The databases were sized for the peak in advance.'}],
+extra:[['Search','Amazon OpenSearch Service','Azure AI Search','Product search, fed from the inventory database.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System design notes</title>
+<meta name="claude:search" content="A blog of 73 illustrated system design explainers on payments, trading, maps, monitoring, networking, storage, caching and security, each with an AWS and Azure build. Each post has an animated step-by-step architecture diagram, interactive simulators and calculators, commands, interview checklists and quiz questions. Blue and white editorial design with a sidebar listing every post.">
+<meta name="description" content="Animated system design walkthroughs based on ByteByteGo newsletter posts, each with an AWS and Azure build and an end-to-end example.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/blog.css">
+</head>
+<body data-root="">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in">
+<button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button>
+<a class="brand" href="index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a>
+<nav class="nav-links" aria-label="Primary"><a href="#posts">Posts</a><a href="posts/payment-system.html">Start reading</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav>
+</div><div class="prog"></div></header>
+
+<div class="shell">
+<aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+<header class="ix-hero blue">
+<p class="eyebrow"><span class="tri"></span>Blog · System design, animated</p>
+<h1>System design walkthroughs, with AWS and Azure builds</h1>
+<p class="lead">Each post is based on one or two ByteByteGo newsletter posts by Alex Xu, links to them, and keeps their examples. Around that: an animated diagram you can step through, simulators, the same design built on AWS and on Azure with an end-to-end example, and interview questions.</p>
+<div class="stats" id="ixstats"></div>
+<div class="filters" id="filters" role="group" aria-label="Filter by topic"></div>
+</header>
+
+<section class="sec" id="posts" style="padding-top:clamp(28px,3vw,44px)">
+<div id="grid"></div>
+</section>
+
+<section class="sec soft">
+<div class="in cols">
+<div>
+<p class="eyebrow"><span class="tri"></span>How to read these</p>
+<h2>How each post is laid out</h2>
+<p class="lead">Start with the animated diagram at the top, then work down.</p>
+</div>
+<ol class="steps">
+<li><p><b>The animated walkthrough.</b> Press Play, or step through it. Each step lights up the components and connections involved and sends a request across the diagram.</p></li>
+<li><p><b>Requirements and numbers.</b> What the system must do, and back-of-the-envelope estimates that size it.</p></li>
+<li><p><b>The original post's points.</b> Each component explained, following the post: why it exists, how it works, what breaks.</p></li>
+<li><p><b>Simulators.</b> Change the inputs and watch the system respond.</p></li>
+<li><p><b>AWS and Azure build.</b> The design mapped to services on each cloud, with a table of which service plays which part and a worked example that follows one request or one user from start to finish.</p></li>
+<li><p><b>Interview checklist.</b> The points to cover if the topic comes up.</p></li>
+<li><p><b>Check yourself.</b> Questions with worked answers.</p></li>
+</ol>
+</div>
+</section>
+
+<footer class="foot-base"><span>Topics follow the <a href="https://blog.bytebytego.com/">ByteByteGo newsletter</a> (Alex Xu). Diagrams, simulators and text written for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main>
+</div>
+<script src="assets/posts.js"></script>
+<script src="assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc,href,num,cardArt}=B;
+const total=POSTS.reduce((a,p)=>a+p.m,0);
+$('#ixstats').innerHTML=[[POSTS.length,'Posts'],[CATS.length,'Topics'],[Math.round(total/60)+' h','Of reading'],[POSTS.length+'+','Animated walkthroughs']].map(([b,s])=>`<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
+let cat='All';
+$('#filters').innerHTML=['All',...CATS].map(c=>`<button type="button" class="filter" data-c="${esc(c)}" aria-pressed="${c==='All'}">${esc(c)} <span>${c==='All'?POSTS.length:POSTS.filter(p=>p.c===c).length}</span></button>`).join('');
+const card=(p,feat)=>{const i=POSTS.indexOf(p);return `<a class="post${feat?' feature':''}" href="${href(p.s)}"><span class="post-art">${cardArt(p.a,feat)}</span><span class="post-body"><span class="post-meta"><span class="post-no">${num(i)}</span><span class="post-tag">${esc(p.c)}</span></span><span class="post-title">${esc(p.t)}</span><span class="post-desc">${esc(p.d)}</span><span class="post-foot"><span>${p.m} min read · animated</span><span class="post-go">Read <span class="arr">↗</span></span></span></span></a>`};
+function draw(){
+  const cs=cat==='All'?CATS:[cat];
+  $('#grid').innerHTML=cs.map((c,ci)=>{const ps=POSTS.filter(p=>p.c===c);return `<div class="cat-h"${ci===0?' style="margin-top:0"':''}><h2>${esc(c)}</h2><span class="label">${ps.length} post${ps.length>1?'s':''}</span></div><div class="post-grid">${ps.map((p,j)=>card(p,j===0&&cat==='All'&&ci===0)).join('')}</div>`}).join('');
+  $$('#filters .filter').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.c===cat)));
+}
+$('#filters').addEventListener('click',e=>{const b=e.target.closest('.filter');if(!b)return;cat=b.dataset.c;draw()});
+draw();
+}
+</script>
+</body>
+</html>

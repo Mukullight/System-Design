@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retries and idempotency: never charge twice</title>
+<meta name="description" content="Why payments fail mid-flight, how to retry with backoff and jitter, and how idempotency keys stop double charges.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="double-payment">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>03</span></nav>
+<h1>Retries and idempotency: never charge twice</h1>
+<p class="lead">Charging a customer twice is one of the most serious bugs a payment system can have. The original post splits "execute the payment exactly once" into two halves: at least once, which you get by retrying, and at most once, which you get with an idempotency key. The diagram uses its example: a $10 payment that fails three times on a poor network and goes through on the fourth try.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Retry storm and race simulators</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-avoid-double-payment">Original post · Jan 4, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="duplicates" data-toc="Where duplicates come from">Where duplicates come from</h2>
+<div class="cols">
+<div class="prose">
+<p>When a request times out, there are three possibilities: it never arrived, it arrived and failed, or it <b>succeeded and only the response was lost</b>. From the client's side they look identical. If the client gives up, a payment that did go through is lost. If it retries blindly, the buyer may be charged twice.</p>
+<p>So the rule for payments is: <b>retry until you know</b>, and make the receiver <b>idempotent</b>, so that processing the same request twice has the same effect as processing it once.</p>
+</div>
+<div class="tw"><table class="stack"><thead><tr><th>Source of the duplicate</th><th>Example</th></tr></thead><tbody>
+<tr><td>The user</td><td>Double-clicks Pay, or refreshes the confirmation page</td></tr>
+<tr><td>The client</td><td>Mobile app retries after a 30-second timeout</td></tr>
+<tr><td>Infrastructure</td><td>Load balancer or gateway retries an upstream request</td></tr>
+<tr><td>Message queues</td><td>At-least-once delivery redelivers after a consumer crash</td></tr>
+<tr><td>Partners</td><td>PSP webhooks retried until acknowledged</td></tr>
+<tr><td>Operators</td><td>A batch job re-run after a partial failure</td></tr>
+</tbody></table></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="retry"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Retry strategies</p>
+<h2 id="strategies" data-toc="Retry strategies">Retry strategies</h2>
+<div class="cols3">
+<div class="card"><span class="label">Immediate</span><p>Retry at once. Fine for a single dropped packet, terrible during an outage: every client hammers the recovering service.</p></div>
+<div class="card"><span class="label">Fixed interval</span><p>Wait the same time between attempts, say 1 second. Simple, but clients that failed together retry together.</p></div>
+<div class="card"><span class="label">Incremental</span><p>Wait 1 s, 2 s, 3 s… Gentler, still synchronized.</p></div>
+<div class="card"><span class="label">Exponential backoff</span><p>Double the wait each time: 1, 2, 4, 8 s, up to a cap. The standard, but it still produces synchronized waves.</p></div>
+<div class="card"><span class="label">Exponential + jitter</span><p>Pick a random wait between 0 and the exponential value. Spreads retries out and is what AWS, Google and Stripe recommend.</p></div>
+<div class="card"><span class="label">Cancel</span><p>Give up after N attempts or on a non-retryable error, then park the request in a dead-letter queue for a human or a later job.</p></div>
+</div>
+<h3>See the retry storm</h3>
+<p class="prose">A dependency is down for a few seconds and every client fails at once. Each one retries on its schedule. Watch the load spike when the dependency comes back, then add jitter.</p>
+<div class="sim" id="rs">
+<div class="sim-h"><span class="label">Retry storm · requests per half second</span><span class="label" id="rs-sum"></span></div>
+<div class="sim-b">
+<div class="ctl" id="rs-strat" role="group" aria-label="Strategy">
+<button type="button" class="tb" data-s="imm">Immediate</button><button type="button" class="tb" data-s="fix">Fixed</button><button type="button" class="tb" data-s="inc">Incremental</button><button type="button" class="tb" data-s="exp">Exponential</button><button type="button" class="tb" data-s="jit">Exponential + jitter</button>
+</div>
+<div class="cols3">
+<label class="rng" for="rs-n">Clients <b id="rs-nv"></b><input type="range" id="rs-n" min="10" max="400" step="10" value="200"></label>
+<label class="rng" for="rs-o">Outage length <b id="rs-ov"></b><input type="range" id="rs-o" min="1" max="20" value="6"></label>
+<label class="rng" for="rs-b">Base delay <b id="rs-bv"></b><input type="range" id="rs-b" min="100" max="2000" step="100" value="500"></label>
+</div>
+<div id="rs-chart" style="display:flex;align-items:flex-end;gap:1px;height:180px;border-bottom:1px solid var(--ink);position:relative" aria-label="Requests per half second"></div>
+<div style="display:flex;justify-content:space-between" class="label"><span>0 s</span><span id="rs-mid"></span><span>30 s</span></div>
+<div class="kv" id="rs-kv"></div>
+</div>
+</div>
+<div class="cols">
+<div>
+<h3>Retry only what can succeed</h3>
+<div class="tw"><table class="stack"><thead><tr><th>Retry</th><th>Don't retry</th></tr></thead><tbody>
+<tr><td>Timeouts, connection resets</td><td>400 Bad Request</td></tr>
+<tr><td>429 Too Many Requests (respect <code>Retry-After</code>)</td><td>401, 403: credentials won't fix themselves</td></tr>
+<tr><td>500, 502, 503, 504</td><td>402 or a card decline: insufficient funds</td></tr>
+<tr><td>PSP "processing" or "try again" codes</td><td>409 conflict, 422 validation errors</td></tr>
+</tbody></table></div>
+</div>
+<div>
+<h3>Bound the damage</h3>
+<ul class="prose">
+<li><b>Cap the attempts</b> (say 5) and the delay (say 30 s).</li>
+<li><b>Budget retries</b>: no more than 10% extra traffic from retries, so a failure can't triple load.</li>
+<li><b>Circuit breaker</b>: after many failures, stop calling for a cool-down period and fail fast, or route to a backup PSP.</li>
+<li><b>Dead-letter queue</b>: exhausted payments go somewhere visible, never silently dropped.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="idempotency"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Idempotency</p>
+<h2 id="idem-keys" data-toc="Idempotency keys">Idempotency keys</h2>
+<div class="cols">
+<div class="prose">
+<p>An operation is <b>idempotent</b> if doing it twice has the same effect as doing it once. <code>SET balance = 100</code> is idempotent; <code>balance = balance + 100</code> is not. Charging a card is not, so we make it idempotent from the outside:</p>
+<ol class="steps">
+<li><p>The <b>client generates a unique key</b> (a UUID) per payment attempt intent, before the first try, and sends it as an <code>Idempotency-Key</code> header.</p></li>
+<li><p>The server <b>claims the key atomically</b>: a unique-constraint insert or Redis <code>SET NX</code>. Only one request can win.</p></li>
+<li><p>The winner processes the payment, forwarding the key to the PSP, and <b>stores the response</b> under the key.</p></li>
+<li><p>Any repeat with the same key gets the <b>stored response</b>. If the first is still running, it gets 409 "in progress" and retries later.</p></li>
+</ol>
+</div>
+<div>
+<div class="tw"><table class="stack"><thead><tr><th>HTTP method</th><th>Idempotent?</th><th>Note</th></tr></thead><tbody>
+<tr><td>GET, HEAD</td><td>Yes</td><td>Read-only</td></tr>
+<tr><td>PUT</td><td>Yes</td><td>Replaces a resource with the same content</td></tr>
+<tr><td>DELETE</td><td>Yes</td><td>Second delete finds nothing; effect unchanged</td></tr>
+<tr><td>POST</td><td><b>No</b></td><td>Creates something new each time, which is why payments need keys</td></tr>
+<tr><td>PATCH</td><td>Depends</td><td>"Set x=5" is; "increment x" isn't</td></tr>
+</tbody></table></div>
+<div class="callout"><span class="label">Fingerprint the request</span><p>Store a hash of the request body with the key. A reused key with a <em>different</em> body is a client bug: reject it with 422 instead of returning the wrong stored result.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="race"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="race-lab" data-toc="Race lab">Two requests with the same key at once</h2>
+<p class="lead">A double-click sends two identical requests within milliseconds. Pick how the server checks the key, then fire both and watch the interleaving.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Race lab</span><span id="rc-out"></span></div>
+<div class="sim-b">
+<div class="ctl" id="rc-strat" role="group" aria-label="Key check">
+<button type="button" class="tb" data-s="none">No key check</button><button type="button" class="tb" data-s="check">Check, then insert</button><button type="button" class="tb" data-s="atomic">Atomic insert (unique constraint)</button>
+<span class="gap"></span><button type="button" class="tb pri" id="rc-go">Fire both requests</button>
+</div>
+<div class="tw"><table id="rc-tab"><thead><tr><th>Time</th><th>Request A · key 7f3a</th><th>Request B · key 7f3a</th></tr></thead><tbody></tbody></table></div>
+</div>
+</div>
+<div class="callout warn"><span class="label">The classic bug</span><p>"Check if the key exists, and if not, insert it" is two operations. Between them, the other request can run the same check. Only an atomic claim (a unique index, <code>INSERT … ON CONFLICT DO NOTHING</code>, or <code>SET key value NX</code>) closes the gap.</p></div>
+</div></section>
+
+<section class="sec" id="implementation"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Implementation</p>
+<h2 id="code" data-toc="Implementation">Implementation</h2>
+<div class="cols">
+<div>
+<h4 style="margin-top:0">Postgres</h4>
+<pre class="code"><span class="k">CREATE TABLE</span> idempotency_keys (
+  key          <span class="k">text PRIMARY KEY</span>,
+  request_hash <span class="k">text NOT NULL</span>,
+  status       <span class="k">text NOT NULL</span>,   <span class="c">-- processing | done</span>
+  response     <span class="k">jsonb</span>,
+  created_at   <span class="k">timestamptz DEFAULT</span> now()
+);
+
+<span class="c">-- claim the key: exactly one request gets a row back</span>
+<span class="k">INSERT INTO</span> idempotency_keys (key, request_hash, status)
+<span class="k">VALUES</span> (<span class="s">'7f3a…'</span>, <span class="s">'sha256:…'</span>, <span class="s">'processing'</span>)
+<span class="k">ON CONFLICT</span> (key) <span class="k">DO NOTHING</span>
+<span class="k">RETURNING</span> key;</pre>
+<h4>Redis</h4>
+<pre class="code"><span class="c"># returns OK for the first caller, nil for every duplicate</span>
+SET idem:7f3a <span class="s">"processing"</span> NX EX 86400</pre>
+</div>
+<div>
+<h4 style="margin-top:0">Handler</h4>
+<pre class="code"><span class="k">def</span> create_payment(req):
+    key = req.headers[<span class="s">"Idempotency-Key"</span>]
+    row = claim(key, sha256(req.body))
+    <span class="k">if not</span> row:                       <span class="c"># someone has it</span>
+        prev = load(key)
+        <span class="k">if</span> prev.request_hash != sha256(req.body):
+            <span class="k">return</span> 422                   <span class="c"># key reused, different body</span>
+        <span class="k">if</span> prev.status == <span class="s">"processing"</span>:
+            <span class="k">return</span> 409                   <span class="c"># retry later</span>
+        <span class="k">return</span> prev.response            <span class="c"># replay the answer</span>
+    result = psp.charge(req.amount,
+                        idempotency_key=key)  <span class="c"># forward it!</span>
+    save(key, status=<span class="s">"done"</span>, response=result)
+    <span class="k">return</span> result</pre>
+<p class="muted">Keys expire after 24 hours or so: long enough to cover every client retry, short enough to keep the table small.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="exactly-once"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Exactly once</p>
+<h2 id="eo" data-toc="Exactly-once, honestly">Exactly once = at least once + at most once</h2>
+<p>No network protocol delivers a message exactly once. Systems that claim exactly-once <b>effects</b> combine two weaker guarantees:</p>
+<ul>
+<li><b>At-least-once delivery</b>: the sender retries until it gets an acknowledgement. Nothing is lost; duplicates are possible.</li>
+<li><b>Idempotent processing</b>: the receiver remembers what it has done (by key, event ID or sequence number) and ignores repeats.</li>
+</ul>
+<p>The same recipe applies inside your system: Kafka consumers keep a table of processed event IDs, webhook handlers dedupe on the PSP's event ID, and ledger writers use a unique constraint on (payment_order_id, entry_type).</p>
+</div>
+<div>
+<h3 style="margin-top:0">Common mistakes</h3>
+<ol class="steps">
+<li><p><b>Generating the key on the server</b> per request. Every retry gets a new key, so nothing is deduplicated.</p></li>
+<li><p><b>Not forwarding the key to the PSP.</b> Your side dedupes, the PSP's doesn't, and a retry after a lost response charges twice.</p></li>
+<li><p><b>Saving the key after the charge.</b> A crash in between leaves no record, and the retry charges again.</p></li>
+<li><p><b>One key for many payments.</b> A shopping session ID reused across two purchases silently drops the second one.</p></li>
+<li><p><b>Deduping requests but not webhooks</b> or queue messages.</p></li>
+</ol>
+</div>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The same $10 payment, deployed with managed services. The client and server retry with backoff, a key-value store with TTL holds the idempotency keys, and the PSP gets the key too. The last two steps cover duplicate webhooks and requests that never succeed.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Claim the key with one conditional write.</b> On DynamoDB that is <code>PutItem</code> with <code>attribute_not_exists(pk)</code>; on Cosmos DB, creating an item whose id already exists returns 409. A read followed by a write leaves a gap where two requests both win.</li>
+<li><b>The PSP has its own header.</b> Stripe takes <code>Idempotency-Key</code>; PayPal's REST API takes <code>PayPal-Request-Id</code>. Pass your key through so a retry from your server is safe too.</li>
+<li><b>Gateways should not retry POSTs.</b> Leave retries to the client and to the function that calls the PSP, both of which know the key.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">"Retry with exponential backoff and jitter, idempotency key generated by the client, claimed atomically, forwarded to the PSP, response replayed."</p></div>
+<ol class="steps">
+<li><p>Explain why a timeout means "unknown", not "failed".</p></li>
+<li><p>Classify errors as retryable or not; cap attempts; dead-letter the rest.</p></li>
+<li><p>Describe the key lifecycle: generate, claim, process, store, replay, expire.</p></li>
+<li><p>Mention the concurrent-duplicate race and the unique constraint that fixes it.</p></li>
+<li><p>Extend the idea to webhooks and queue consumers.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why add jitter if exponential backoff already spreads retries out?</summary><div><p>Backoff spreads one client's attempts over time, but clients that failed together still retry together: all at 1 s, all at 2 s, all at 4 s. Each wave can knock the dependency over again. Random jitter de-synchronizes them so load arrives smoothly.</p></div></details>
+<details class="qa"><summary>Who should generate the idempotency key, and when?</summary><div><p>The client, once per payment intent, before the first attempt, and it must reuse the same key for every retry of that intent. Server-generated keys change on each request and deduplicate nothing.</p></div></details>
+<details class="qa"><summary>The same key arrives while the first request is still processing. What do you return?</summary><div><p>A 409 Conflict (or 425/429-style "try later"), not a second charge and not an empty success. The client retries with backoff and gets the stored response once the first request finishes.</p></div></details>
+<details class="qa"><summary>Is PUT /orders/42 {"status":"paid"} idempotent? Is POST /orders/42/pay?</summary><div><p>The PUT is: applying it twice leaves the same state. The POST is not by HTTP semantics, so it needs an idempotency key or a server-side check that the order is already paid.</p></div></details>
+<details class="qa"><summary>How long should idempotency keys live?</summary><div><p>Longer than the longest retry window of any client, including humans re-submitting forms: typically 24 hours to 7 days. After that, delete them to keep the store small; reconciliation catches anything older.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-avoid-double-payment">“How to avoid double payment?”</a> (Jan 4, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:470,minw:760,label:'Idempotency key flow',
+regions:[{x:250,y:40,w:350,h:420,t:'Payment service'}],
+nodes:{client:{x:110,y:150,w:170,h:64,k:'app',t:'Client app'},svc:{x:425,y:150,w:180,h:56,k:'svc',t:'Payments API'},store:{x:425,y:360,w:190,h:70,k:'db',t:'Idempotency store',s:'key → response'},psp:{x:830,y:150,w:180,h:64,k:'ext',t:'PSP'}},
+edges:{r1:{a:'client',b:'svc',o:12,ly:16,t:'POST /pay  key 7f3a'},r2:{a:'svc',b:'client',o:12,ly:-16,t:'response'},
+k1:{a:'svc',b:'store',o:12,lx:-62,t:'claim / save'},k2:{a:'store',b:'svc',o:12,lx:48,t:'new | seen'},
+p1:{a:'svc',b:'psp',o:12,ly:16,t:'charge  key 7f3a'},p2:{a:'psp',b:'svc',o:12,ly:-16,t:'succeeded'}},
+steps:[
+{e:['r1'],t:'1. Pay $10, first try',d:'The client creates a UUID and sends the $10 payment with it in the <code>idempotency-key</code> header. The network is poor and the call fails.',p:'✕ failed'},
+{e:['r1'],t:'2. Retry, twice more',d:'A failed or timed-out call may never have reached the server, so the client retries with the <b>same key</b>. The second and third tries fail as well.',p:'✕ ✕'},
+{e:['r1','k1','k2'],t:'3. The fourth try gets through',d:'Retrying until the call succeeds gives <b>at least once</b>. The server checks the key: it has never seen it, so this is a new request.',p:'try 4'},
+{e:['p1','p2'],t:'4. Process the payment',d:'The payment system charges $10 through the PSP and passes the same key on, so the PSP will not charge twice either.',p:'$10'},
+{e:['k1','r2'],t:'5. Save the result and reply',d:'The result is stored under the key, and the client gets "payment succeeded".',p:'succeeded'},
+{e:['r1'],t:'6. The same request arrives again',d:'The client retries once more, for example because the reply was lost. It sends the same key.',p:'retry'},
+{e:['k1','k2'],t:'7. The key has been seen',d:'The server has already seen this idempotency key, so it does not process the request a second time.',p:'seen'},
+{e:['r2'],t:'8. Return the previous result',d:'It returns the earlier response instead. This is <b>at most once</b>. Retries plus idempotency give exactly once. The key expires after a while; Stripe and PayPal recommend UUIDs.',p:'succeeded'}],
+cap:'Retry for at least once, idempotency key for at most once.'});
+
+/* retry storm */
+let strat='exp';
+const N=$('#rs-n'),O=$('#rs-o'),Bs=$('#rs-b');
+function delay(s,n,b){const e=Math.min(20000,b*2**(n-1));return s==='imm'?20:s==='fix'?b:s==='inc'?b*n:s==='exp'?e:Math.random()*e}
+function runStorm(){
+  const n=+N.value,out=+O.value*1000,b=+Bs.value,bk=new Array(60).fill(0);let sent=0,ok=0,gave=0;
+  for(let c=0;c<n;c++){let t=Math.random()*200,a=1;while(true){if(t<30000){bk[Math.floor(t/500)]++}sent++;if(t>=out){ok++;break}if(a>=8){gave++;break}t+=delay(strat,a,b);a++}}
+  const mx=Math.max(...bk,1),oi=Math.floor(out/500);
+  $('#rs-chart').innerHTML=bk.map((v,i)=>`<div title="${(i/2).toFixed(1)} s: ${v} requests" style="flex:1;height:${(v/mx*100).toFixed(1)}%;background:${i<oi?'var(--red)':'var(--blue)'};min-height:${v?2:0}px"></div>`).join('')+`<div style="position:absolute;left:${out/300}%;top:0;bottom:0;border-left:2px dashed var(--green-deep)"></div>`;
+  const peak=Math.max(...bk.slice(oi,oi+4));
+  $('#rs-mid').textContent=`Dependency recovers at ${out/1000} s (green line)`;
+  $('#rs-kv').innerHTML=[[sent,'Requests sent'],[ok,'Clients that succeeded'],[gave,'Gave up after 8 tries'],[peak,'Peak per 0.5 s after recovery'],[(sent/n).toFixed(1),'Attempts per client']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#rs-nv').textContent=n;$('#rs-ov').textContent=O.value+' s';$('#rs-bv').textContent=b+' ms';
+  $$('#rs-strat .tb').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.s===strat)));
+  $('#rs-sum').textContent='Red: failing · Blue: after recovery';
+}
+$('#rs-strat').addEventListener('click',e=>{const t=e.target.closest('[data-s]');if(t){strat=t.dataset.s;runStorm()}});
+[N,O,Bs].forEach(x=>x.addEventListener('input',runStorm));runStorm();
+
+/* race lab */
+let rs='check',rt=[];
+const PLAN={
+none:[['A','Receive POST /pay',''],['B','','Receive POST /pay'],['A','Charge card: ch_1 ($10)',''],['B','','Charge card: ch_2 ($10)'],['A','200 OK ch_1',''],['B','','200 OK ch_2']],
+check:[['A','SELECT key 7f3a → not found',''],['B','','SELECT key 7f3a → not found'],['A','INSERT key 7f3a',''],['B','','INSERT key 7f3a (no unique index, succeeds)'],['A','Charge card: ch_1 ($10)',''],['B','','Charge card: ch_2 ($10)']],
+atomic:[['A','INSERT key 7f3a → row returned (won)',''],['B','','INSERT key 7f3a → conflict, nothing returned'],['B','','Key is processing → 409, retry later'],['A','Charge card: ch_1 ($10), save response',''],['B','','Retry: key done → replay ch_1'],['A','200 OK ch_1','']]};
+function race(){rt.forEach(clearTimeout);rt=[];const p=PLAN[rs],tb=$('#rc-tab tbody');tb.innerHTML='';$('#rc-out').innerHTML='';
+  $$('#rc-strat .tb').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.s===rs)));
+  p.forEach((r,i)=>rt.push(setTimeout(()=>{tb.insertAdjacentHTML('beforeend',`<tr><td><code>t+${i*3} ms</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`);
+    if(i===p.length-1){const two=rs!=='atomic';$('#rc-out').innerHTML=two?'<span class="st bad">2 charges: $20 taken</span>':'<span class="st ok">1 charge: $10 taken</span>'}},B.rm?0:i*650)));}
+$('#rc-strat').addEventListener('click',e=>{const t=e.target.closest('[data-s]');if(t){rs=t.dataset.s;race()}});
+$('#rc-go').addEventListener('click',race);race();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1000,h:480,minw:820,label:{aws:'Idempotent payments on AWS',az:'Idempotent payments on Azure'},
+regions:[{x:225,y:130,w:765,h:335,t:{aws:'AWS region',az:'Azure region'}}],
+nodes:{client:{x:82,y:220,w:140,h:60,k:'app',any:['Mobile app','backoff + jitter','Client app'],r:'Client',n:'Creates one UUID per payment and reuses it on every retry.'},
+gw:{x:330,y:220,w:170,k:'svc',aws:['API Gateway','POST /payments','Amazon API Gateway'],az:['API Management','POST /payments','Azure API Management'],r:'API entry',n:'Throttling and auth. Does not retry POST calls on its own.'},
+fn:{x:570,y:220,w:170,k:'svc',aws:['Lambda','payment API','AWS Lambda with Powertools idempotency'],az:['Functions','payment API','Azure Functions'],r:'Payment system',n:'Powertools for AWS Lambda ships an idempotency utility backed by DynamoDB. On Azure the same logic is a few lines of code.'},
+store:{x:570,y:390,w:170,k:'db',aws:['DynamoDB','keys + TTL','Amazon DynamoDB table with TTL'],az:['Cosmos DB','keys + TTL','Azure Cosmos DB container with TTL'],r:'Idempotency key store',n:'Key, status, request hash, stored response. Deleted after 24 hours by TTL.'},
+dlq:{x:330,y:390,w:190,k:'queue',aws:['SQS DLQ','gave up','Amazon SQS dead-letter queue'],az:['Service Bus DLQ','gave up','Azure Service Bus dead-letter queue'],r:'Failed after retries',n:'Payments that never succeeded, kept for a person or a later job.'},
+hook:{x:860,y:220,w:170,k:'svc',aws:['Lambda','webhook handler','AWS Lambda'],az:['Functions','webhook handler','Azure Functions'],r:'PSP webhooks',n:'Uses the PSP event ID as the key, in the same store.'},
+psp:{x:860,y:65,w:170,k:'ext',any:['Stripe / PayPal','PSP','Stripe or PayPal'],r:'PSP',n:'Outside both clouds.'}},
+edges:{a1:{a:'client',b:'gw',t:'POST + key',ly:-12},a2:{a:'gw',b:'fn'},s1:{a:'fn',b:'store',t:'claim key',lx:40},p1:{a:'fn',b:'psp',t:'charge + key',lx:-46,ly:-6},
+w1:{a:'psp',b:'hook',t:'webhook',lx:38},w2:{a:'hook',b:'store',t:'event ID',lx:28,ly:12},f1:{a:'fn',b:'dlq',t:'after 5 tries',lx:-54,ly:-4}},
+steps:[{e:['a1'],t:'1. Pay $10, first try',d:'The app creates key <code>7f3a…</code> and sends <code>POST /payments</code> with <code>Idempotency-Key: 7f3a…</code>. The phone has a weak signal and the request never reaches {gw}.',p:'✕'},
+{e:['a1'],t:'2. Tries 2 and 3 fail',d:'The app waits about 1 s, then about 2 s (exponential backoff with jitter) and sends the same request with the same key. Both fail.',p:'✕ ✕'},
+{e:['a1','a2','s1'],t:'3. Try 4 reaches the server',d:{aws:'{gw} passes it to {fn}, which claims the key in {store} with a conditional <code>PutItem</code> (<code>attribute_not_exists</code>). The write succeeds, so the key is new. Status IN_PROGRESS.',az:'{gw} passes it to {fn}, which claims the key in {store} by creating an item with id = key. The create succeeds, so the key is new. Status IN_PROGRESS.'},p:'try 4'},
+{e:['p1','-p1'],t:'4. Charge the card',d:'{fn} calls {psp} and passes the same key in the PSP\'s idempotency header. $10 is charged.',p:'$10'},
+{e:['s1','-a2','-a1'],t:'5. Save the result and reply',d:'The response is written under the key with status COMPLETED, and the app shows "payment succeeded".',p:'200'},
+{e:['a1','a2','s1'],t:'6. A duplicate arrives',d:'The user taps Pay again before the screen changes. Same key. This time the claim fails because the key already exists with status COMPLETED.',p:'7f3a… again'},
+{e:['-a2','-a1'],t:'7. Return the stored response',d:{aws:'{fn} returns the saved response. The PSP is not called and there is no second charge. DynamoDB TTL removes the key after 24 hours.',az:'{fn} returns the saved response. The PSP is not called and there is no second charge. Cosmos DB TTL removes the key after 24 hours.'},p:'200'},
+{e:['w1','w2'],t:'8. Webhook delivered twice',d:'{psp} sends a payment-succeeded webhook and, after a timeout on its side, sends it again. {hook} claims the event ID in {store}; the second copy is acknowledged and ignored.',p:'evt_…'},
+{e:['f1'],t:'9. When nothing works',d:'If the PSP keeps returning 5xx, {fn} stops after five tries and puts the payment on {dlq}, so a person can check it instead of it being lost.',p:'5 × 5xx'}],
+extra:[['Retry policy','AWS SDK standard retry mode (exponential backoff with jitter)','Azure SDK exponential retry options','Server-side calls to the PSP retry the same way, always with the same key.'],['Monitoring','Amazon CloudWatch alarms','Azure Monitor alerts','Watch dead-letter queue depth and the rate of repeated keys.']]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

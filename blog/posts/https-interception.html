@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is HTTPS safe?</title>
+<meta name="description" content="How a server in the middle reads HTTPS only when its root certificate is trusted, with a certificate lab showing what validation and pinning stop, a cron lab that finds the next runs and translates them for AWS and Azure, the ISO standards on a card, and a hardened banking API.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#t-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.t-ctl{flex-wrap:wrap}
+.t-checks{list-style:none;margin:8px 0;padding:0;font-size:13.5px}
+.t-checks li{padding:5px 0;border-bottom:1px solid var(--rule)}
+.t-checks b{font:600 12px var(--fm);display:inline-block;min-width:10em}
+.t-checks .t-ok b{color:var(--green-deep)}.t-checks .t-bad b,.t-checks .t-bad{color:var(--red)}
+.c-ed input{width:100%;font:14px var(--fm);padding:10px 12px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);min-height:44px;box-sizing:border-box}
+.c-ex{flex-wrap:wrap;margin-top:8px}.c-ex .tb{font-size:12.5px}
+.c-h{font-size:14px;margin:12px 0 6px}
+.c-runs{font:13px/1.8 var(--fm);margin:0;padding-left:1.4em}
+.c-err{color:var(--red);font-family:var(--fm)}
+.l-row{display:flex;flex-wrap:wrap;gap:3px;margin:12px 0}
+.l-d{display:inline-flex;flex-direction:column;align-items:center;border:1px solid var(--rule);padding:4px 5px;min-width:22px;font-family:var(--fm)}
+.l-d b{font-size:14px}.l-d small{font-size:10.5px;color:var(--muted)}
+.l-d.l-x{background:var(--tint);border-color:var(--blue)}.l-d.l-c{border-color:var(--green-deep);border-width:2px}
+</style>
+</head>
+<body data-root="../" data-post="https-interception">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Security</span><span>/</span><span>70</span></nav>
+<h1>Is HTTPS safe?</h1>
+<p class="lead">If HTTPS is safe, how can tools like Fiddler read traffic sent over HTTPS? This page follows the post's eight steps of a server in the middle. It then shows, with a certificate-checking lab, that it works only when the middle's root certificate is trusted, and what stops it otherwise. The same issue has a cron cheat sheet and the ISO standards printed on a smart card; both come with a lab. It ends with hardening a banking API on AWS and Azure.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Certificate lab</span><span class="chip">Cron lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep21-is-https-safe-also">Original post · Aug 27, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="mitm"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The middle</p>
+<h2 id="mitm-h" data-toc="A server in the middle">A server in the middle</h2>
+<p class="lead">The post's scenario has one prerequisite: the intermediate server's root certificate is in the client's trust store. Debugging proxies such as Fiddler work this way on your own machine, and so does the TLS inspection some companies run on their managed devices.</p>
+<div class="cols">
+<div class="prose">
+<ol>
+<li>The client asks to open a TCP connection to the server, but the request is routed to an intermediate server, and the connection is set up with it.</li>
+<li>The intermediate server opens its own TCP connection to the real server.</li>
+<li>The intermediate server sends the client a certificate, with a public key, the hostname, expiry dates and so on. The client validates it.</li>
+<li>The real server sends its certificate to the intermediate server, which validates it.</li>
+</ol>
+</div>
+<div class="prose">
+<ol start="5">
+<li>The client generates a session key, encrypts it with the intermediate server's public key, and sends it; the intermediate server decrypts it with its private key.</li>
+<li>The intermediate server encrypts the session key with the real server's public key and sends it on; the real server decrypts it with its private key.</li>
+<li>Steps 7 and 8: the client and the server now talk with the session key, symmetric encryption, over what looks like a secure channel. The intermediate server can decrypt all of it.</li>
+</ol>
+<p class="muted">Steps 5 and 6 describe RSA key transport, from older TLS versions. TLS 1.3 agrees keys with ephemeral Diffie-Hellman instead, but a server in the middle runs two separate handshakes, one with each side, so the result is the same.</p>
+</div>
+</div>
+<div class="callout" style="margin-top:18px"><p><b>So, is HTTPS safe?</b> Yes, as long as you only trust the roots you mean to. Step 3 is where the client checks the certificate. Without the prerequisite, that check fails and the browser shows a full-page warning. The lab below walks through each case.</p></div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Certificate lab">Certificate lab: who can read the traffic?</h2>
+<p class="lead">A client connects to <code>bank.example</code>. Change what is in the path and what the client trusts, and follow the certificate check.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One connection</span><span id="t-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl t-ctl"><label class="chk"><input type="checkbox" id="t-mid"> A proxy sits in the path</label><label class="chk"><input type="checkbox" id="t-root"> The proxy's root is in the trust store</label><label class="chk"><input type="checkbox" id="t-pin"> The app pins the bank's key</label><label class="chk"><input type="checkbox" id="t-exp"> The certificate presented has expired</label></div>
+<svg id="t-svg" viewBox="0 0 1000 250" role="img" aria-label="The connection, the certificate chain the client sees, and the result of each check"></svg>
+<ol class="t-checks" id="t-checks"></ol>
+<div class="kv" id="t-kv"></div>
+<p id="t-txt"></p>
+</div>
+</div>
+<div class="cols" style="margin-top:24px">
+<div class="prose">
+<h3>Keeping the middle out</h3>
+<ul>
+<li><b>Don't install roots you don't control.</b> A root in the trust store can vouch for any site.</li>
+<li><b>Certificate pinning</b> in apps: the app accepts only the bank's known key, or its CA's, whatever the trust store says. Keep a backup pin, or a key rotation locks users out.</li>
+<li><b>User-installed roots on Android:</b> apps built for Android 7.0 or later don't trust them unless the app opts in.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>When the middle is wanted</h3>
+<p>Debugging your own app's traffic, testing an API client, or a company inspecting traffic on devices it manages. In each case the root was installed on purpose, by someone who owns the device. More on the handshake itself in <a href="how-https-works.html">How does HTTPS work?</a></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cron"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="cron-h" data-toc="Cron cheat sheet">Cron cheat sheet</h2>
+<div class="cols">
+<div class="prose">
+<p>From the cheat sheet by @Handbook that the issue shared. A cron line has five time fields, then the command:</p>
+<pre class="code"><code>* * * * *  command to be executed
+│ │ │ │ └─ weekday (0 = Sun … 6 = Sat)
+│ │ │ └─── month   (1 … 12)
+│ │ └───── day     (1 … 31)
+│ └─────── hour    (0 … 23)
+└───────── minute  (0 … 59)</code></pre>
+</div>
+<table class="stack">
+<thead><tr><th>Schedule</th><th>Expression</th></tr></thead>
+<tbody>
+<tr><td>Every hour</td><td><code>0 * * * *</code> or <code>@hourly</code></td></tr>
+<tr><td>Every 15 minutes</td><td><code>*/15 * * * *</code></td></tr>
+<tr><td>Every 2 hours</td><td><code>0 */2 * * *</code></td></tr>
+<tr><td>Every Sunday at midnight</td><td><code>0 0 * * 0</code></td></tr>
+<tr><td>Every day, week, month, year</td><td><code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>, <code>@yearly</code></td></tr>
+<tr><td>At every reboot</td><td><code>@reboot</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="sim" style="margin-top:24px">
+<div class="sim-h"><span class="label">Next runs</span><span id="c-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="c-ed"><input id="c-x" type="text" value="0 */2 * * *" spellcheck="false" autocomplete="off" aria-label="Cron expression"></div>
+<div class="ctl c-ex"><span class="muted">Try</span><button type="button" class="tb" data-cx="*/15 * * * *">every 15 min</button><button type="button" class="tb" data-cx="0 0 * * 0">Sunday midnight</button><button type="button" class="tb" data-cx="30 9 * * 1-5">9:30 on weekdays</button><button type="button" class="tb" data-cx="0 0 1,15 * *">1st and 15th</button><button type="button" class="tb" data-cx="0 12 13 * 5">13th or Friday</button><button type="button" class="tb" data-cx="@monthly">@monthly</button><button type="button" class="tb" data-cx="61 * * * *">a mistake</button></div>
+<div class="cols"><div><h3 class="c-h">Fields</h3><div id="c-f"></div></div><div><h3 class="c-h">The next five runs, local time</h3><ol class="c-runs" id="c-runs"></ol></div></div>
+<div class="kv" id="c-kv"></div>
+<p id="c-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="card"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="card-h" data-toc="The ISO standards on a card">The ISO standards on a smart card</h2>
+<p class="lead">How would you explain to a 10-year-old what all the symbols and numbers on a credit card mean? The card shows the issuer, the card scheme, the EMV chip, the PAN, the cardholder's name and the expiry date, and several ISO standards define them.</p>
+<div class="cols">
+<table class="stack">
+<thead><tr><th>Standard</th><th>Defines</th></tr></thead>
+<tbody>
+<tr><td>ISO 7813</td><td>The card's size and shape, for financial cards</td></tr>
+<tr><td>ISO 7816</td><td>Cards with integrated circuits, such as the EMV chip (Europay, Mastercard and Visa)</td></tr>
+<tr><td>ISO 7812</td><td>The structure of the PAN, the primary account number</td></tr>
+<tr><td>ISO 7811</td><td>The magnetic stripe</td></tr>
+<tr><td>ISO 14443</td><td>Contactless cards</td></tr>
+</tbody>
+</table>
+<div class="sim">
+<div class="sim-h"><span class="label">Check a PAN</span><span id="l-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="c-ed"><input id="l-x" type="text" value="4111 1111 1111 1111" spellcheck="false" autocomplete="off" aria-label="Card number"></div>
+<div id="l-out"></div>
+<p id="l-txt" class="muted"></p>
+</div>
+</div>
+</div>
+<p class="muted" style="margin-top:14px">The post's text calls the PAN the "permanent account number"; ISO 7812 calls it the primary account number. Its last digit is a check digit computed with the Luhn algorithm, which catches any single mistyped digit and most swaps of neighboring digits. Use test numbers such as 4111 1111 1111 1111 here, never a real card. Today's REST item is covered in <a href="rest-api.html">Why is RESTful API so popular?</a></p>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: hardening a banking API</h2>
+<p class="lead">Yusuf's team runs the API behind a small bank's mobile app and a few partner integrations. Each layer makes the post's scenario harder, and a cron job each morning checks the certificates themselves.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Managed certificates renew themselves,</b> but the morning job still checks expiry, because a renewal can fail quietly when DNS validation breaks.</li>
+<li><b>Certificate Transparency.</b> Public CAs log every certificate they issue. Watching the logs for the bank's domains shows a certificate the team didn't ask for, which is the warning sign of a misissued certificate.</li>
+<li><b>Cron dialects differ.</b> The job's schedule is <code>cron(0 6 * * ? *)</code> in EventBridge Scheduler, with a year field and a <code>?</code>, and <code>0 0 6 * * *</code> in an Azure Functions timer, which adds seconds at the front. The lab above shows both for any expression.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For transport security questions.</p></div>
+<ol class="steps">
+<li><p>Explain the chain of trust: leaf, intermediate, root, and the trust store.</p></li>
+<li><p>Say where interception is possible: only with a trusted root, a stolen key, or a misissued certificate.</p></li>
+<li><p>Pin keys in mobile apps, with a backup pin.</p></li>
+<li><p>Enforce HTTPS with HSTS and a minimum TLS version of 1.2.</p></li>
+<li><p>Use mutual TLS for server-to-server partners.</p></li>
+<li><p>Monitor certificate expiry and Certificate Transparency logs on a schedule.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What is the prerequisite for the post's interception scenario?</summary><div><p>The intermediate server's root certificate is in the client's trust store, so the forged certificate it presents passes validation.</p></div></details>
+<details class="qa"><summary>What does the client see if the root isn't trusted?</summary><div><p>A certificate error: the issuer isn't trusted. Browsers show a full-page warning, and apps refuse to connect.</p></div></details>
+<details class="qa"><summary>How does certificate pinning stop a trusted proxy?</summary><div><p>The app compares the key it is shown with the key it expects. The proxy's forged certificate has a different key, so the app refuses, whatever the trust store says.</p></div></details>
+<details class="qa"><summary>What does */15 in the minute field mean?</summary><div><p>Every 15 minutes: at minutes 0, 15, 30 and 45.</p></div></details>
+<details class="qa"><summary>Which ISO standard defines the PAN, and what is its last digit?</summary><div><p>ISO 7812. The last digit is a Luhn check digit.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep21-is-https-safe-also">“EP21: Is HTTPs Safe? Also...”</a> (Aug 27, 2022), ByteByteGo newsletter, with the items on the reliability of HTTPS, the cron cheat sheet (by @Handbook), understanding REST APIs, and the ISO standards applied to smart cards. Diagrams, examples and the simulators drawn for this blog; the certificate lab explains how certificate checks protect a connection and uses made-up names.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+
+/* hero: the eight steps */
+Flow($('#f-main'),{w:1040,h:400,minw:860,label:'A server in the middle of HTTPS: the client\'s connection is routed to an intermediate server, which connects to the real server; each side sends its certificate; the client\'s session key goes to the intermediate server, which passes it on; from then on the intermediate server can decrypt all traffic. It works only because its root certificate is in the client\'s trust store',
+nodes:{cl:{x:120,y:190,w:180,h:64,k:'app',t:'Client',s:'trusts the proxy root'},mid:{x:520,y:190,w:220,h:64,k:'pink',t:'Intermediate server',s:'its own certificate and keys'},sv:{x:920,y:190,w:180,h:64,k:'svc',t:'Real server',s:'bank.example'}},
+edges:{cm:{a:'cl',b:'mid',o:-14,t:'TCP, then the session key',ly:-14},mc:{a:'mid',b:'cl',o:-14,t:'its certificate',ly:16},ms:{a:'mid',b:'sv',o:-14,t:'TCP, then the session key',ly:-14},sm:{a:'sv',b:'mid',o:-14,t:'real certificate',ly:16}},
+notes:[{x:520,y:290,t:'decrypts everything in steps 7 and 8',c:'r'},{x:520,y:90,t:'prerequisite: its root is trusted by the client',c:'m'}],
+steps:[{e:['cm'],n:['mid'],t:'1 · Routed to the middle',d:'The client asks for a TCP connection to the server, but the request is routed to the intermediate server, and the connection is made with it.',p:'SYN'},
+{e:['ms'],n:['sv'],t:'2 · A second connection',d:'The intermediate server opens its own TCP connection to the real server.',p:'SYN'},
+{e:['mc'],n:['cl'],t:'3 · Its certificate',d:'The intermediate server sends the client a certificate for the server\'s hostname, with its own public key. The client validates it, and because the intermediate server\'s root is in the trust store, it passes.',p:'cert'},
+{e:['sm'],n:['mid'],t:'4 · The real certificate',d:'The real server sends its certificate to the intermediate server, which validates it.',p:'cert'},
+{e:['cm','ms'],n:['mid','sv'],t:'5, 6 · The session key',d:'The client encrypts a session key with the intermediate server\'s public key. The intermediate server decrypts it, encrypts it with the real server\'s public key, and sends it on.',p:'key'},
+{e:['cm','ms','sm','mc'],n:['mid'],t:'7, 8 · Readable in the middle',d:'Client and server talk with the session key over what looks like a secure channel, and the intermediate server can decrypt all of it.',p:'data'}]});
+
+/* certificate lab */
+{
+function draw(){
+  const mid=$('#t-mid').checked,root=$('#t-root').checked,pin=$('#t-pin').checked,exp=$('#t-exp').checked;
+  $('#t-root').disabled=!mid;
+  const leaf={cn:'bank.example',key:mid?'proxy key':'bank key',iss:mid?'Proxy Root CA':'Example Issuing CA'},chain=mid?[leaf,{cn:'Proxy Root CA',root:true,trusted:root}]:[leaf,{cn:'Example Issuing CA'},{cn:'Example Root CA',root:true,trusted:true}];
+  const checks=[['Hostname','The certificate is for bank.example, the name the client asked for.',true],['Dates',exp?'The certificate has expired.':'Valid today.',!exp]];
+  const trusted=chain[chain.length-1].trusted;checks.push(['Chain of trust',trusted?'The chain ends at '+chain[chain.length-1].cn+', which is in the trust store.':'The chain ends at '+chain[chain.length-1].cn+', which is not in the trust store.',trusted]);
+  if(pin)checks.push(['Pin','The app expects the bank\'s key. '+(mid?'It is shown the proxy\'s key instead.':'It matches.'),!mid]);
+  const fail=checks.find(c=>!c[2]);let res,read,see,cls;
+  if(fail){res='refused';read='nobody: nothing is sent';cls=fail[0]==='Pin'?'ok':'bad';see=fail[0]==='Pin'?'The app shows a connection error. The proxy gets nothing.':fail[0]==='Chain of trust'?'A browser shows a full-page certificate warning; an app refuses to connect.':'A certificate error.'}
+  else if(mid){res='intercepted';read='client, proxy and bank';cls='bad';see='Nothing unusual: the padlock shows as normal.'}
+  else {res='secure';read='client and bank only';cls='ok';see='The padlock, and a private connection.'}
+  let s='';const box=(x,y,w,t,sub,on,c)=>{s+='<rect x="'+(x-w/2)+'" y="'+(y-26)+'" width="'+w+'" height="52" fill="'+(on?(c||'#fff'):'var(--soft)')+'" stroke="'+(on?'var(--ink)':'var(--rule)')+'"'+(on?'':' stroke-dasharray="4 3"')+'/>'+T(x,y-4,t,'font:600 12px var(--fm);fill:'+(on?'var(--ink)':'var(--muted)'),'middle')+T(x,y+13,sub,'font:10.5px var(--fm);fill:var(--muted)','middle')};
+  box(110,60,170,'Client',root&&mid?'trusts the proxy root':'default trust store',true);box(500,60,190,'Proxy',mid?'in the path':'not in the path',mid,'#FFD9F6');box(890,60,170,'bank.example','the real server',true,'var(--tint)');
+  const ok=res!=='refused',c=res==='intercepted'?'var(--red)':'var(--blue)';
+  if(mid){s+='<line x1="195" y1="60" x2="405" y2="60" stroke="'+(ok?c:'var(--rule-strong)')+'" stroke-width="2"'+(ok?'':' stroke-dasharray="4 4"')+'/><line x1="595" y1="60" x2="805" y2="60" stroke="'+(ok?c:'var(--rule-strong)')+'" stroke-width="2"'+(ok?'':' stroke-dasharray="4 4"')+'/>';if(ok)s+=T(500,104,'reads every request and response','font:600 11px var(--fm);fill:var(--red)','middle')}
+  else s+='<line x1="195" y1="60" x2="805" y2="60" stroke="'+(ok?'var(--blue)':'var(--rule-strong)')+'" stroke-width="2"'+(ok?'':' stroke-dasharray="4 4"')+'/>';
+  if(!ok)s+=T(300,48,'✕ refused','font:600 12px var(--fm);fill:var(--red)','middle');
+  s+=T(20,148,'Certificate chain the client is shown','font:600 12px var(--fm);fill:var(--ink)');
+  chain.forEach((cert,i)=>{const x=110+i*300,y=200,bad=(i===0&&exp)||(cert.root&&!cert.trusted)||(i===0&&pin&&mid);
+    s+='<rect x="'+(x-100)+'" y="'+(y-28)+'" width="200" height="56" fill="'+(bad?'#FFE7E7':'#fff')+'" stroke="'+(bad?'var(--red)':'var(--ink)')+'"/>'+T(x,y-8,esc(cert.cn),'font:600 11.5px var(--fm);fill:var(--ink)','middle')+T(x,y+10,i===0?esc(leaf.key)+(exp?' · expired':''):cert.root?(cert.trusted?'root · in trust store':'root · NOT trusted'):'intermediate CA','font:10.5px var(--fm);fill:'+(bad?'var(--red)':'var(--muted)'),'middle');
+    if(i<chain.length-1)s+='<line x1="'+(x+100)+'" y1="'+y+'" x2="'+(x+200)+'" y2="'+y+'" stroke="var(--rule-strong)"/>'+T(x+150,y-6,'issued by','font:10px var(--fm);fill:var(--muted)','middle')});
+  $('#t-svg').innerHTML=s;
+  $('#t-checks').innerHTML=checks.map(c=>'<li class="'+(c[2]?'t-ok':'t-bad')+'"><b>'+(c[2]?'✓':'✕')+' '+c[0]+'</b> '+esc(c[1])+'</li>').join('');
+  $('#t-kv').innerHTML='<div><b>'+res+'</b><span>result</span></div><div><b>'+read+'</b><span>who can read the data</span></div>';
+  $('#t-txt').textContent=see+(res==='intercepted'?' This is the post\'s scenario: the forged certificate passes because its root was installed in the trust store.':res==='refused'&&fail[0]==='Pin'?' Pinning wins even with the proxy root trusted: that is why banking apps use it.':!mid?'':' Without the prerequisite, interception fails at step 3.');
+  const st=$('#t-st');st.className='st '+cls;st.textContent=res;
+}
+['#t-mid','#t-root','#t-pin','#t-exp'].forEach(q=>$(q).addEventListener('input',draw));draw();
+}
+
+/* cron lab */
+{
+const F=[['minute',0,59],['hour',0,23],['day',1,31],['month',1,12],['weekday',0,7]];
+const MN={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12},DN={sun:0,mon:1,tue:2,wed:3,thu:4,fri:5,sat:6};
+const SP={'@yearly':'0 0 1 1 *','@annually':'0 0 1 1 *','@monthly':'0 0 1 * *','@weekly':'0 0 * * 0','@daily':'0 0 * * *','@midnight':'0 0 * * *','@hourly':'0 * * * *'};
+const DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+function field(s,[name,lo,hi]){const set=new Set();
+  for(const part of s.split(',')){const m=part.toLowerCase().match(/^(\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/(\d+))?$/);if(!m)throw name+': "'+part+'" isn\'t valid';
+    const val=x=>{const v=/^\d+$/.test(x)?+x:(name==='month'?MN[x]:name==='weekday'?DN[x]:undefined);if(v===undefined||v<lo||v>hi)throw name+': '+x+' is outside '+lo+' to '+hi;return v};
+    let a,b;if(m[1]==='*'){a=lo;b=hi}else if(m[1].includes('-')){[a,b]=m[1].split('-').map(val);if(a>b)throw name+': range '+m[1]+' runs backwards'}else{a=val(m[1]);b=m[2]?hi:a}
+    const st=m[2]?+m[2]:1;if(!st)throw name+': a step of 0';for(let v=a;v<=b;v+=st)set.add(name==='weekday'&&v===7?0:v)}
+  return set}
+function parse(x){x=x.trim();if(x==='@reboot')return {reboot:true};const src=SP[x.toLowerCase()]||x;const p=src.split(/\s+/);if(p.length!==5)throw 'a cron line needs 5 fields, this has '+p.length;
+  return {src,p,sets:p.map((s,i)=>field(s,F[i])),domStar:p[2]==='*',dowStar:p[4]==='*'}}
+function matchDay(c,d){const dom=c.sets[2].has(d.getDate()),dow=c.sets[4].has(d.getDay());if(!c.domStar&&!c.dowStar)return dom||dow;return dom&&dow}
+function next(c,from,n){const out=[];let d=new Date(from.getTime());d.setSeconds(0,0);d.setMinutes(d.getMinutes()+1);let guard=0;
+  while(out.length<n&&guard++<200000){if(!c.sets[3].has(d.getMonth()+1)){d.setMonth(d.getMonth()+1,1);d.setHours(0,0,0,0);continue}
+    if(!matchDay(c,d)){d.setDate(d.getDate()+1);d.setHours(0,0,0,0);continue}
+    if(!c.sets[1].has(d.getHours())){d.setHours(d.getHours()+1,0,0,0);continue}
+    if(!c.sets[0].has(d.getMinutes())){d.setMinutes(d.getMinutes()+1,0,0);continue}
+    out.push(new Date(d));d.setMinutes(d.getMinutes()+1,0,0)}
+  return out}
+const desc=(s,i)=>{const set=[...s].sort((a,b)=>a-b),all=F[i][2]-F[i][1]+1-(i===4?1:0);if(set.length>=all)return i===4?'every day of the week':'every '+F[i][0];if(set.length>8)return set.slice(0,6).join(', ')+' … ('+set.length+' values)';return i===4?set.map(v=>DAYS[v]).join(', '):i===3?set.map(v=>['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][v-1]).join(', '):set.join(', ')};
+function aws(c){const p=c.p.slice(),dowA=p[4]==='*'?'*':p[4].split(',').map(part=>{const [r,st]=part.split('/');return r.replace(/\d+/g,d=>String((+d%7)+1))+(st?'/'+st:'')}).join(',');if(!c.domStar&&!c.dowStar)return null;return ('cron('+p[0]+' '+p[1]+' '+(c.domStar&&!c.dowStar?'?':p[2])+' '+p[3]+' '+(c.dowStar?'?':dowA)+' *)').toUpperCase().replace('CRON(','cron(')}
+function draw(){
+  const x=$('#c-x').value,st=$('#c-st');
+  try{const c=parse(x);
+    if(c.reboot){$('#c-f').innerHTML='<p>@reboot isn\'t a time: the job runs once each time the cron daemon starts.</p>';$('#c-runs').innerHTML='';$('#c-kv').innerHTML='';$('#c-txt').textContent='';st.className='st ok';st.textContent='at startup';return}
+    $('#c-f').innerHTML='<table class="stack"><tbody>'+F.map((f,i)=>'<tr><td>'+f[0]+'</td><td><code>'+esc(c.p[i])+'</code></td><td>'+esc(desc(c.sets[i],i))+'</td></tr>').join('')+'</tbody></table>';
+    const runs=next(c,new Date(),5);$('#c-runs').innerHTML=runs.map(d=>'<li>'+d.toLocaleString('en-US',{weekday:'short',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})+'</li>').join('')||'<li>No run in the next few years.</li>';
+    const a=aws(c);$('#c-kv').innerHTML='<div><b>'+(a?esc(a):'not expressible')+'</b><span>AWS EventBridge</span></div><div><b>0 '+esc(c.p.join(' '))+'</b><span>Azure Functions timer</span></div>';
+    $('#c-txt').textContent=(SP[x.trim().toLowerCase()]?x.trim()+' is shorthand for '+c.src+'. ':'')+(!c.domStar&&!c.dowStar?'Both the day and the weekday are set, so the job runs when either matches: that is the classic cron rule, and why this one runs on the 13th and on every Friday. AWS EventBridge can\'t express "either", so it needs two schedules. ':'')+'EventBridge adds a year field, needs ? in the day or weekday field, and numbers weekdays from 1 for Sunday. Azure Functions adds a seconds field at the front.';
+    st.className='st ok';st.textContent=runs.length?'next: '+runs[0].toLocaleString('en-US',{weekday:'short',hour:'2-digit',minute:'2-digit'}):'no runs'}
+  catch(e){$('#c-f').innerHTML='<p class="c-err">'+esc(String(e))+'</p>';$('#c-runs').innerHTML='';$('#c-kv').innerHTML='';$('#c-txt').textContent='';st.className='st bad';st.textContent='invalid'}}
+$('#c-x').addEventListener('input',draw);$$('[data-cx]').forEach(b=>b.addEventListener('click',()=>{$('#c-x').value=b.dataset.cx;draw()}));draw();
+}
+
+/* Luhn check */
+{
+function draw(){
+  const ds=$('#l-x').value.replace(/[\s-]/g,''),st=$('#l-st');
+  if(!/^\d{12,19}$/.test(ds)){$('#l-out').innerHTML='';$('#l-txt').textContent='Type 12 to 19 digits.';st.className='st wait';st.textContent='incomplete';return}
+  const a=[...ds].map(Number);let sum=0;const cells=a.map((d,i)=>{const fromRight=a.length-1-i,dbl=fromRight%2===1;let v=d;if(dbl){v=d*2;if(v>9)v-=9}sum+=v;return '<span class="l-d'+(dbl?' l-x':'')+(i===a.length-1?' l-c':'')+'"><b>'+d+'</b><small>'+(dbl?v:d)+'</small></span>'});
+  const ok=sum%10===0,iin=+ds.slice(0,4),two=+ds.slice(0,2);
+  const brand=ds[0]==='4'?'Visa':(two>=51&&two<=55)||(iin>=2221&&iin<=2720)?'Mastercard':(two===34||two===37)?'American Express':'not one this lab knows';
+  $('#l-out').innerHTML='<div class="l-row">'+cells.join('')+'</div><div class="kv"><div><b>'+sum+'</b><span>sum of the digits</span></div><div><b>'+(ok?'valid':'invalid')+'</b><span>sum mod 10 = '+sum%10+'</span></div><div><b>'+esc(brand)+'</b><span>from the first digits</span></div></div>';
+  $('#l-txt').textContent='Every second digit from the right, not counting the check digit, is doubled, subtracting 9 when the result is over 9. The number is valid when the total is a multiple of 10. The first digits identify the issuer; the last is the check digit.';
+  st.className='st '+(ok?'ok':'bad');st.textContent=ok?'check digit OK':'check digit wrong'}
+$('#l-x').addEventListener('input',draw);draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1080,h:520,minw:900,label:{aws:'Hardening a banking API on AWS: the mobile app reaches CloudFront with a TLS 1.2 minimum, HSTS and an ACM certificate; partners use mutual TLS on API Gateway; services run on ECS Fargate; a Lambda function on an EventBridge Scheduler cron checks certificate expiry and Certificate Transparency logs each morning and alerts through SNS',az:'Hardening a banking API on Azure: the mobile app reaches Front Door with a TLS 1.2 minimum, HSTS and a managed certificate; partners use client certificates on API Management; services run on Container Apps; a timer-triggered Function checks certificate expiry and Certificate Transparency logs each morning and alerts through an action group'},
+nodes:{app:{x:70,y:200,k:'user',any:['Mobile app','pins the bank\'s key','the mobile app']},
+partner:{x:110,y:400,w:170,k:'ext',any:['Partner systems','client certificates','the partners\' systems']},
+cert:{x:340,y:70,w:180,aws:['Certificates','ACM, auto-renewed','AWS Certificate Manager'],az:['Certificates','managed, auto-renewed','Front Door managed certificates'],r:'Certificates'},
+edge:{x:340,y:200,w:180,h:56,k:'svc',aws:['CloudFront','TLS 1.2+ · HSTS','CloudFront with the TLSv1.2_2021 security policy and an HSTS response header'],az:['Front Door','TLS 1.2+ · HSTS','Front Door with a TLS 1.2 minimum and an HSTS header'],r:'Edge'},
+api:{x:620,y:300,w:180,h:56,k:'svc',aws:['API Gateway','mutual TLS for partners','Amazon API Gateway'],az:['API Management','client certificates','Azure API Management'],r:'API'},
+be:{x:880,y:300,w:170,h:56,k:'dark',aws:['Banking services','ECS on Fargate','the banking services on ECS Fargate'],az:['Banking services','Container Apps','the banking services on Container Apps'],r:'Services'},
+job:{x:620,y:450,w:200,aws:['Cert watch','Scheduler cron · Lambda','a Lambda function on an EventBridge Scheduler cron'],az:['Cert watch','timer Function','a timer-triggered Azure Function'],r:'Morning check',n:'06:00 daily: expiry and CT logs.'},
+alert:{x:880,y:450,w:150,aws:['Alerts','SNS','Amazon SNS'],az:['Alerts','action group','an Azure Monitor action group'],r:'Alerts'}},
+edges:{e5:{a:'cert',b:'edge',t:'renewed',lx:36},e1:{a:'app',b:'edge',t:'HTTPS',ly:-12},e2:{a:'edge',b:'api',t:'HTTPS',lx:-10,ly:-10},e3:{a:'partner',b:'api',t:'mutual TLS',ly:-12},e4:{a:'api',b:'be',ly:-12},
+e6:{a:'job',b:'cert',ap:[520,450],via:[[480,450],[480,70]],bp:[432,70],t:'expiry, CT logs',lx:58,ly:-250},e7:{a:'job',b:'alert',t:'anything odd',ly:-12}},
+steps:[{e:['e5','e1'],n:['edge','cert'],t:'TLS at the edge',d:'{edge} accepts TLS 1.2 and newer only, with a certificate from {cert}, and sends an HSTS header so browsers never fall back to plain HTTP for the bank\'s domain.',p:'TLS'},
+{e:['e1','e2'],n:['app'],t:'The app pins',d:'The mobile app accepts only the bank\'s keys, a current one and a backup, so a proxy root installed on a phone gets it nowhere: the lab\'s pinning case.',p:'pin'},
+{e:['e3','e4'],n:['api','partner'],t:'Partners prove who they are',d:'Partner systems present client certificates, and {api} checks them before any request reaches {be}: mutual TLS, where both sides show a certificate.',p:'mTLS'},
+{e:['e6'],n:['job'],t:'The morning check',d:{aws:'At 06:00, on the schedule cron(0 6 * * ? *), {job} checks how long each certificate has left and searches Certificate Transparency logs for certificates issued for the bank\'s domains.',az:'At 06:00, on the schedule 0 0 6 * * *, {job} checks how long each certificate has left and searches Certificate Transparency logs for certificates issued for the bank\'s domains.'},p:'cron'},
+{e:['e7'],n:['alert'],t:'Raise the alarm',d:'A certificate expiring within 14 days, or one the team didn\'t request, goes to {alert} and the on-call engineer.',p:'alert'}]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

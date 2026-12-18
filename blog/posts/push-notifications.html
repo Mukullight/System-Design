@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How are notifications pushed to our devices?</title>
+<meta name="description" content="Firebase Cloud Messaging in seven steps, a lab that takes a phone offline to see what FCM keeps, storing passwords with salts and slow hashes in a live browser lab, the post's star-rated algorithm list, and bus delay alerts on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#o-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.o-leg{font-size:12px;margin:0 0 6px}
+td.stars{color:#e08a00;letter-spacing:.08em;white-space:nowrap}
+.p-login{flex-wrap:wrap;gap:10px;margin-top:14px}
+.p-login label{display:inline-flex;align-items:center;gap:8px;font-size:14px}
+.p-login select,.p-login input{font:13px var(--fm);padding:8px 10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);min-height:40px;box-sizing:border-box}
+.p-login input{width:16em}
+#p-tab td{word-break:break-all}
+</style>
+</head>
+<body data-root="../" data-post="push-notifications">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>31</span></nav>
+<h1>How are notifications pushed to our devices?</h1>
+<p class="lead">How does a message from an app server reach a phone that may be asleep, offline or on another platform? The post walks through Firebase Cloud Messaging (FCM) in seven steps. This page animates them, then puts a phone offline to see what FCM keeps for it. It also covers storing passwords safely, with a lab that hashes real passwords in your browser, and the post's star-rated list of algorithms for system design interviews. It ends with bus delay alerts on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Offline phone lab</span><span class="chip">Password lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep14-algorithms-you-should-known">Original post · Jul 9, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="fcm"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Firebase Cloud Messaging</p>
+<h2 id="fcm-h" data-toc="FCM in seven steps">FCM in seven steps</h2>
+<div class="cols">
+<div class="prose">
+<p>A messaging service such as Firebase can carry the notifications. FCM is a cross-platform messaging service that can compose, send, queue and route notifications reliably. It gives one API between the senders, app servers, and the receivers, client apps. App developers use it to bring users back to the app.</p>
+<ol>
+<li><b>Steps 1 and 2.</b> When the client app starts for the first time, it sends credentials to FCM: the sender ID, API key and app ID. FCM generates a registration token for that app instance, which is why the token is also called the instance ID. Every notification has to include it.</li>
+<li><b>Step 3.</b> The client app sends the registration token to the app server, which caches it. Over time the server collects many tokens, so the recommended practice is to store each one with a timestamp and remove stale ones from time to time.</li>
+<li><b>Step 4.</b> There are two ways to send: compose the message in the console (4.1), or send it from the app server (4.2) with the Firebase Admin SDK or over HTTP.</li>
+<li><b>Step 5.</b> FCM receives the message and, if the device isn't online, keeps it in storage.</li>
+<li><b>Step 6.</b> FCM forwards the message to the platform-level transport, which handles each platform's own configuration.</li>
+<li><b>Step 7.</b> The message reaches the device, and the notification is shown according to the configuration the app server sent.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>The identifiers</h3>
+<table class="stack">
+<thead><tr><th>Name</th><th>What it is, per the post</th></tr></thead>
+<tbody>
+<tr><td>Sender ID</td><td>A unique number that identifies the app server.</td></tr>
+<tr><td>API key</td><td>Used by FCM to authenticate the app server.</td></tr>
+<tr><td>App ID</td><td>The unique identity of the client app.</td></tr>
+<tr><td>Registration token</td><td>The FCM identity of the client app on one device; also called the instance ID.</td></tr>
+</tbody>
+</table>
+<div class="callout"><p><b>Changed since the post.</b> Google deprecated the legacy FCM APIs on June 20, 2023 and began shutting them down on July 22, 2024. App servers now use the HTTP v1 API, which authenticates with short-lived OAuth 2.0 access tokens from a service account instead of a fixed server key.</p></div>
+<h3>Keeping tokens fresh</h3>
+<p>Firebase's token guide backs up step 3. By default FCM considers a registration stale once its app instance hasn't connected for a month, and on Android a token that stays inactive for 270 days expires. Store a timestamp with each token, update it whenever the app sends the token again, and delete tokens FCM reports as invalid.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Offline phone lab">Offline phone lab: what FCM keeps</h2>
+<p class="lead">Step 5 says FCM stores messages for a device that isn't online. The storage has limits. Turn a phone off, send it chat messages and live match scores, and see what arrives when it comes back.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One phone, one app</span><span id="o-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Phone offline for <b id="o-dv">2 days</b></span><input type="range" id="o-d" min="0" max="4" step="1" value="2"></label>
+<label class="rng"><span>Chat messages sent meanwhile <b id="o-nv">30</b></span><input type="range" id="o-n" min="0" max="150" step="10" value="30"></label>
+<div class="ctl" role="group" aria-label="Lifespan of chat messages"><span class="muted">Chat message lifespan</span><button type="button" class="tb" data-ot="60" aria-pressed="false">1 hour</button><button type="button" class="tb" data-ot="1440" aria-pressed="false">1 day</button><button type="button" class="tb" data-ot="40320" aria-pressed="true">4 weeks, the default</button></div>
+<label class="chk"><input type="checkbox" id="o-s" checked> Six live matches, two hours each, also send score updates every 10 minutes: collapsible, one collapse key per match</label>
+<svg id="o-svg" viewBox="0 0 1000 200" role="img" aria-label="Messages sent while the phone was offline, and what happened to each"></svg>
+<p class="muted o-leg">Blue: delivered when the phone reconnects. Gray: expired, older than its lifespan. Red: thrown away because more than 100 were waiting.</p>
+<div class="kv" id="o-kv"></div>
+<p id="o-txt"></p>
+<p class="muted">Rules from Firebase's documentation: up to 100 stored non-collapsible messages per app instance, after which they are all dropped and an Android app gets onDeletedMessages() when it reconnects; a default and maximum lifespan of four weeks; only four collapse keys kept. FCM doesn't say which four keys it keeps; the lab keeps the four updated last.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="topics"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Over to you</p>
+<h2 id="topics-h" data-toc="When to subscribe to a topic">When should the app subscribe to a topic?</h2>
+<div class="cols">
+<div class="prose">
+<p>In step 4 the app server can also send to a topic, much like a Kafka topic: one message, delivered to every app instance subscribed to it. The server never has to list the tokens.</p>
+<p>The question is when the client app should subscribe. Some answers:</p>
+</div>
+<ul class="prose">
+<li><b>When the user opts in to something.</b> Following a team, a route or a product line is the natural moment to subscribe to its topic, and unfollowing is the moment to unsubscribe.</li>
+<li><b>At first launch, for broad topics</b> the user didn't have to choose, such as announcements for everyone in one country or language, if the app has those.</li>
+<li><b>After a new token.</b> A reinstall or a token refresh can lose subscriptions, so the app should subscribe again to what the user follows, from the server's copy of their choices.</li>
+<li><b>Not for anything personal.</b> Anyone who can subscribe to a topic gets its messages, so a message meant for one person goes to that person's tokens instead.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec soft" id="passwords"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="passwords-h" data-toc="Storing passwords safely">How to store passwords safely in the database</h2>
+<p class="lead">The issue linked a video on this. The steps below are the standard approach, with the current numbers from OWASP's Password Storage Cheat Sheet.</p>
+<div class="cols">
+<div class="prose">
+<ol>
+<li><b>Never store the password itself.</b> Anyone who reads the table, from a leaked backup to a curious insider, has every password, and people reuse passwords on other sites.</li>
+<li><b>A plain hash isn't enough.</b> Hashes like SHA-256 are built to be fast, so an attacker can try billions of guesses. Equal passwords also give equal hashes, so one guess cracks every user who chose that password, and tables of precomputed hashes work.</li>
+<li><b>Add a salt.</b> A salt is a random value, unique to each password, stored next to the hash. It isn't secret. It makes equal passwords hash differently and makes precomputed tables useless.</li>
+<li><b>Use a slow function made for passwords.</b> OWASP recommends Argon2id with at least 19 MiB of memory, 2 iterations and 1 degree of parallelism. Where FIPS-140 compliance is required, use PBKDF2 with HMAC-SHA-256 and at least 600,000 iterations. bcrypt is for legacy systems: a work factor of 10 or more, and it only reads the first 72 bytes.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>Checking a password at login</h3>
+<p>Look up the user's salt and stored hash. Hash the password they typed with that salt and the same settings. If the result equals the stored hash, the password is right. Compare in constant time, so the response time doesn't reveal how many bytes matched.</p>
+<h3>Changing the settings later</h3>
+<p>Store the algorithm and its settings with each hash. When you raise the work factor, rehash a user's password the next time they log in, since that is the only time you have it.</p>
+</div>
+</div>
+<div class="sim" style="margin-top:24px">
+<div class="sim-h"><span class="label">Three users, one leaked table</span><span id="p-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="How the password column is stored"><span class="muted">Store as</span><button type="button" class="tb" data-pm="plain" aria-pressed="false">Plain text</button><button type="button" class="tb" data-pm="sha" aria-pressed="false">SHA-256</button><button type="button" class="tb" data-pm="salt" aria-pressed="false">SHA-256 + salt</button><button type="button" class="tb" data-pm="pbkdf2" aria-pressed="true">PBKDF2 + salt</button></div>
+<table class="stack" id="p-tab"><thead><tr><th>User</th><th>Salt</th><th>Stored in the password column</th></tr></thead><tbody></tbody></table>
+<div class="ctl p-login"><label>Log in as <select id="p-u"><option>ama</option><option>ben</option><option>chidi</option></select></label><label>with <input id="p-pw" type="text" value="sunflower1" autocomplete="off" spellcheck="false"></label><button type="button" class="tb pri" id="p-go">Check</button></div>
+<p id="p-login" class="muted"></p>
+<div class="kv" id="p-kv"></div>
+<p id="p-txt"></p>
+<p class="muted">Everything here runs in your browser with Web Crypto, which offers PBKDF2 but not Argon2id. The salts are random, so they change each time the page loads. The timings are measured on your device; an attacker's GPUs are much faster at SHA-256, which is exactly why the slow function matters.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="algos"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The headline item</p>
+<h2 id="algos-h" data-toc="Algorithms to know">Algorithms you should know for system design</h2>
+<div class="cols">
+<div class="prose">
+<p>The post's main item is a list of algorithms to know before system design interviews, each with a priority and a use case. They are good to understand for any software engineer, not only for interviews. In an interview, knowing how an algorithm is used in real systems generally matters more than its implementation details.</p>
+<p>It's hard to rank algorithms by importance objectively, and the author asked readers for suggestions. The stars mean:</p>
+<ul>
+<li><b>Five stars:</b> very important. Understand how it works and why.</li>
+<li><b>Three stars:</b> important to some extent. You may not need the implementation details.</li>
+<li><b>One star:</b> advanced. Good to know for senior candidates.</li>
+</ul>
+<p>Each algorithm has its own section, with labs, in <a href="interview-algorithms.html">Algorithms you should know before you take system design interviews</a>.</p>
+</div>
+<table class="stack">
+<thead><tr><th>Algorithm</th><th>Priority</th><th>Use case</th></tr></thead>
+<tbody>
+<tr><td><a href="interview-algorithms.html#geo">Geohash</a></td><td class="stars">★★★★★</td><td>Location-based service</td></tr>
+<tr><td><a href="interview-algorithms.html#geo">Quadtree</a></td><td class="stars">★★★★★</td><td>Location-based service</td></tr>
+<tr><td><a href="interview-algorithms.html#ring">Consistent hashing</a></td><td class="stars">★★★★★</td><td>Balance the load within a cluster of services</td></tr>
+<tr><td><a href="interview-algorithms.html#rate">Leaky bucket</a></td><td class="stars">★★★★★</td><td>Rate limiter</td></tr>
+<tr><td><a href="interview-algorithms.html#rate">Token bucket</a></td><td class="stars">★★★★★</td><td>Rate limiter</td></tr>
+<tr><td><a href="interview-algorithms.html#trie">Trie</a></td><td class="stars">★★★★★</td><td>Search autocomplete</td></tr>
+<tr><td><a href="interview-algorithms.html#rsync">Rsync</a></td><td class="stars">★★★☆☆</td><td>File transfers</td></tr>
+<tr><td><a href="interview-algorithms.html#raft">Raft and Paxos</a></td><td class="stars">★★★☆☆</td><td>Consensus</td></tr>
+<tr><td><a href="interview-algorithms.html#bloom">Bloom filter</a></td><td class="stars">★★★☆☆</td><td>Eliminate costly lookups</td></tr>
+<tr><td><a href="interview-algorithms.html#merkle">Merkle tree</a></td><td class="stars">★★★☆☆</td><td>Find inconsistencies between nodes</td></tr>
+<tr><td><a href="interview-algorithms.html#hll">HyperLogLog</a></td><td class="stars">★☆☆☆☆</td><td>Count unique values fast</td></tr>
+<tr><td><a href="interview-algorithms.html#cms">Count-min sketch</a></td><td class="stars">★☆☆☆☆</td><td>Estimate the frequencies of items</td></tr>
+<tr><td><a href="interview-algorithms.html#wheel">Hierarchical timing wheels</a></td><td class="stars">★☆☆☆☆</td><td>Job scheduler</td></tr>
+<tr><td><a href="interview-algorithms.html#ot">Operational transformation</a></td><td class="stars">★☆☆☆☆</td><td>Collaborative editing</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: bus delay alerts</h2>
+<p class="lead">Wanjiru's team runs a bus ticket app. Riders save the routes they take, and the app warns them when a bus on one of those routes is late. The phones get their tokens from FCM on Android and APNs on iOS; the cloud side keeps track of devices, decides who to tell, and hands the messages to a push service.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>No password table.</b> The team never stores passwords: the sign-in service does, so the advice above is its job. The team's own tables hold device tokens, which tie a person to their phones, so they get the same care as other personal data.</li>
+<li><b>Topics are routes.</b> This is the "over to you" in practice: a rider subscribes when they save a route, and the delay alert goes to one topic or tag, not to a list of tokens.</li>
+<li><b>Short lifespan for alerts.</b> A delay alert is useless after the bus has left, so it is sent with a one-hour lifespan, and with the route as its collapse key so a newer delay replaces an older one.</li>
+<li><b>Stale devices expire.</b> Each device row has a last-seen time and a time-to-live, so phones that haven't checked in for 60 days disappear on their own.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For a notification system.</p></div>
+<ol class="steps">
+<li><p>Show where the token comes from, who stores it, and how stale tokens are removed.</p></li>
+<li><p>Name the platform services: FCM for Android, APNs for iOS, Web Push for browsers.</p></li>
+<li><p>Pick per message type: collapsible or not, and how long it is worth keeping.</p></li>
+<li><p>Say what happens when a phone is offline for a week, and how the app catches up.</p></li>
+<li><p>Use topics for fan-out to followers; send personal messages to tokens.</p></li>
+<li><p>Store passwords as salted, slow hashes, or leave them to the identity service.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What is a registration token, and who keeps it?</summary><div><p>FCM's identity for one client app on one device, also called the instance ID. FCM generates it; the app sends it to the app server, which stores it and includes it in every message for that device.</p></div></details>
+<details class="qa"><summary>Why store a timestamp with each token?</summary><div><p>To find stale tokens. FCM treats a registration as stale after a month without the app connecting, and Android tokens expire after 270 days of inactivity.</p></div></details>
+<details class="qa"><summary>A phone is offline while 150 chat messages are sent to it. What does it get?</summary><div><p>None of them from storage: once more than 100 are waiting, FCM drops them all, and on Android the app gets onDeletedMessages() when it reconnects. It should then fetch what it missed from the app server.</p></div></details>
+<details class="qa"><summary>When is a collapsible message the right choice?</summary><div><p>When only the newest message matters, like a score or a "new mail" ping. FCM keeps only the latest message per collapse key, and up to four keys per device.</p></div></details>
+<details class="qa"><summary>Why isn't SHA-256 good enough for passwords?</summary><div><p>It's fast, so attackers can try guesses quickly, and without a salt equal passwords give equal hashes. Use a salted, slow password hash such as Argon2id.</p></div></details>
+<details class="qa"><summary>Is the salt secret?</summary><div><p>No. It is stored next to the hash. Its job is to make each hash unique, not to be hidden.</p></div></details>
+<details class="qa"><summary>What do three stars mean in the post's list?</summary><div><p>Important to some extent; you may not need to know the implementation details.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep14-algorithms-you-should-known">“EP14: Algorithms you should know for System Design. Also...”</a> (Jul 9, 2022), ByteByteGo newsletter, with the items on the algorithms list, storing passwords and how Firebase Cloud Messaging pushes notifications. Also used: Firebase's guides to <a href="https://firebase.google.com/docs/cloud-messaging/manage-tokens">registration token management</a>, <a href="https://firebase.google.com/docs/cloud-messaging/customize-messages/collapsible-message-types">collapsible messages</a>, <a href="https://firebase.google.com/docs/cloud-messaging/customize-messages/setting-message-lifespan">message lifespan</a> and <a href="https://firebase.google.com/docs/cloud-messaging/migrate-v1">migrating to HTTP v1</a>, and the OWASP <a href="https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html">Password Storage Cheat Sheet</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+
+/* hero: FCM in seven steps */
+Flow($('#f-main'),{w:940,h:640,minw:820,label:'How Firebase Cloud Messaging pushes a notification: the client app registers with FCM and gets a registration token, sends the token to the app server, the console or app server sends a message to FCM, FCM stores it if the device is offline and forwards it to the Android, Apple or Web Push transport, which delivers it to the app',
+regions:[{x:705,y:262,w:190,h:290,t:'Platform transport'}],
+nodes:{app:{x:450,y:100,w:190,h:64,k:'app',t:'Client app',s:'Android · iOS · PC'},
+fcm:{x:450,y:420,w:150,h:56,k:'svc',t:'FCM'},store:{x:450,y:575,w:150,k:'db',t:'Message store'},
+con:{x:150,y:320,w:180,h:56,k:'app',t:'Notifications\nconsole'},srv:{x:150,y:500,w:180,h:56,k:'pink',t:'App server',s:'Admin SDK · HTTP API'},
+and:{x:800,y:330,w:170,t:'Android\ntransport'},ios:{x:800,y:420,w:170,t:'Apple Push\nNotification service'},web:{x:800,y:510,w:170,t:'Web Push'},
+tpt:{x:800,y:262,k:'txt',t:''}},
+edges:{e1:{a:'app',b:'fcm',o:-16,t:'1 · sender ID, API key, app ID',lx:112},e2:{a:'fcm',b:'app',o:-16,t:'2 · registration token',lx:-86},
+e3:{a:'app',b:'srv',ap:[353,100],via:[[40,100],[40,500]],bp:[58,500],t:'3 · send the token',lx:112,ly:-10},
+e41:{a:'con',b:'fcm',t:'4.1 compose',ly:-12},e42:{a:'srv',b:'fcm',t:'4.2 send',ly:14},
+e5:{a:'fcm',b:'store',t:'5 · store if offline',lx:78},
+e6a:{a:'fcm',b:'and'},e6b:{a:'fcm',b:'ios',t:'6 · forward',ly:-12},e6c:{a:'fcm',b:'web'},
+e7:{a:'tpt',b:'app',via:[[800,100]],bp:[547,100],t:'7 · deliver and display',lx:-124,ly:-12}},
+steps:[{e:['e1'],n:['app','fcm'],t:'Register',d:'The first time the client app starts, it sends credentials to FCM: the sender ID, the API key and the app ID.',p:'IDs'},
+{e:['e2'],n:['app'],t:'A registration token',d:'FCM generates a registration token for this app instance, also called the instance ID. Every notification for this device must carry it.',p:'token'},
+{e:['e3'],n:['srv'],t:'Tell the app server',d:'The app sends its token to the app server, which caches it. Store it with a timestamp and remove stale tokens from time to time, or the list only grows.',p:'token'},
+{e:['e41','e42'],n:['con','srv'],t:'Send a message',d:'Either compose the message in the console GUI (4.1) or send it from the app server (4.2) with the Firebase Admin SDK or over HTTP.',p:'msg'},
+{e:['e5'],n:['store'],t:'Hold it if offline',d:'FCM receives the message and, if the device isn\'t online, keeps it in the message store. <a href="#lab">The lab below</a> shows the limits.',p:'msg'},
+{e:['e6a','e6b','e6c'],n:['and','ios','web'],t:'Platform transport',d:'FCM forwards the message to the transport for the device\'s platform, which handles that platform\'s own configuration.',p:'msg'},
+{e:['e7'],n:['app'],t:'Deliver and display',d:'The message reaches the device, and the notification is shown the way the app server configured it. The user taps it, and the app opens.',p:'notify'}]});
+
+/* offline phone lab */
+{
+const DS=[10,180,2880,10080,50400],DL=['10 minutes','3 hours','2 days','1 week','5 weeks'];
+const TL={60:'one-hour',1440:'one-day',40320:'four-week'};
+let ttl=40320;
+const span=m=>m<60?m+' min':m<1440?(m/60)+' h':m<10080?(m/1440)+' days':(m/10080)+(m===10080?' week':' weeks');
+function sim(D,n,ttl,sc){
+  const st=Array(n).fill('ok'),ts=[...Array(n)].map((_,i)=>D*(i+0.5)/n);let pend=[],deleted=false,dropAt=null;
+  for(let i=0;i<n;i++){pend=pend.filter(j=>{if(ts[i]-ts[j]>ttl){st[j]='exp';return false}return true});pend.push(i);
+    if(pend.length>100){pend.forEach(j=>st[j]='drop');pend=[];deleted=true;dropAt=ts[i]}}
+  pend.forEach(j=>{if(D-ts[j]>ttl)st[j]='exp'});
+  const end=Math.min(D,120),last=[1,2,3,4,5,6].map(k=>k+10*Math.floor((end-k)/10)),u=Math.floor((end-1)/10)+1;
+  const live=[...last.keys()].filter(i=>D-last[i]<=40320),keep=sc?live.sort((a,b)=>last[b]-last[a]).slice(0,4):[];
+  return {st,ts,deleted,dropAt,u,keep,gone:sc&&!live.length}}
+function draw(){
+  const D=DS[+$('#o-d').value],n=+$('#o-n').value,sc=$('#o-s').checked;$('#o-dv').textContent=DL[+$('#o-d').value];$('#o-nv').textContent=n;
+  const r=sim(D,n,ttl,sc),X=t=>60+t/D*880;
+  let s='<line x1="60" y1="96" x2="940" y2="96" stroke="var(--rule-strong)"/>';
+  s+=T(60,116,'phone goes offline','font:11px var(--fm);fill:var(--muted)')+T(940,116,'reconnects after '+span(D),'font:11px var(--fm);fill:var(--muted)','end');
+  s+=T(14,62,'Chat','font:600 12px var(--fm);fill:var(--ink)');
+  r.st.forEach((x,i)=>{const c=x==='ok'?'var(--blue)':x==='drop'?'var(--red)':'#fff';s+='<rect x="'+(X(r.ts[i])-2).toFixed(1)+'" y="40" width="4" height="44" fill="'+c+'" stroke="'+(x==='exp'?'rgba(15,15,15,.45)':'none')+'"/>'});
+  if(!n)s+=T(500,66,'no chat messages sent','font:12px var(--fm);fill:var(--muted)','middle');
+  if(r.dropAt!==null)s+='<line x1="'+X(r.dropAt).toFixed(1)+'" y1="30" x2="'+X(r.dropAt).toFixed(1)+'" y2="92" stroke="var(--red)" stroke-dasharray="3 3"/>'+T(X(r.dropAt)+4,28,'101st waiting: all dropped','font:10.5px var(--fm);fill:var(--red)',X(r.dropAt)>760?'end':'');
+  s+=T(14,162,'Scores','font:600 12px var(--fm);fill:var(--ink)');
+  for(let k=0;k<6;k++){const x=90+k*142,ok=r.keep.includes(k);s+='<rect x="'+x+'" y="138" width="124" height="36" fill="'+(!sc?'#fff':ok?'var(--blue)':'#fff')+'" stroke="'+(!sc?'var(--rule)':ok?'var(--blue)':'var(--red)')+'"/>'+T(x+62,155,'match '+(k+1),'font:600 11px var(--fm);fill:'+(sc&&ok?'#fff':!sc?'var(--muted)':'var(--red)'),'middle')+T(x+62,168,!sc?'off':ok?'latest score':r.gone?'expired':'nothing arrives','font:10.5px var(--fm);fill:'+(sc&&ok?'#fff':'var(--muted)'),'middle')}
+  $('#o-svg').innerHTML=s;
+  const c=k=>r.st.filter(x=>x===k).length,ok=c('ok'),ex=c('exp'),dr=c('drop');
+  $('#o-kv').innerHTML='<div><b>'+ok+' of '+n+'</b><span>chat messages delivered</span></div><div><b>'+ex+'</b><span>expired</span></div><div><b>'+dr+'</b><span>dropped</span></div><div><b>'+(r.deleted?'yes':'no')+'</b><span>onDeletedMessages()</span></div><div><b>'+(sc?r.keep.length+' of 6':'off')+'</b><span>matches with a score</span></div>';
+  let t='';
+  if(!n)t='No chat messages were sent. ';
+  else if(ok===n)t='All '+n+' chat messages were still waiting, so all of them arrive when the phone reconnects. ';
+  else{
+    if(dr)t+='At one point more than 100 chat messages were waiting, so FCM threw away all '+dr+' it held. On Android the app gets onDeletedMessages() when it reconnects, and should fetch what it missed from the app server. ';
+    if(ex)t+=ex+' message'+(ex>1?'s were':' was')+' older than the '+TL[ttl]+' lifespan and expired. ';
+    if(ok)t+=ok+' still arrive'+(ok===1?'s':'')+'. ';}
+  if(sc&&r.gone)t+='The matches ended five weeks ago, so even their last scores are older than four weeks and expired: the phone gets no scores at all. ';
+  else if(sc)t+='Each match sent '+(r.u>1?'up to '+r.u+' score updates':'one score update')+', but with a collapse key only the newest per match is kept, and FCM keeps only four keys: the phone gets the latest score for four matches and nothing for the other two. ';
+  if(D>=43200)t+='The phone was away for more than a month, so by FCM\'s default rule its registration is now stale; an app server that prunes stale tokens would have stopped sending to it.';
+  $('#o-txt').textContent=t.trim();
+  const st=$('#o-st');st.className='st '+(dr?'bad':ex?'wait':'ok');st.textContent=dr?'messages dropped':ex?'some expired':'all kept';
+}
+$$('[data-ot]').forEach(bt=>bt.addEventListener('click',()=>{ttl=+bt.dataset.ot;press('[data-ot]',bt);draw()}));
+['#o-d','#o-n','#o-s'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* password lab */
+{
+const U=[['ama','sunflower1'],['ben','sunflower1'],['chidi','correct horse battery staple']],IT=600000;
+const enc=new TextEncoder(),hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const salts=U.map(()=>crypto.getRandomValues(new Uint8Array(16)));
+const cat=(a,b)=>{const o=new Uint8Array(a.length+b.length);o.set(a);o.set(b,a.length);return o};
+let mode='pbkdf2',rows=[],tSha=null,tPb=null,busy=0;
+async function hash(m,pw,salt){
+  if(m==='plain')return pw;
+  if(m==='sha')return hex(await crypto.subtle.digest('SHA-256',enc.encode(pw)));
+  if(m==='salt')return hex(await crypto.subtle.digest('SHA-256',cat(salt,enc.encode(pw))));
+  const k=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:IT},k,256))}
+const dur=s=>s<=0?'under 1 µs':s<1e-3?(s*1e6).toFixed(0)+' µs':s<1?(s*1e3).toFixed(s<0.01?1:0)+' ms':s<120?s.toFixed(1)+' s':s<7200?(s/60).toFixed(1)+' min':(s/3600).toFixed(1)+' hours';
+async function measureSha(){const p=enc.encode('sunflower1'),n=2000,t0=performance.now();for(let i=0;i<n;i++)await crypto.subtle.digest('SHA-256',p);return (performance.now()-t0)/n/1000}
+async function build(){
+  const my=++busy;$('#p-st').className='st wait';$('#p-st').textContent='hashing…';
+  const t0=performance.now();const out=[];for(let i=0;i<U.length;i++)out.push(await hash(mode,U[i][1],salts[i]));const el=(performance.now()-t0)/1000;
+  if(my!==busy)return;rows=out;if(mode==='pbkdf2')tPb=el/U.length;if(tSha===null)tSha=await measureSha();
+  if(my!==busy)return;draw()}
+function draw(){
+  const salted=mode==='salt'||mode==='pbkdf2',short=v=>v.length>28?v.slice(0,28)+'…':v;
+  $('#p-tab tbody').innerHTML=U.map((u,i)=>'<tr><td>'+u[0]+'</td><td style="font-family:var(--fm)">'+(salted?hex(salts[i]).slice(0,16)+'…':'none')+'</td><td style="font-family:var(--fm)'+(mode==='sha'&&i<2?';color:var(--red)':'')+'">'+esc(short(rows[i]||''))+'</td></tr>').join('');
+  const per=mode==='plain'?0:mode==='pbkdf2'?(tPb||0):(tSha||0),guesses=mode==='plain'?0:mode==='sha'?1000:3000;
+  $('#p-kv').innerHTML='<div><b>'+(mode==='plain'?'3 of 3':'2 of 3')+'</b><span>users cracked</span></div><div><b>'+(mode==='plain'?'none':fmt(guesses))+'</b><span>hashes the attacker computes</span></div><div><b>'+(mode==='plain'?'none':dur(per))+'</b><span>one hash, on this device</span></div><div><b>'+(mode==='plain'?'none':dur(per*guesses))+'</b><span>whole attack, on this device</span></div>';
+  const T2={plain:'The table leaks, and the attacker reads all three passwords. No work at all, and ama and ben have just given away the password they probably use elsewhere too.',
+    sha:'ama and ben have the same hash, which tells the attacker they share a password. The attacker hashes a list of 1,000 common passwords once; sunflower1 is on it, so one match cracks both. chidi\'s long passphrase isn\'t on the list. A table of precomputed hashes would have done the same without any hashing at all.',
+    salt:'Now every row has its own salt, so ama and ben no longer match and precomputed tables are useless. But SHA-256 is fast: the attacker hashes the 1,000 guesses again for each user, 3,000 hashes, and still cracks ama and ben in moments.',
+    pbkdf2:'Each guess now costs '+fmt(IT)+' iterations of HMAC-SHA-256, OWASP\'s minimum for PBKDF2. The same 3,000 guesses that took moments against salted SHA-256 take far longer, and every user needs their own run. Weak passwords still fall eventually, which is why sign-up should reject the most common ones.'};
+  $('#p-txt').textContent=T2[mode]+(mode!=='plain'&&tSha&&per?' Here one hash took '+dur(per)+'.':'');
+  const st=$('#p-st');const M={plain:['bad','passwords readable'],sha:['bad','equal hashes'],salt:['wait','fast to guess'],pbkdf2:['ok','slow to guess']}[mode];st.className='st '+M[0];st.textContent=M[1];
+}
+async function check(){
+  const i=+$('#p-u').selectedIndex,pw=$('#p-pw').value;$('#p-login').textContent='checking…';
+  const t0=performance.now(),h=await hash(mode,pw,salts[i]),ms=performance.now()-t0,ok=h===rows[i];
+  $('#p-login').textContent=(ok?'Match: log in. ':'No match: wrong password. ')+(mode==='plain'?'Compared the text directly.':'Hashed what was typed'+(mode==='salt'||mode==='pbkdf2'?' with '+U[i][0]+'\'s salt':'')+' in '+(ms<0.1?'under 0.1 ms':dur(ms/1000))+' and compared it with the stored value.')}
+$$('[data-pm]').forEach(bt=>bt.addEventListener('click',()=>{mode=bt.dataset.pm;press('[data-pm]',bt);$('#p-login').textContent='';build()}));
+$('#p-go').addEventListener('click',check);
+build();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1120,h:580,minw:920,label:{aws:'Bus delay alerts on AWS: riders sign in with Amazon Cognito, the app registers its push token through API Gateway and Lambda into DynamoDB and an SNS platform endpoint, EventBridge trip events trigger a Lambda notifier that publishes to an SNS topic per route, and SNS delivers through FCM and APNs',az:'Bus delay alerts on Azure: riders sign in with Microsoft Entra External ID, the app registers its push token through API Management and Functions into Cosmos DB and a Notification Hubs installation, Event Grid trip events trigger a Function that sends to a route tag, and Notification Hubs delivers through FCM and APNs'},
+nodes:{ph:{x:70,y:270,k:'user',any:['Rider\'s phone','','the rider\'s phone']},
+auth:{x:310,y:90,w:170,aws:['Sign-in','Amazon Cognito','Amazon Cognito'],az:['Sign-in','Entra External ID','Microsoft Entra External ID'],r:'Sign-in and passwords'},
+api:{x:310,y:270,w:170,k:'svc',aws:['Devices API','API Gateway · Lambda','the devices API, API Gateway with Lambda'],az:['Devices API','APIM · Functions','the devices API, API Management with Azure Functions'],r:'Token registration'},
+tok:{x:580,y:270,w:170,k:'db',aws:['Device table','DynamoDB · TTL','a DynamoDB device table'],az:['Device table','Cosmos DB · TTL','a Cosmos DB device container'],r:'Token store',n:'User, token, endpoint, last seen; expires after 60 days.'},
+pns:{x:310,y:470,w:170,k:'ext',any:['FCM · APNs','platform push','FCM for Android and APNs for iOS']},
+push:{x:580,y:470,w:180,k:'svc',aws:['SNS mobile push','topic per route','Amazon SNS mobile push'],az:['Notification Hubs','tag per route','Azure Notification Hubs'],r:'Push service'},
+send:{x:830,y:470,w:160,k:'dark',aws:['Notifier','Lambda','the notifier, a Lambda function'],az:['Notifier','Azure Functions','the notifier, an Azure Function'],r:'Notifier'},
+trip:{x:1050,y:470,w:120,aws:['Trip events','EventBridge','EventBridge'],az:['Trip events','Event Grid','Event Grid'],r:'Events'}},
+edges:{c1:{a:'ph',b:'auth',t:'sign in',lx:-26,ly:-4},c2:{a:'ph',b:'api',t:'token',ly:-12},c3:{a:'api',b:'tok',t:'save',ly:-12},
+c4:{a:'trip',b:'send',t:'bus late',ly:-12},c5:{a:'send',b:'tok',t:'who rides it?',lx:40,ly:-4},c6:{a:'send',b:'push',t:'publish',ly:-12},c7:{a:'push',b:'pns',t:'deliver',ly:-12},c8:{a:'pns',b:'ph',bp:[96,296],t:'notification',lx:-10,ly:12}},
+steps:[{e:['c1'],n:['auth'],t:'Sign in',d:'The rider signs in through {auth}. The app\'s own servers never see or store the password; storing it as a salted, slow hash is the sign-in service\'s job.',p:'login'},
+{e:['c2','c3'],n:['api','tok'],t:'Register the device',d:{aws:'The app gets its token from FCM or APNs and sends it to {api}. The Lambda function creates an SNS platform endpoint for the token and saves user, token, endpoint ARN and a last-seen time in {tok}.',az:'The app gets its token from FCM or APNs and sends it to {api}. The function creates or updates a Notification Hubs installation for the device, tagged with the user, and saves user, token, installation ID and a last-seen time in {tok}.'},p:'token'},
+{e:['c2','c3'],n:['push'],t:'Follow a route',d:{aws:'The rider saves route 42. The API subscribes the device\'s endpoint to the SNS topic for route 42: the "subscribe when the user opts in" answer from above.',az:'The rider saves route 42. The API adds the tag route_42 to the device\'s installation: the "subscribe when the user opts in" answer from above.'},p:'route 42'},
+{e:['c4','c6'],n:['send','push'],t:'A bus is late',d:{aws:'The trip system puts "bus 42 is 15 minutes late" on {trip}. {send} publishes one message to the route 42 topic, with a one-hour lifespan and the route as collapse key.',az:'The trip system puts "bus 42 is 15 minutes late" on {trip}. {send} sends one message to the tag route_42, with a one-hour lifespan and the route as collapse key.'},p:'late'},
+{e:['c7','c8'],n:['pns'],t:'Delivered',d:'{push} hands the message to FCM for Android phones and APNs for iPhones, which deliver it. A phone that is off for two hours never sees the alert: it expired after one, as it should.',p:'alert'},
+{e:['c5'],n:['tok'],t:'Clean up',d:'When FCM or APNs reports a token invalid, {send} deletes that device. Devices that haven\'t checked in for 60 days expire from {tok} on their own.',p:'prune'}],
+extra:[['Collapse key','FCM collapse_key, apns-collapse-id','FCM collapse_key, apns-collapse-id','The newest delay for a route replaces the older one.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

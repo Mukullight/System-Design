@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Message queue and NoSQL with a 10x performance boost</title>
+<meta name="description" content="How ScyllaDB and Redpanda use thread-per-core, shared-nothing designs on modern hardware: a request crossing cores, a CPU budget calculator, scaling and scheduler labs, and a telemetry pipeline on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#u-svg,#c-svg{width:100%;height:auto;display:block;margin:12px 0 4px}
+</style>
+</head>
+<body data-root="../" data-post="seastar-10x">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>43</span></nav>
+<h1>Message queue and NoSQL with a 10x performance boost</h1>
+<p class="lead">ScyllaDB and Redpanda belong to a class of storage software that claims at least an order of magnitude better performance than Apache Cassandra and Apache Kafka. The interface stays the same; everything under it is rebuilt for a decade of hardware change. This page animates a request crossing the cores of a shared-nothing broker and computes how little CPU time a modern network leaves per message. A scaling lab compares shared memory with shared nothing, and a scheduler lab shows the drawback the post warns about. Then it runs a scooter telemetry pipeline on Redpanda and ScyllaDB on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Scaling and scheduler labs</span><a class="chip" href="https://blog.bytebytego.com/p/message-queue-and-nosql-with-10x">Original post · Jun 3, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="trends"><div class="in">
+<div class="cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Why now</p>
+<h2 id="decade" data-toc="A decade of hardware">A decade of hardware</h2>
+<p>These systems take full advantage of a decade of change in computer architecture.</p>
+<ul>
+<li>When Apache Cassandra came out in the late 2000s, an AWS EC2 instance with a few physical cores and 64 GB of RAM was high end.</li>
+<li>When Apache Kafka came out in the early 2010s, an SSD cost about 30 times more per GB than a spinning disk.</li>
+<li>Now we can rent an EC2 instance with 36 physical cores, 15 TB of NVMe SSD and 512 GB of RAM. 25 Gbps networking is common and some instances have 100 Gbps. An NVMe SSD is about 100 times faster than a spinning disk from a decade earlier.</li>
+</ul>
+<p>Software designed for a few cores and slow disks leaves most of such a machine idle. Using it fully takes a new design, and the calculator shows why: at these speeds, each core gets only microseconds per message.</p>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">CPU time per message</span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Network"><span class="muted">Network</span><button type="button" class="tb" data-g="1" aria-pressed="false">1 Gbps</button><button type="button" class="tb" data-g="10" aria-pressed="false">10 Gbps</button><button type="button" class="tb" data-g="25" aria-pressed="true">25 Gbps</button><button type="button" class="tb" data-g="100" aria-pressed="false">100 Gbps</button></div>
+<label class="rng"><span>Message size <b id="t-sv">1 KB</b></span><input type="range" id="t-s" min="0" max="8" value="3"></label>
+<label class="rng"><span>Physical cores <b id="t-cv">36</b></span><input type="range" id="t-c" min="4" max="128" step="4" value="36"></label>
+<label class="rng"><span>Assumed cost of a context switch, with its cache misses <b id="t-xv">3 µs</b></span><input type="range" id="t-x" min="1" max="10" value="3"></label>
+<div class="kv" id="t-kv"></div>
+<p class="muted" id="t-txt"></p>
+</div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="design"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The design</p>
+<h2 id="three" data-toc="Three decisions">Three architectural decisions</h2>
+<div class="cols3">
+<div class="card"><span class="label">1 · Shared nothing, all async</span><p>Each request is served by a single core, and each thread is pinned to a core. Instead of sharding at the server level, think of it as sharding at the CPU core level: no memory contention between cores, and practically no locks. Everything is asynchronous, including file I/O and communication between cores, and each runs its own cooperative scheduler instead of relying on the kernel's general-purpose one. ScyllaDB and Redpanda both build on the same C++ library, Seastar.</p></div>
+<div class="card"><span class="label">2 · Same interface, low-level language</span><p>The external interface stays the same as the previous generation, so existing Cassandra and Kafka clients keep working. Under the hood everything is reimplemented in C++. There is no JVM and no garbage collection to tune in production, and tail latency stays low and predictable as the workload grows.</p></div>
+<div class="card"><span class="label">3 · Their own I/O and cache</span><p>Instead of relying on the kernel for file I/O and the page cache, these systems handle their own I/O and caching. The kernel is a very capable general-purpose system, but at this level of performance the software needs to control caching, file I/O and task scheduling itself.</p></div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>Why threads cost so much at high core counts</h3>
+<p>The traditional model runs many threads and lets the kernel switch between them. At the high core counts of modern servers, context switching is expensive: each thread has a large stack, and switching pollutes the CPU caches, slowing everything down. Threads that share data also need locks, and the cache line holding a lock bounces between cores every time a different core takes it.</p>
+<p>Seastar's answer is one thread per core and explicit message passing between cores instead of shared memory. Work is expressed as futures and promises, so a core never sits blocked waiting on a disk or a network reply. It just runs the next task that is ready.</p>
+</div>
+<figure class="hero-fig" id="f-io"></figure>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="scale" data-toc="Scaling lab">Scaling lab: shared memory vs shared nothing</h2>
+<p class="lead">How throughput grows as cores are added, using the Universal Scalability Law for the shared-memory design: a little contention for locks and a little cross-core coherency traffic per added core. The shared-nothing line pays one hop through a message queue whenever a request lands on a core that doesn't own its data.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Relative throughput vs cores</span><span id="u-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng"><span>Contention (time in locks) <b id="u-sv">3%</b></span><input type="range" id="u-s" min="0" max="10" step="0.5" value="3"></label>
+<label class="rng"><span>Coherency (cache-line traffic) <b id="u-kv2">0.05%</b></span><input type="range" id="u-k" min="0" max="0.2" step="0.01" value="0.05"></label>
+<label class="rng"><span>Cross-core hop, share of a request <b id="u-hv">10%</b></span><input type="range" id="u-h" min="0" max="50" value="10"></label>
+</div>
+<svg id="u-svg" viewBox="0 0 1000 340" role="img" aria-label="Throughput relative to one core for shared-memory and shared-nothing designs as cores grow from 1 to 128"></svg>
+<div class="kv" id="u-kv"></div>
+<p class="muted" id="u-txt"></p>
+</div>
+</div>
+<p class="muted" style="margin-top:14px">This is a model with numbers you choose, not a benchmark. It shows the shape of the argument: contention flattens a curve, and coherency traffic bends it back down, while independent cores keep adding throughput.</p>
+</div></section>
+
+<section class="sec soft" id="drawback"><div class="in">
+<div class="cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The cost</p>
+<h2 id="cost" data-toc="The drawback">The drawback</h2>
+<p>Performance doesn't come for free. This class of software is more complex than the generation before it. C++ is already difficult, and the asynchronous programming model that Seastar enforces makes the code harder still to reason about.</p>
+<p>A cooperative scheduler also means taking full responsibility for long-running tasks. The kernel won't preempt a task that hogs the core, so every task has to finish, or yield, quickly. Any latency from one errant task is felt across the entire stack, because everything else on that core waits behind it.</p>
+<p>The lab runs one core. Requests of 60 µs arrive every 100 µs, and at 1 ms a 5 ms task arrives, for example a large compaction step. Compare a task that never yields with one that yields every 100 µs.</p>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">One core, cooperative scheduling</span><span id="c-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Long task"><span class="muted">The 5 ms task</span><button type="button" class="tb" data-y="0" aria-pressed="true">never yields</button><button type="button" class="tb" data-y="1" aria-pressed="false">yields every 100 µs</button><button type="button" class="tb" data-y="2" aria-pressed="false">isn't there</button></div>
+<svg id="c-svg" viewBox="0 0 520 250" role="img" aria-label="Timeline of the core and the latency of each request"></svg>
+<div class="kv" id="c-kv"></div>
+<p class="muted" id="c-txt"></p>
+</div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Bruno's team runs telemetry for 200,000 rental e-scooters, each sending a GPS ping every 5 seconds: 40,000 pings a second, more at rush hour. The team moved from Kafka and Cassandra to Redpanda and ScyllaDB for steadier tail latency on fewer machines, and kept their client code.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Local NVMe is what they are built for, and it is ephemeral.</b> EC2 instance store and the Lsv3 NVMe disks are lost if the VM stops or moves. Durability comes from three replicas in three zones, plus backups to object storage.</li>
+<li><b>Size for cores, not just disk.</b> An i4i.32xlarge has 128 vCPUs, 1,024 GiB and 8 × 3,750 GB of NVMe with 75 Gbps networking; a Standard_L80s_v3 has 80 vCPUs, 640 GiB and 10 × 1.92 TB of NVMe with up to 32 Gbps. Thread-per-core software turns each core into an independent lane, so cores are the unit of capacity.</li>
+<li><b>Watch p99 per core.</b> A hot partition or a slow task shows up on one core long before it moves the average. Both systems export Prometheus metrics, and a per-shard view shows the one hot core.</li>
+<li><b>The same interface works both ways.</b> The producers speak the Kafka API and the writer speaks CQL, so moving to a managed service later is a configuration change, not a rewrite.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "how do ScyllaDB and Redpanda get 10x?"</p></div>
+<ol class="steps">
+<li><p>Hardware changed: many cores, NVMe about 100× faster than disk, 25 to 100 Gbps networks.</p></li>
+<li><p>Shared nothing: one pinned thread per core, data sharded by core, no locks.</p></li>
+<li><p>Everything asynchronous, including disk and cross-core calls, with a cooperative scheduler.</p></li>
+<li><p>C++ instead of the JVM: no garbage collection pauses, predictable tail latency.</p></li>
+<li><p>Own I/O and cache instead of the kernel's page cache.</p></li>
+<li><p>Cost: harder code, and one task that doesn't yield stalls its whole core.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What does "sharding at the CPU core level" mean?</summary><div><p>Each core owns its own slice of the data and serves the requests for it, the way a server owns a shard in a cluster. Cores pass messages instead of sharing memory.</p></div></details>
+<details class="qa"><summary>Why are context switches a bigger problem on a 36-core server with a 25 Gbps network?</summary><div><p>Each core gets only microseconds per message at line rate, and a switch with its cache misses can eat a large share of that budget.</p></div></details>
+<details class="qa"><summary>Why can existing Cassandra and Kafka applications use ScyllaDB and Redpanda?</summary><div><p>They keep the same external interfaces, CQL and the Kafka API, and change only the implementation.</p></div></details>
+<details class="qa"><summary>What does dropping the JVM buy?</summary><div><p>No garbage collection pauses or GC tuning, so tail latency stays low and predictable as load grows.</p></div></details>
+<details class="qa"><summary>Why is a long task more dangerous under a cooperative scheduler?</summary><div><p>Nothing preempts it. Every other task on that core waits until it finishes or yields, so one slow task raises latency for everything on the core.</p></div></details>
+<details class="qa"><summary>Why do these systems handle their own caching?</summary><div><p>To control what is cached and when I/O happens, instead of leaving it to the kernel's general-purpose page cache.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/message-queue-and-nosql-with-10x">“Message Queue and NoSQL with 10x Performance Boost”</a> (Jun 3, 2022) by Alex Xu, ByteByteGo newsletter, which cites Seastar, the Redpanda blog and ScyllaDB University. Details on Seastar, Redpanda and ScyllaDB are from <a href="https://seastar.io/shared-nothing/">seastar.io</a>, the <a href="https://docs.redpanda.com/current/get-started/architecture/">Redpanda architecture docs</a> and <a href="https://www.scylladb.com/product/technology/">ScyllaDB's technology page</a>; instance sizes are from the AWS i4i and Azure Lsv3 pages. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+
+/* hero: a produce request crossing cores in a shared-nothing broker */
+{
+const cx=[190,500,810],nodes={cl:{x:190,y:40,w:170,h:40,k:'app',t:'Kafka clients'}},regions=[];
+const rows=[['rpc',130,'RPC'],['kh',198,'Kafka handler\npartition router'],['mq',266,'Message queues'],['raft',334,'Raft'],['st',402,'Storage']];
+cx.forEach((c,i)=>{regions.push({x:c-125,y:80,w:250,h:360,t:'Core '+i});rows.forEach(([k,y,t])=>nodes[k+i]={x:c,y,w:200,h:k==='kh'?52:42,k:k==='mq'?'queue':'svc',t})});
+Flow($('#f-main'),{w:1000,h:460,minw:860,label:'One broker with three cores. A request lands on core 0, crosses to core 1 through a message queue, and core 1 replicates and stores it',regions,nodes,
+edges:{a:{a:'cl',b:'rpc0'},b:{a:'rpc0',b:'kh0'},c:{a:'kh0',b:'mq0',t:'not my partition',lx:62},d:{a:'mq0',b:'mq1',t:'message',ly:-12},e:{a:'mq1',b:'raft1'},f:{a:'raft1',b:'st1'},g:{a:'mq1',b:'mq0',ap:[400,280],bp:[290,280],t:'done',ly:14},h:{a:'mq2',b:'raft2'},i:{a:'raft2',b:'st2'}},
+steps:[{e:['a','b'],n:['rpc0','kh0'],t:'The request lands on core 0',d:'A Kafka client sends a produce request. Core 0 receives it and its Kafka handler parses it. Each core runs a single thread, pinned to that core, with its own memory.',p:'produce'},
+{e:['c','d'],n:['mq1'],t:'Hand it to the core that owns the work',d:'The partition router sees that this partition is handled by core 1. Core 0 doesn\'t reach into core 1\'s memory or take a lock; it puts the request on a message queue to core 1.',p:'message'},
+{e:['e','f'],n:['raft1','st1'],t:'Core 1 replicates and stores',d:'Core 1 replicates the write with Raft and appends it to storage, all on data that only core 1 touches. There is nothing to contend for.',p:'append'},
+{e:['h','i'],n:['mq0','mq1','mq2'],t:'Everything is asynchronous',d:'None of this blocks. Disk writes, network sends and the hop between cores all return futures, and each core\'s own scheduler keeps polling its queues and running whatever is ready. Core 2 serves its own partitions at the same time.',p:'future'},
+{e:['g','b','-a'],n:['kh0'],t:'Reply, and add lanes',d:'The result comes back to core 0 the same way and core 0 answers the client. More cores mean more independent lanes: no contention, close to linear scaling, and memory that stays local to each core.',p:'ack'}]});
+}
+
+/* the I/O path that skips the kernel */
+Flow($('#f-io'),{w:520,h:440,minw:420,label:'User-space I/O: the application hands tasks to Seastar\'s scheduler, which talks to other cores through queues and does its own disk and network I/O',
+regions:[{x:10,y:20,w:500,h:270,t:'User space'}],
+nodes:{app:{x:150,y:70,w:180,t:'Application'},sch:{x:150,y:160,w:180,t:'Task scheduler'},smp:{x:400,y:160,w:150,k:'queue',t:'Cross-core\nqueues'},
+io:{x:150,y:250,w:180,t:'Own cache, direct I/O'},net:{x:400,y:250,w:150,t:'Network stack'},
+pc:{x:222,y:330,w:200,h:40,k:'txt',t:'kernel page cache: skipped'},disk:{x:150,y:400,w:150,k:'db',t:'NVMe'},nic:{x:400,y:400,w:150,k:'queue',t:'NIC queue'}},
+edges:{a:{a:'app',b:'sch'},b:{a:'sch',b:'smp',ly:-10},c:{a:'smp',b:'sch',ap:[325,178],bp:[240,178]},d:{a:'sch',b:'io'},e:{a:'sch',b:'net'},f:{a:'io',b:'disk',ap:[110,276],bp:[110,374]},g:{a:'net',b:'nic'}},
+steps:[{e:['a'],n:['sch'],t:'Tasks, not threads',d:'The application hands work to Seastar\'s scheduler as small tasks chained with futures.',p:'task'},
+{e:['b','c'],n:['smp'],t:'Cross-core messages',d:'Work for another core goes through a queue to that core, and the reply comes back the same way.',p:'msg'},
+{e:['d','f'],n:['io','disk'],t:'Own cache and disk I/O',d:'Reads and writes go straight to the NVMe drive with direct I/O, and the application keeps its own cache instead of the kernel\'s page cache.',p:'read'},
+{e:['e','g'],n:['net','nic'],t:'Network',d:'Seastar can also run its network stack in user space on DPDK, so packets go between the application and the network card without the kernel.',p:'packet'}]});
+
+/* CPU time per message */
+{
+let g=25;const sizes=[128,256,512,1024,2048,4096,8192,16384,65536];
+const sz=b=>b>=1024?(b/1024)+' KB':b+' B';
+function draw(){
+  const b=sizes[+$('#t-s').value],c=+$('#t-c').value,x=+$('#t-x').value;
+  $('#t-sv').textContent=sz(b);$('#t-cv').textContent=c;$('#t-xv').textContent=x+' µs';
+  const mps=g*1e9/8/b,per=mps/c,bud=1e6/per;
+  $('#t-kv').innerHTML='<div><b>'+fmt(mps)+'</b><span>messages/s at line rate</span></div><div><b>'+fmt(per)+'</b><span>per core</span></div><div><b>'+(bud<10?bud.toFixed(2):bud.toFixed(1))+' µs</b><span>CPU per message</span></div>';
+  const share=x/bud*100;
+  $('#t-txt').textContent='A '+g+' Gbps link full of '+sz(b)+' messages delivers '+fmt(mps)+' a second. Spread over '+c+' cores, each core has '+(bud<10?bud.toFixed(2):bud.toFixed(1))+' µs per message for parsing, replication, storage and the reply. '+(share>=100?'One context switch at '+x+' µs costs more than the whole budget.':'One context switch at '+x+' µs would take '+share.toFixed(0)+'% of it.')+' (Payload only; headers and protocol overhead make the real budget smaller.)'}
+$$('[data-g]').forEach(bt=>bt.addEventListener('click',()=>{g=+bt.dataset.g;$$('[data-g]').forEach(y=>y.setAttribute('aria-pressed',y===bt));draw()}));
+['#t-s','#t-c','#t-x'].forEach(s=>$(s).addEventListener('input',draw));
+draw();
+}
+
+/* scaling lab: USL vs shared nothing */
+{
+const svg=$('#u-svg');
+function draw(){
+  const s=+$('#u-s').value/100,k=+$('#u-k').value/100,h=+$('#u-h').value/100;
+  $('#u-sv').textContent=(s*100).toFixed(1).replace('.0','')+'%';$('#u-kv2').textContent=(k*100).toFixed(2)+'%';$('#u-hv').textContent=Math.round(h*100)+'%';
+  const usl=n=>n/(1+s*(n-1)+k*n*(n-1)),sn=n=>n/(1+h*(n-1)/n);
+  const N=128,X0=60,X1=980,Y0=20,Y1=290,ym=Math.max(sn(N),...Array.from({length:N},(_,i)=>usl(i+1)))*1.05;
+  const x=n=>X0+(X1-X0)*(n-1)/(N-1),y=v=>Y1-(Y1-Y0)*v/ym;
+  let h2='';
+  const step=ym>80?20:ym>40?10:5;
+  for(let v=0;v<=ym;v+=step)h2+='<line x1="'+X0+'" y1="'+y(v)+'" x2="'+X1+'" y2="'+y(v)+'" style="stroke:var(--rule)"/>'+T(X0-8,y(v)+4,v+'×','fill:var(--muted);font:500 10px var(--fm)','end');
+  [1,16,36,48,64,96,128].forEach(n=>h2+='<line x1="'+x(n)+'" y1="'+Y1+'" x2="'+x(n)+'" y2="'+(Y1+5)+'" style="stroke:var(--muted)"/>'+T(x(n),Y1+18,n===36?'36 (the post)':String(n),'fill:'+(n===36?'var(--ink)':'var(--muted)')+';font:500 10px var(--fm)','middle'));
+  h2+='<line x1="'+x(36)+'" y1="'+Y0+'" x2="'+x(36)+'" y2="'+Y1+'" style="stroke:var(--ink);stroke-dasharray:3 4"/>';
+  const pts=f=>Array.from({length:N},(_,i)=>x(i+1).toFixed(1)+','+y(f(i+1)).toFixed(1)).join(' ');
+  h2+='<polyline points="'+pts(n=>n)+'" style="fill:none;stroke:var(--rule-strong);stroke-dasharray:2 4"/>'+T(x(N)-4,y(Math.min(N,ym/1.05))+(N>ym?14:-6),N>ym?'':'perfect','fill:var(--muted);font:500 10px var(--fm)','end');
+  h2+='<polyline points="'+pts(sn)+'" style="fill:none;stroke:var(--green-deep);stroke-width:2.6"/><polyline points="'+pts(usl)+'" style="fill:none;stroke:var(--red);stroke-width:2.6"/>';
+  h2+=T(x(N),y(sn(N))-8,'shared nothing','fill:var(--green-deep);font:600 12px var(--fm)','end')+T(x(N),y(usl(N))-8,'shared memory','fill:var(--red);font:600 12px var(--fm)','end');
+  h2+=T(X0,Y1+34,'cores','fill:var(--muted);font:500 10px var(--fm)');
+  svg.innerHTML=h2;
+  let pk=1,pv=0;for(let n=1;n<=N;n++)if(usl(n)>pv){pv=usl(n);pk=n}
+  const a=usl(36),b=sn(36);
+  $('#u-kv').innerHTML='<div><b>'+a.toFixed(1)+'×</b><span>shared memory at 36 cores</span></div><div><b>'+b.toFixed(1)+'×</b><span>shared nothing at 36 cores</span></div><div><b>'+(pk>=N?'128+':pk)+'</b><span>cores where shared memory peaks</span></div>';
+  const st=$('#u-st');st.className='st '+(b>a*1.5?'ok':'wait');st.textContent=(b/a).toFixed(1)+'× at 36 cores';
+  $('#u-txt').textContent=(pk<N?'Past '+pk+' cores the shared-memory design gets slower as cores are added: each new core adds more cache-line traffic than work. ':'With these settings the shared-memory curve still rises at 128 cores, but ever more slowly. ')+'Shared nothing pays a fixed toll for the hop and then scales with the core count.'}
+['#u-s','#u-k','#u-h'].forEach(s=>$(s).addEventListener('input',draw));
+draw();
+}
+
+/* cooperative scheduler lab */
+{
+let mode=0;
+function run(m){
+  const arr=[];for(let i=0;i<60;i++)arr.push({id:i,a:i*100,need:60,rem:60});
+  if(m!==2)arr.push({id:'L',a:1000,need:5000,rem:5000});
+  arr.sort((p,q)=>p.a-q.a);
+  const q=[],segs=[],done={};let t=0,ai=0;
+  const admit=upto=>{while(ai<arr.length&&arr[ai].a<=upto)q.push(arr[ai++])};
+  while(ai<arr.length||q.length){
+    admit(t);if(!q.length){t=arr[ai].a;continue}
+    const k=q.shift(),sl=k.id==='L'&&m===1?Math.min(100,k.rem):k.rem;
+    segs.push({id:k.id,s:t,e:t+sl});t+=sl;k.rem-=sl;admit(t);
+    if(k.rem>0)q.push(k);else done[k.id]=t}
+  const lat=arr.filter(r=>r.id!=='L').map(r=>done[r.id]-r.a).sort((p,q2)=>p-q2);
+  const pc=p=>lat[Math.min(lat.length-1,Math.ceil(p/100*lat.length)-1)];
+  return {segs,lat:arr.filter(r=>r.id!=='L').map(r=>({a:r.a,l:done[r.id]-r.a})),p50:pc(50),p99:pc(99),max:lat[lat.length-1],end:t,lend:done.L}}
+function draw(){
+  const r=run(mode),X0=40,X1=510,tE=Math.max(11500,r.end),x=t=>X0+(X1-X0)*t/tE;
+  let h=T(X0,16,'core','fill:var(--muted);font:500 10px var(--fm)');
+  r.segs.forEach(sg=>h+='<rect x="'+x(sg.s).toFixed(2)+'" y="22" width="'+Math.max(0.6,x(sg.e)-x(sg.s)).toFixed(2)+'" height="26" style="fill:'+(sg.id==='L'?'var(--red)':'var(--blue)')+'"/>');
+  const Y0=80,Y1=210,lm=Math.max(6000,r.max),y=v=>Y1-(Y1-Y0)*v/lm;
+  [0,1000,2000,3000,4000,5000,6000].filter(v=>v<=lm).forEach(v=>h+='<line x1="'+X0+'" y1="'+y(v)+'" x2="'+X1+'" y2="'+y(v)+'" style="stroke:var(--rule)"/>'+T(X0-4,y(v)+3,v/1000+' ms','fill:var(--muted);font:500 9px var(--fm)','end'));
+  r.lat.forEach(p=>h+='<circle cx="'+x(p.a).toFixed(1)+'" cy="'+y(p.l).toFixed(1)+'" r="2.4" style="fill:'+(p.l>1000?'var(--red)':'var(--green-deep)')+'"/>');
+  h+=T(X0,Y0-8,'latency of each 60 µs request, by arrival time','fill:var(--muted);font:500 10px var(--fm)');
+  for(let t=0;t<=tE;t+=2000)h+=T(x(t),Y1+16,t/1000+' ms','fill:var(--muted);font:500 9px var(--fm)','middle');
+  $('#c-svg').innerHTML=h;
+  $('#c-kv').innerHTML='<div><b>'+(r.p50/1000).toFixed(2)+' ms</b><span>median</span></div><div><b>'+(r.p99/1000).toFixed(2)+' ms</b><span>p99</span></div><div><b>'+(r.max/1000).toFixed(2)+' ms</b><span>worst</span></div>';
+  const st=$('#c-st');st.className='st '+(r.p99>2000?'bad':r.p99>500?'wait':'ok');st.textContent='p99 '+(r.p99/1000).toFixed(2)+' ms';
+  $('#c-txt').textContent=mode===0?'While the long task runs, nothing else on the core can. Every request that arrives in those 5 ms waits for it, and the worst waits about as long as the task itself.':mode===1?'Yielding every 100 µs lets waiting requests run in between, so their latency stays near the time they spend queued behind slices of the long task. The task itself takes longer to finish, ending at '+(r.lend/1000).toFixed(1)+' ms.':'With only the short requests, the core is 60% busy and each request starts as soon as it arrives, finishing in 60 µs.'}
+$$('[data-y]').forEach(b=>b.addEventListener('click',()=>{mode=+b.dataset.y;$$('[data-y]').forEach(z=>z.setAttribute('aria-pressed',z===b));draw()}));
+draw();
+window.__coopRun=run;
+}
+
+/* cloud: scooter telemetry on Redpanda and ScyllaDB */
+Cloud($('#cl-main'),{w:1060,h:490,minw:860,label:{aws:'Scooter telemetry on AWS: an ingest service on ECS, Redpanda and ScyllaDB on i4i instances across three Availability Zones, a writer and an API on ECS, backups in S3 and Prometheus monitoring',az:'Scooter telemetry on Azure: an ingest service on Container Apps, Redpanda and ScyllaDB on Lsv3 VMs across three availability zones, a writer and an API on Container Apps, backups in Blob Storage and Prometheus monitoring'},
+regions:[{x:370,y:40,w:260,h:425,t:{aws:'3 Availability Zones',az:'3 availability zones'}}],
+nodes:{dev:{x:60,y:120,k:'user',any:['Scooters','a ping every 5 s']},
+ing:{x:220,y:120,w:160,k:'svc',aws:['ECS on Fargate','ingest API','an ingest service on ECS'],az:['Container Apps','ingest API','an ingest service on Container Apps'],r:'Producer',n:'An ordinary Kafka client library.'},
+rp:{x:500,y:120,w:220,h:60,k:'dark',aws:['EC2 i4i','Redpanda · 3 brokers','Redpanda on three i4i instances'],az:['Lsv3 VMs','Redpanda · 3 brokers','Redpanda on three Lsv3 VMs'],r:'Message queue',n:'Kafka API; Raft keeps three replicas.'},
+wr:{x:800,y:120,w:160,k:'svc',aws:['ECS on Fargate','trip writer','a trip writer on ECS'],az:['Container Apps','trip writer','a trip writer on Container Apps'],r:'Consumer'},
+sc:{x:500,y:300,w:220,h:60,k:'dark',aws:['EC2 i4i','ScyllaDB · RF 3','ScyllaDB on three i4i instances'],az:['Lsv3 VMs','ScyllaDB · RF 3','ScyllaDB on three Lsv3 VMs'],r:'NoSQL store',n:'CQL; shard per core; own row cache.'},
+api:{x:800,y:300,w:160,k:'svc',aws:['ECS on Fargate','trips API','a trips API on ECS'],az:['Container Apps','trips API','a trips API on Container Apps']},
+ops:{x:985,y:300,k:'user',any:['Operations','live map']},
+bk:{x:500,y:420,w:220,h:50,k:'db',aws:['S3','backups','Amazon S3'],az:['Blob Storage','backups','Azure Blob Storage'],r:'Backups'},
+mon:{x:220,y:300,w:160,k:'svc',aws:['Managed Prometheus','p99 per shard','Amazon Managed Service for Prometheus'],az:['Managed Prometheus','p99 per shard','Azure Monitor managed service for Prometheus'],r:'Monitoring'}},
+edges:{a:{a:'dev',b:'ing',t:'pings',ly:-12},b:{a:'ing',b:'rp',t:'produce',lx:-14,ly:-12},c:{a:'rp',b:'wr',t:'consume',ly:-12},d:{a:'wr',b:'sc',t:'CQL write',lx:52,ly:8},e:{a:'api',b:'sc',t:'CQL read',ly:-12},f:{a:'ops',b:'api',ly:-12},g:{a:'sc',b:'bk',t:'nightly',lx:34},
+m1:{a:'mon',b:'rp',t:'scrape',lx:-44,ly:-10},m2:{a:'mon',b:'sc',t:'scrape',lx:-14,ly:-12}},
+steps:[{e:['a','b'],t:'Pings arrive',d:'200,000 scooters send a ping every 5 seconds, 40,000 a second. {ing} batches them and produces to Redpanda with an ordinary Kafka client, keyed by scooter ID so each scooter\'s pings stay in order.',p:'ping'},
+{e:['b'],n:['rp'],t:'Inside the broker',d:'On each broker a request lands on one core, which hands it to the core that handles its partition through a message queue, as in the diagram at the top. No locks, no garbage collector.',p:'core 7'},
+{e:['b'],n:['rp'],t:'Three copies, three zones',d:'Raft replicates each partition to brokers in the other two zones before the producer, set to acks=all, gets its acknowledgment. Each broker writes to its local NVMe drives with direct I/O.',p:'raft'},
+{e:['c','d'],n:['sc'],t:'Write trips',d:'{wr} consumes the pings and writes them to {sc} with CQL. A shard-aware driver sends each row straight to the core that owns its token, so it doesn\'t hop between cores on arrival.',p:'row'},
+{e:['f','e'],n:['sc'],t:'Read the live map',d:'Operations opens a scooter\'s last hour. {api} reads it with CQL, and ScyllaDB serves recent rows from its own row cache, bypassing the Linux page cache.',p:'read'},
+{e:['g'],n:['bk'],t:{aws:'Instance store is ephemeral',az:'Local NVMe is ephemeral'},d:{aws:'The i4i NVMe drives are instance store: their data is lost if the instance stops. Durability comes from three replicas in three zones, plus nightly backups to {bk}.',az:'The Lsv3 NVMe disks are ephemeral: their data is lost if the VM stops or moves. Durability comes from three replicas in three zones, plus nightly backups to {bk}.'},p:'backup'},
+{e:['m1','m2'],n:['mon'],t:'Watch the tail',d:'{mon} scrapes both clusters and graphs p99 latency per shard. When one core runs hot, from a busy partition or a task that doesn\'t yield, it shows up there first, before the average moves.',p:'p99'}],
+extra:[['Machine size','i4i.32xlarge: 128 vCPUs, 1,024 GiB, 8 × 3,750 GB NVMe, 75 Gbps','Standard_L80s_v3: 80 vCPUs, 640 GiB, 10 × 1.92 TB NVMe, up to 32 Gbps','Largest sizes in each family; smaller ones work for smaller loads.'],
+['Managed, same interface','Amazon MSK for the Kafka API; Amazon Keyspaces for CQL','Event Hubs Kafka endpoint; Azure Managed Instance for Apache Cassandra','The producer, writer and API code would not change, only connection settings.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

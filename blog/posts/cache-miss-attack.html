@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cache miss attack</title>
+<meta name="description" content="Requests for keys missing from both the cache and the database, and the two fixes: null caching with a short TTL and a Bloom filter.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.bits{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;margin:10px 0 4px;font:500 12px var(--fm)}
+.bits span{position:relative;height:40px;display:grid;place-items:center;border:1px solid var(--rule-strong);background:#fff;color:var(--muted)}
+.bits span.on{background:var(--tint);border-color:var(--blue);color:var(--blue-deep)}
+.bits span.hit{background:#E9FFEA;border-color:var(--green-deep);color:var(--ink);box-shadow:inset 0 0 0 2px var(--green-deep)}
+.bits span.miss{background:#FFF0F0;border-color:var(--red);color:var(--red);box-shadow:inset 0 0 0 2px var(--red)}
+.bits span i{position:absolute;top:1px;left:3px;font:400 9px var(--fm);font-style:normal;color:var(--muted)}
+@media (max-width:560px){.bits{grid-template-columns:repeat(8,minmax(0,1fr))}}
+</style>
+</head>
+<body data-root="../" data-post="cache-miss-attack">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>40</span></nav>
+<h1>Cache miss attack</h1>
+<p class="lead">Caching is great, but like most things it has a cost. The original post covers one problem with it: a request for data that exists neither in the database nor in the cache. Every such request misses the cache and reaches the database, which defeats the point of the cache, and a malicious user who sends many of them can overload the database. The post gives two fixes: cache keys that have a null value, with a short TTL, and put a Bloom filter in front. This page animates both, lets you build and query a small Bloom filter, runs the attack against each defense, and puts the result on AWS and Azure.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Bloom filter playground</span><span class="chip">Attack lab</span><a class="chip" href="https://blog.bytebytego.com/p/cache-miss-attack">Original post · Mar 9, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="problem"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="what" data-toc="What the attack is">What the attack is</h2>
+<p>A read-through cache only helps when the key is in the cache. For a key that exists in the database, the first read misses, loads the row and caches it, and later reads hit. For a key that doesn't exist anywhere, there is nothing to cache. The database returns no data, the cache stays empty, and the next request for the same key goes all the way down again.</p>
+<p>The post's first panel shows the loop: 1. read, 2. cache miss, 3. read the database, 4. no data. On its own this is harmless. The danger is volume. Anyone who can guess that IDs like <code>product/99999999</code> don't exist can send thousands of them a second, and every one costs a database query.</p>
+<p>The post asks readers to correct the name if it is wrong. You will also see it called <b>cache penetration</b>: the requests pass straight through the cache. It is one of three cache failure modes that are often confused:</p>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Name</th><th>What happens</th><th>Usual fix</th></tr></thead>
+<tbody>
+<tr><td><b>Cache miss attack (penetration)</b></td><td>Requests for keys that don't exist in the cache or the database</td><td>Null caching, Bloom filter, input validation</td></tr>
+<tr><td><b>Cache breakdown (stampede)</b></td><td>One hot key expires and thousands of requests rebuild it at once</td><td>A lock or single flight per key, early refresh</td></tr>
+<tr><td><b>Cache avalanche</b></td><td>Many keys expire together, or the cache goes down, and the load lands on the database</td><td>Random jitter on TTLs, replicas, a circuit breaker</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">Validate first</span><p>The cheapest defense comes before either fix: reject IDs that can't be valid (wrong format, negative, beyond the highest ID issued). It doesn't catch well-formed IDs that don't exist, which is what the two fixes are for.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="null"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Solution 1</p>
+<h2 id="null-cache" data-toc="Cache the null value">Cache keys with a null value</h2>
+<p>The post's second panel adds step 5: after the database says there is no data, the application writes <code>k3 = null</code> into the cache. The next time the key is requested it is found in the cache and the database is not hit.</p>
+<p>The TTL for these entries should be short, for two reasons:</p>
+<ol>
+<li><b>The row may be created later.</b> If someone inserts k3 a minute after the null was cached, readers would see "not found" until the null expires. A short TTL, or deleting the null key when the row is inserted, bounds that window.</li>
+<li><b>Memory.</b> Each null is a cache entry. An attacker who uses a new random key for every request never gets a cache hit and instead fills the cache with nulls, pushing out real data. A short TTL limits how many exist at once.</li>
+</ol>
+<p>That second point is the weakness of this fix. It works well when the same missing keys are asked for again and again, and does nothing against an attacker who never repeats a key.</p>
+</div>
+<div>
+<pre class="code"><span class="c"># read path with both of the post's fixes (Python, redis-py)</span>
+NULL = b"__none__"
+
+def get_product(pid):
+    if not bloom_might_contain(pid):        <span class="c"># solution 2</span>
+        return None                          <span class="c"># cache and DB untouched</span>
+    v = r.get(f"product:{pid}")
+    if v == NULL:                            <span class="c"># solution 1: known missing</span>
+        return None
+    if v is not None:
+        return json.loads(v)
+    row = db.fetch_one("SELECT * FROM products WHERE id = %s", pid)
+    if row is None:
+        r.set(f"product:{pid}", NULL, ex=60)  <span class="c"># short TTL</span>
+        return None
+    r.set(f"product:{pid}", json.dumps(row), ex=600)
+    return row</pre>
+<p class="muted">Use a marker value that can't be confused with real data, rather than an empty string that a real row might contain.</p>
+</div>
+</div></section>
+
+<section class="sec" id="bloom"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Solution 2</p>
+<h2 id="bloom-filter" data-toc="Bloom filter">Use a Bloom filter</h2>
+<p>A Bloom filter is a data structure that can quickly tell whether an element is in a set. The post's last two panels show the two outcomes. If the key exists (k1), the filter says so and the request goes to the cache, and to the database only if needed. If the key doesn't exist (k3), the filter says no, and the query hits neither the cache nor the database.</p>
+<p>The filter is an array of <i>m</i> bits, all 0 at first, and <i>k</i> hash functions. Adding a key sets the <i>k</i> bits its hashes point to. Checking a key looks at the same <i>k</i> bits:</p>
+<ul>
+<li>If any of them is 0, the key was never added. The answer "no" is always right.</li>
+<li>If all are 1, the key was <i>probably</i> added. Other keys may have set those bits, so a small share of the "yes" answers are false positives. Those requests go on to the cache and database and are handled by solution 1.</li>
+</ul>
+<p>The size is small. With 10 bits per key and 7 hash functions, the false positive rate is about 0.82%, roughly 1 in 122. Ten million product IDs need 100 million bits: 12.5 MB.</p>
+<p>Two limits matter in practice. A plain Bloom filter can't remove a key, because a bit may be shared with other keys, so deleted rows stay "probably present" until the filter is rebuilt (counting Bloom filters and cuckoo filters support deletes at a cost in space). And every new key must be added to the filter before anyone can read it, or the filter will wrongly say no.</p>
+</div>
+<div>
+<pre class="code"><span class="c"># a Bloom filter kept as a bitmap in Redis or Valkey</span>
+M, K = 100_000_000, 7        <span class="c"># 10 bits per key, 10M keys</span>
+
+def positions(pid):
+    h = hashlib.blake2b(str(pid).encode(), digest_size=16).digest()
+    h1 = int.from_bytes(h[:8], "little")
+    h2 = int.from_bytes(h[8:], "little") | 1
+    return [(h1 + i * h2) % M for i in range(K)]
+
+def bloom_add(pid):                 <span class="c"># call when a product is created</span>
+    p = r.pipeline()
+    for b in positions(pid):
+        p.setbit("bf:products", b, 1)
+    p.execute()
+
+def bloom_might_contain(pid):
+    p = r.pipeline()
+    for b in positions(pid):
+        p.getbit("bf:products", b)
+    return all(p.execute())</pre>
+<p class="muted">The <i>k</i> positions come from two hashes combined as h1 + i·h2, a standard trick that behaves like <i>k</i> independent hashes.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="play"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="playground" data-toc="Bloom filter playground">Bloom filter playground</h2>
+<p class="lead">A 32-bit filter with 3 hash functions, starting with five user IDs. Check any key to see the three bits it maps to. Add more keys and watch the false positive rate climb as the bits fill up.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">m = 32 bits · k = 3 hashes</span><span id="b-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl"><label for="b-key" class="label">Key</label><input type="text" id="b-key" value="user:1003" style="width:180px" autocomplete="off" spellcheck="false"><button type="button" class="tb pri" id="b-check">Check</button><button type="button" class="tb" id="b-add">Add</button><button type="button" class="tb" id="b-probe">Check 50 keys never added</button><button type="button" class="tb" id="b-reset">Reset</button></div>
+<div id="b-bits" class="bits" aria-live="polite"></div>
+<div class="kv" id="b-kv"></div>
+<div class="log" id="b-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="attack-lab" data-toc="Attack lab">Attack lab</h2>
+<p class="lead">A product API serves 20,000 legitimate reads a second with a 95% cache hit rate, so the database sees 1,000 queries a second and can take 5,000. Add an attacker asking for IDs that don't exist, then pick a defense. The two attacker styles show why the post offers two fixes.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Database load under attack</span><span id="a-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="a-def"><span class="label">Defense</span><button type="button" class="tb" data-d="none" aria-pressed="true">None</button><button type="button" class="tb" data-d="null" aria-pressed="false">Cache nulls, TTL 60 s</button><button type="button" class="tb" data-d="bloom" aria-pressed="false">Bloom filter</button><button type="button" class="tb" data-d="both" aria-pressed="false">Both</button></div>
+<div class="ctl" id="a-pat"><span class="label">Attacker</span><button type="button" class="tb" data-p="same" aria-pressed="true">Repeats 1,000 missing IDs</button><button type="button" class="tb" data-p="rand" aria-pressed="false">New random ID every time</button></div>
+<div class="cols">
+<div><label class="rng" for="a-rate">Attack requests per second <b id="a-ratev"></b><input type="range" id="a-rate" min="0" max="50000" step="1000" value="20000"></label></div>
+<div><label class="rng" for="a-bits">Bloom filter bits per key <b id="a-bitsv"></b><input type="range" id="a-bits" min="4" max="16" value="10"></label></div>
+</div>
+<div class="kv" id="a-kv"></div>
+<div class="bars" id="a-bars"></div>
+<p id="a-note" class="muted"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A shop has 10 million products, each at <code>/products/{id}</code>. A scraper starts walking through IDs that were never issued. The product API keeps a Bloom filter of every real ID next to the cache, caches nulls for the few false positives, and rebuilds the filter every night so deleted products drop out. Ravi, a shopper, browses as usual while the scraper runs. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Where the filter lives.</b> The post draws the Bloom filter as its own layer in front of the cache. Here it is a 12.5 MB bitmap key in the cache cluster, so every API instance sees the same filter and a new product is added with one pipeline of <code>SETBIT</code> calls. Checking it is one round trip that never touches product data or the database. A copy in each API process would save that round trip, but every instance would then need to hear about each new product.</li>
+<li><b>Rate limits help but don't solve it.</b> A WAF rate-based rule stops one IP sending thousands of requests. A scraper spread over many IPs stays under the limit, and that is the traffic the filter handles.</li>
+<li><b>No false negatives, ever.</b> The API adds a product's bits in the same request that inserts the row, before it returns the new ID. If the filter said no to a real product, the shop would show "not found" for something it sells.</li>
+<li><b>Rebuild and swap.</b> The nightly job writes a fresh bitmap under a new key and renames it over the old one. <code>RENAME</code> is atomic, so readers see either the old filter or the new one.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Name the problem, give both fixes, then say where each one fails.</p></div>
+<ol class="steps">
+<li><p>Define it: keys missing from both the cache and the database, so every request reaches the database.</p></li>
+<li><p>Validate input first: reject IDs that can't exist.</p></li>
+<li><p>Fix 1: cache a null marker with a short TTL; useless against keys that never repeat.</p></li>
+<li><p>Fix 2: a Bloom filter answers "definitely not" with no false negatives and a tunable false positive rate.</p></li>
+<li><p>Size it: about 10 bits per key for 1%; new keys added before reads; rebuild for deletes.</p></li>
+<li><p>Tell it apart from breakdown (one hot key expires) and avalanche (many keys expire together).</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>An attacker sends 10,000 requests a second, each with a new random ID. You cache nulls with a 60 second TTL. What happens?</summary><div><p>Every request still misses, so the database still sees 10,000 queries a second. On top of that, the cache holds about 600,000 null entries at any moment, pushing out real data. Null caching only helps when keys repeat.</p></div></details>
+<details class="qa"><summary>The Bloom filter says a key is present. Is it?</summary><div><p>Probably. All of its bits are set, but other keys may have set them. A small share of these answers are false positives, which is why the read path still checks the cache and database and caches a null if nothing is found.</p></div></details>
+<details class="qa"><summary>The Bloom filter says a key is absent. Can it be wrong?</summary><div><p>Not if every key was added. A bit that is 0 was never set by any key, so the key was never added. The risk is operational: a key inserted into the database but not yet into the filter.</p></div></details>
+<details class="qa"><summary>Why can't you delete a key from a Bloom filter by clearing its bits?</summary><div><p>Other keys may share those bits. Clearing them could make the filter say "no" to keys that exist, which is the one error a Bloom filter must never make. Rebuild the filter, or use a counting Bloom filter or a cuckoo filter.</p></div></details>
+<details class="qa"><summary>How big is a 1% Bloom filter for 50 million keys?</summary><div><p>About 9.6 bits per key gives 1%, so roughly 480 million bits, or 60 MB, with 7 hash functions.</p></div></details>
+<details class="qa"><summary>A product is created, and the null for its ID is still in the cache. What do readers see, and how do you prevent it?</summary><div><p>"Not found" until the null expires. Delete the cache key when the row is inserted, and keep the null TTL short as a backstop.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/cache-miss-attack">“Cache miss attack”</a> (Mar 9, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's four panels in one flow */
+Flow($('#f-main'),{w:1000,h:470,minw:780,label:'Cache miss attack: a key missing from the cache and the database, and the two fixes',
+nodes:{cl:{x:80,y:250,k:'user',t:'Client',s:'or attacker'},
+app:{x:330,y:250,w:160,t:'Application'},
+bf:{x:330,y:80,w:180,t:'Bloom filter',s:'1 0 0 1 1'},
+cache:{x:680,y:130,w:180,t:'Cache',s:'k1 = v1 · k2 = v2'},
+db:{x:680,y:370,w:180,k:'db',t:'Database',s:'k1, k2'}},
+edges:{c1:{a:'cl',b:'app',t:'read k3',ly:-14},
+f1:{a:'app',b:'bf',o:12,t:'could k3 exist?',lx:-72,ly:-12},f2:{a:'bf',b:'app',o:12,t:'no / maybe',lx:-52,ly:12},
+a1:{a:'app',b:'cache',o:10,t:'1. read · 5. write null',lx:-24,ly:-42},a2:{a:'cache',b:'app',o:10,t:'2. miss or hit',lx:30,ly:38},
+d1:{a:'app',b:'db',o:10,t:'3. read db',lx:62,ly:-30},d2:{a:'db',b:'app',o:10,t:'4. no data',lx:-44,ly:26}},
+notes:[{x:330,y:440,t:'Hackers can overload the DB with many such queries',c:'m'}],
+steps:[{e:['c1','a1'],t:'Read k3',d:'A client asks for key k3. The application looks in the cache first.',p:'k3'},
+{e:['a2'],t:'Cache miss',d:'k3 is not in the cache, so the cache returns nothing.',p:'miss'},
+{e:['d1','d2'],t:'The database has no data',d:'The application queries the database. k3 doesn\'t exist there either, so nothing comes back and nothing gets cached. The next request for k3 repeats the whole trip.',p:'∅'},
+{e:['c1','a1','a2','d1','d2'],t:'An attacker repeats it',d:'Many such queries, for k3, k4, k5 and so on, all bypass the cache. Enough of them can overload the database.',p:'k4…'},
+{e:['a1'],t:'Solution 1: cache the null',d:'After the database answers "no data", the application writes k3 = null into the cache with a short TTL.',p:'k3=null'},
+{e:['c1','a1','a2'],t:'Next time: found in the cache',d:'The next read for k3 finds the null in the cache. The database is not hit until the TTL runs out.',p:'null'},
+{e:['c1','f1','f2'],t:'Solution 2: the filter says no',d:'With a Bloom filter in front, the application first asks whether k3 could exist. One of its bits is 0, so the answer is a certain no, and neither the cache nor the database is touched.',p:'no'},
+{e:['f1','f2','a1','a2'],t:'The key exists: carry on',d:'For k1 the filter says it may exist, so the request goes to the cache, which has k1 = v1. Only a cache miss would continue to the database.',p:'k1'}],
+cap:'The post\'s four panels in one diagram: the attack, null caching, and the Bloom filter for a key that exists and one that doesn\'t.'});
+
+/* Bloom filter playground: m=32, k=3, double hashing over FNV-1a */
+{
+const M=32,K=3,START=['user:1001','user:1002','user:1003','user:1004','user:1005'];
+const fnv=s=>{let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h>>>0};
+const pos=s=>{const h1=fnv(s),h2=(fnv(s+'#')|1)>>>0;const p=[];for(let i=0;i<K;i++)p.push((h1+i*h2)%M);return p};
+let bits,keys;const reset=()=>{bits=new Array(M).fill(0);keys=new Set();START.forEach(add)};
+function add(s){pos(s).forEach(p=>bits[p]=1);keys.add(s)}
+const fpr=()=>Math.pow(1-Math.exp(-K*keys.size/M),K);
+const logEl=$('#b-log');const log=h=>{logEl.innerHTML=h+'\n'+logEl.innerHTML.split('\n').slice(0,9).join('\n')};
+function draw(hl){const P=hl?pos(hl):[];
+  $('#b-bits').innerHTML=bits.map((b,i)=>{const on=P.includes(i);return `<span class="${on?(b?'hit':'miss'):(b?'on':'')}"><i>${i}</i>${b}</span>`}).join('');
+  const set=bits.filter(Boolean).length;
+  $('#b-kv').innerHTML=[[keys.size,'Keys added'],[set+' / '+M,'Bits set'],[(fpr()*100).toFixed(1)+'%','Expected false positives']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+function check(){const s=$('#b-key').value.trim();if(!s)return;const P=pos(s),all=P.every(p=>bits[p]),real=keys.has(s),st=$('#b-st');
+  draw(s);
+  if(!all){st.className='st ok';st.textContent='Definitely not in the set';log(`<span class="b">check</span> ${esc(s)} → bits ${P.join(', ')} → <span class="g">a bit is 0: definitely not added</span>`)}
+  else if(real){st.className='st ok';st.textContent='Probably in the set (it is)';log(`<span class="b">check</span> ${esc(s)} → bits ${P.join(', ')} → all 1: probably added <span class="d">(it was)</span>`)}
+  else{st.className='st bad';st.textContent='False positive';log(`<span class="b">check</span> ${esc(s)} → bits ${P.join(', ')} → all 1, <span class="r">but it was never added: false positive</span>`)}}
+$('#b-check').addEventListener('click',check);
+$('#b-key').addEventListener('keydown',e=>{if(e.key==='Enter')check()});
+$('#b-add').addEventListener('click',()=>{const s=$('#b-key').value.trim();if(!s)return;add(s);draw(s);const st=$('#b-st');st.className='st ok';st.textContent='Added';log(`<span class="y">add</span> ${esc(s)} → set bits ${pos(s).join(', ')}`)});
+$('#b-probe').addEventListener('click',()=>{let fp=0,n=0;for(let i=0;n<50;i++){const s='user:'+(5000+i);if(keys.has(s))continue;n++;if(pos(s).every(p=>bits[p]))fp++}
+  draw();const st=$('#b-st');st.className='st '+(fp?'wait':'ok');st.textContent=`${fp} of 50 false positives`;
+  log(`<span class="b">probe</span> user:5000… 50 keys never added → <span class="${fp?'r':'g'}">${fp} said "probably"</span> <span class="d">(expected about ${(fpr()*50).toFixed(1)})</span>`)});
+$('#b-reset').addEventListener('click',()=>{reset();logEl.innerHTML='';$('#b-key').value='user:1003';check()});
+reset();check();
+}
+
+/* attack lab */
+{
+const LEGIT=1000,CAP=5000,KEYS=1000,TTL=60;let def='none',pat='same';
+const fmt=n=>n>=100?Math.round(n).toLocaleString('en-US'):n>=10?n.toFixed(0):n.toFixed(1);
+function run(){const A=+$('#a-rate').value,b=+$('#a-bits').value,k=Math.max(1,Math.round(b*Math.LN2)),fp=Math.pow(1-Math.exp(-k/b),k);
+  $('#a-ratev').textContent=A.toLocaleString('en-US')+' /s';$('#a-bitsv').textContent=`${b} bits, ${k} hashes, ${(fp*100).toFixed(2)}% false positives`;
+  let db,nulls,note;const same=pat==='same';
+  if(def==='none'){db=A;nulls=0;note='Every attack request misses the cache and reaches the database.'}
+  else if(def==='null'){if(same){db=Math.min(A,KEYS/TTL);nulls=A?KEYS:0;note=`Each of the 1,000 missing IDs reaches the database once per ${TTL} s TTL, then is answered from the cache as null.`}
+    else{db=A;nulls=A*TTL;note='Every ID is new, so a cached null is never asked for again. The database load is unchanged, and the nulls only take cache memory.'}}
+  else if(def==='bloom'){db=A*fp;nulls=0;note=`The filter says "definitely not" for all but ${(fp*100).toFixed(2)}% of the missing IDs. Those false positives still reach the database${same?', and because the same IDs repeat, the same few slip through every time':''}.`}
+  else{if(same){db=Math.min(A*fp,KEYS*fp/TTL);nulls=A?Math.round(KEYS*fp):0;note='The filter stops almost every ID; the few false positives are cached as null after one database read.'}
+    else{db=A*fp;nulls=A*fp*TTL;note='The filter stops almost every ID. The false positives are all different, so caching their nulls doesn\'t help, but there are few of them.'}}
+  const tot=LEGIT+db,load=tot/CAP,st=$('#a-st');
+  st.className='st '+(load>1?'bad':load>.8?'wait':'ok');st.textContent=load>1?'Database overloaded':load>.8?'Database near its limit':'Database healthy';
+  const bloomMB=1e7*b/8/1e6;
+  $('#a-kv').innerHTML=[[fmt(tot),'DB queries per second'],[Math.round(load*100)+'%','DB load'],[fmt(nulls),'Null keys in cache'],[(def==='bloom'||def==='both')?bloomMB.toFixed(1)+' MB':'none','Filter for 10M IDs']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const mx=Math.max(CAP,tot)*1.05;
+  $('#a-bars').innerHTML=[['Legit reads at DB',LEGIT,'g'],['Attack reads at DB',db,load>1?'r':''],['DB capacity',CAP,'s']].map(([l,v,c])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${Math.max(.4,v/mx*100)}%"></span></span><span class="v">${fmt(v)}</span></div>`).join('');
+  $('#a-note').textContent=note}
+const grp=(sel,attr,set)=>$(sel).addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$(sel+' .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));set(t.dataset[attr]);run()});
+grp('#a-def','d',v=>def=v);grp('#a-pat','p',v=>pat=v);
+$('#a-rate').addEventListener('input',run);$('#a-bits').addEventListener('input',run);run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1140,h:540,minw:920,label:{aws:'Product API on AWS with a Bloom filter and null caching in ElastiCache',az:'Product API on Azure with a Bloom filter and null caching in Azure Managed Redis'},
+regions:[{x:630,y:30,w:240,h:290,t:'Cache cluster',fill:1}],
+nodes:{ravi:{x:70,y:100,k:'user',any:['Ravi','shopper']},bot:{x:70,y:380,k:'user',any:['Scraper','many IPs']},
+edge:{x:270,y:240,w:170,k:'svc',aws:['CloudFront + WAF','rate rules','Amazon CloudFront with AWS WAF'],az:['Front Door + WAF','rate rules','Azure Front Door with a WAF policy'],r:'Edge',n:'Rate-based rules block single noisy IPs.'},
+api:{x:470,y:240,w:150,k:'svc',aws:['Product API','ECS Fargate','Amazon ECS on AWS Fargate'],az:['Product API','Container Apps','Azure Container Apps'],r:'Application',n:'Runs the read path from the code above.'},
+bf:{x:750,y:110,w:190,aws:['Bloom bitmap','bf:products, 12.5 MB','Bloom filter bitmap in ElastiCache for Valkey'],az:['Bloom bitmap','bf:products, 12.5 MB','Bloom filter bitmap in Azure Managed Redis'],r:'Bloom filter',n:'10 bits per ID, 7 hashes, about 0.82% false positives.'},
+cache:{x:750,y:250,w:190,k:'db',aws:['Product cache','product:{id}','Amazon ElastiCache for Valkey'],az:['Product cache','product:{id}','Azure Managed Redis'],r:'Cache',n:'Products for 10 minutes, nulls for 60 seconds.'},
+db:{x:750,y:450,w:190,k:'db',aws:['Aurora PostgreSQL','products','Amazon Aurora PostgreSQL'],az:['PostgreSQL','products','Azure Database for PostgreSQL flexible server'],r:'Database',n:'The layer the attack was aimed at.'},
+job:{x:1020,y:450,w:170,k:'svc',aws:['Rebuild job','nightly','AWS Lambda on an EventBridge Scheduler cron'],az:['Rebuild job','nightly','Azure Functions timer trigger'],r:'Filter rebuild',n:'Drops deleted IDs; swaps the key with RENAME.'},
+mon:{x:470,y:450,w:150,k:'svc',aws:['CloudWatch','404s, DB QPS','Amazon CloudWatch'],az:['Azure Monitor','404s, DB QPS','Azure Monitor'],r:'Monitoring',n:'Alarms on a jump in 404s or database reads.'}},
+edges:{r1:{a:'ravi',b:'edge',t:'GET product 48213',lx:30,ly:-14},b1:{a:'bot',b:'edge',t:'GET product 91000417',lx:36,ly:14},e1:{a:'edge',b:'api'},
+q1:{a:'api',b:'bf',t:'GETBIT ×7',lx:-30,ly:-6},q2:{a:'api',b:'cache',t:'GET',ly:-12},q3:{a:'api',b:'db',t:'SELECT',lx:42},
+j1:{a:'job',b:'db',t:'read all IDs',ly:-12},j2:{a:'job',b:'bf',via:[[1020,110]],t:'new bitmap, RENAME',lx:10,ly:-14},m1:{a:'api',b:'mon',t:'metrics',lx:-34}},
+steps:[{e:['r1','e1','q1'],t:'Ravi opens a product',d:'The request passes {edge} and reaches the {api}. The API reads the 7 bits for ID 48213 in one pipeline. All are 1: the product probably exists.',p:'48213'},
+{e:['q2','-q2','-e1','-r1'],t:'Served from the cache',d:'product:48213 is in the {cache}, so Ravi gets the page without a database query.',p:'hit'},
+{e:['q3','-q3','q2'],t:'A real cache miss',d:'For a product nobody has viewed lately, the cache misses. The API reads the row from {db} and caches it for 10 minutes.',p:'row'},
+{e:['q3','q1'],t:'A new product is listed',d:'The API inserts the row and, in the same request, sets the new ID\'s 7 bits in the filter. The filter can never say no to a product that exists.',p:'SETBIT'},
+{e:['b1','e1','q1'],t:'The scraper walks missing IDs',d:'The scraper spreads its requests over many IPs, so each stays under the WAF rate limit. For ID 91000417 at least one bit is 0. The API returns 404 at once; neither the product cache nor the database is read.',p:'404'},
+{e:['b1','e1','q1','q2','q3'],t:'About 1 in 122 is a false positive',d:'Some missing IDs find all their bits set. Those go to the cache and then the database, find nothing, and are cached as null for 60 seconds.',p:'null'},
+{e:['j1','j2'],t:'Nightly rebuild',d:'The {job} reads every current ID from a read replica, builds a fresh bitmap under a new key, and renames it over bf:products. Deleted products drop out of the filter.',p:'RENAME'},
+{e:['m1'],t:'Watch for the next attack',d:'{mon} tracks 404s and database reads per second. A jump in 404s with a flat database line means the filter is doing its job.',p:'404/s'}],
+extra:[['Input check','API validation before the filter','API validation before the filter','IDs that can\'t be valid are rejected for free.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

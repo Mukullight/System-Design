@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How does HTTPS work?</title>
+<meta name="description" content="The TLS handshake step by step and what TLS 1.3 changed, what HTTPS costs in round trips, a toy key exchange, a password storage lab with salts and a precomputed-table attack, and both on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.fld{display:block;margin:0 0 10px;flex:1;min-width:0}
+.fld>span{display:block;font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 4px}
+.fld input{width:100%;box-sizing:border-box}
+.row2{display:flex;gap:10px}
+.sim p.sub{font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:10px 0 6px}
+.rt{overflow-x:auto;border:1px solid var(--rule);background:#fff;padding:8px 0;margin:4px 0 0}
+.rt .ax{font:500 12px var(--fm);fill:var(--ink)}.rt .bl{font:600 11.5px var(--fm);fill:#fff}
+.tbl-wrap{overflow-x:auto;margin:0 0 14px}
+table.ptab{width:100%;border-collapse:collapse;font-size:15px}
+table.ptab th,table.ptab td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule)}
+table.ptab th{font:500 11px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+table.ptab code{font:500 13px var(--fm)}
+table.ptab tr.dup td{background:#FFF4D6}table.ptab tr.cr td{background:#FFE7E7}
+table.ptab .tag{font:600 11.5px var(--fm);color:#9b1016;margin-left:6px;white-space:nowrap}
+pre.code.wrap{white-space:pre-wrap;word-break:break-all;font-size:12.5px;min-height:1.6em}
+#k-math,#k-eve{font-size:12.5px;white-space:pre-wrap}
+</style>
+</head>
+<body data-root="../" data-post="how-https-works">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Security</span><span>/</span><span>67</span></nav>
+<h1>How does HTTPS work?</h1>
+<p class="lead">HTTPS is HTTP sent over Transport Layer Security (TLS). If someone captures the traffic, all they get is encrypted bytes. Episode 6 explains the four steps that set that up, why the connection switches from asymmetric to symmetric encryption, and, in a second item, how to store and check passwords with a salt. This page animates the handshake, measures what it costs in round trips, walks a toy key exchange, lets you store passwords three ways and attack each one, and builds both on AWS and Azure.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Handshake and password labs</span><a class="chip" href="https://blog.bytebytego.com/p/how-does-https-work-episode-6">Original post · May 5, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="steps"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The four steps</p>
+<h2 id="four" data-toc="Four steps">How the data gets encrypted</h2>
+<ol>
+<li><b>TCP handshake.</b> The browser and the server establish a TCP connection.</li>
+<li><b>Certificate check.</b> The client sends a "client hello" listing the encryption algorithms it supports (cipher suites) and the latest TLS version it can use. The server answers with a "server hello", so the browser knows which algorithms and version will be used, then sends its certificate: public key, hostname, expiry dates and more. The client validates it.</li>
+<li><b>Key exchange.</b> The client generates a session key, encrypts it with the server's public key and sends it. The server decrypts it with its private key.</li>
+<li><b>Data transmission.</b> Both sides now hold the same session key, and data flows encrypted in both directions with symmetric encryption.</li>
+</ol>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="whysym" data-toc="Why switch to symmetric">Why switch to symmetric encryption?</h2>
+<p>The post gives two reasons:</p>
+<ul>
+<li><b>Security.</b> Asymmetric encryption goes one way. If the server encrypted data for the client with its private key, anyone holding the public key, which is everyone, could decrypt it.</li>
+<li><b>Server resources.</b> Asymmetric encryption carries a lot of mathematical overhead and doesn't suit long sessions. Symmetric ciphers such as AES are much faster, and most CPUs have instructions for them.</li>
+</ul>
+<div class="callout"><p><b>What TLS 1.3 changed.</b> The post describes RSA key exchange, used in TLS 1.2 and earlier. TLS 1.3 (2018) removed it: client and server each contribute an ephemeral Diffie-Hellman share and derive the session key on both sides, so it never travels, even encrypted. A server's private key stolen later can't unlock recorded traffic. The handshake also shrank from two round trips to one. The certificate check works the same way.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="cost" data-toc="What HTTPS costs">What HTTPS costs, in round trips</h2>
+<p class="lead">The post asks how much overhead HTTPS adds over HTTP. Encrypting the data itself is cheap on modern hardware. The visible cost is the handshake: extra round trips before the first byte of the page, paid once per connection. Change the distance to the server and how many requests reuse one connection.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Time to the response</span><span id="r-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="cols">
+<label class="rng">Round-trip time to the server <b id="r-tv"></b><input type="range" id="r-t" min="5" max="300" step="5" value="80"></label>
+<label class="rng">Requests on one connection <b id="r-nv"></b><input type="range" id="r-n" min="1" max="20" step="1" value="1"></label>
+</div>
+<div id="r-svg" class="rt"></div>
+<div class="kv" id="r-kv"></div>
+<p class="muted">Counts round trips only and assumes requests on a connection go one after another. HTTP/3 merges the transport and TLS handshakes into one; see <a href="http-versions.html">HTTP/1.0 to HTTP/3</a>.</p>
+</div>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Step 3 with toy numbers</span><span id="k-st" class="st wait"></span></div>
+<div class="sim-b">
+<p>RSA key exchange as the post describes it, with numbers small enough to follow. The server's key pair comes from two primes it keeps secret. Real keys use primes hundreds of digits long.</p>
+<div class="cols">
+<div>
+<label class="rng">Session key the client picks <b id="k-kv"></b><input type="range" id="k-k" min="2" max="3200" step="1" value="1234"></label>
+<pre class="code" id="k-math"></pre>
+</div>
+<div>
+<p class="sub">What an eavesdropper sees</p>
+<pre class="code" id="k-eve"></pre>
+<div class="ctl"><button type="button" class="tb" id="k-crack">Attack: factor n</button></div>
+<p id="k-crk" class="muted"></p>
+</div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="pw"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="pw-h" data-toc="Storing passwords">How to store and validate passwords</h2>
+<div class="cols">
+<div class="prose">
+<p>Things not to do, from the post:</p>
+<ul>
+<li><b>Plain text.</b> Anyone with internal access can read every password.</li>
+<li><b>A bare hash.</b> Not enough: it is open to precomputation attacks such as rainbow tables, where hashes of common passwords are computed once and looked up.</li>
+<li><b>Add a salt.</b> OWASP defines a salt as "a unique, randomly generated string that is added to each password as part of the hashing process".</li>
+</ul>
+<p><b>Storing.</b> The salt is not secret and can sit in plain text next to the hash. Store <code>hash(password + salt)</code>. Because each salt is different, two people with the same password get different hashes.</p>
+</div>
+<div class="prose">
+<p><b>Validating</b>, in the post's four steps:</p>
+<ol>
+<li>The client enters the password.</li>
+<li>The system fetches that user's salt from the database.</li>
+<li>It appends the salt to the password and hashes it: H1.</li>
+<li>It compares H1 with H2, the hash stored in the database. Equal means valid.</li>
+</ol>
+<p><b>Other mechanisms</b>, the post's closing question: use a deliberately slow hash made for passwords. OWASP's <a href="https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html">Password Storage Cheat Sheet</a> recommends Argon2id first, then scrypt, bcrypt, or PBKDF2 where FIPS compliance is needed. Add rate limits on logins, multi-factor authentication, and checks against known-breached passwords.</p>
+</div>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Password storage lab</span><span id="p-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Storage"><span class="muted">Store as</span><button type="button" class="tb" data-pm="plain" aria-pressed="false">Plain text</button><button type="button" class="tb" data-pm="hash" aria-pressed="false">SHA-256 only</button><button type="button" class="tb" data-pm="salt" aria-pressed="true">SHA-256 with salt</button></div>
+<div class="tbl-wrap"><table class="ptab" id="p-tab"></table></div>
+<div class="cols">
+<div>
+<p class="sub">Sign up</p>
+<div class="row2"><label class="fld"><span>Username</span><input type="text" id="p-u" value="cedar" spellcheck="false"></label><label class="fld"><span>Password</span><input type="text" id="p-p" value="sunshine" spellcheck="false"></label></div>
+<div class="ctl"><button type="button" class="tb pri" id="p-add">Store</button><button type="button" class="tb" id="p-atk">Attack with a precomputed table</button></div>
+</div>
+<div>
+<p class="sub">Log in</p>
+<div class="row2"><label class="fld"><span>Username</span><input type="text" id="v-u" value="maple" spellcheck="false"></label><label class="fld"><span>Password</span><input type="text" id="v-p" value="sunshine" spellcheck="false"></label></div>
+<label class="rng">Hash iterations <b id="v-iv"></b><input type="range" id="v-i" min="0" max="5" step="1" value="0"></label>
+<div class="ctl"><button type="button" class="tb pri" id="v-go">Validate</button></div>
+</div>
+</div>
+<pre class="code wrap" id="p-log"></pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="books"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="dp" data-toc="Learning design patterns">How to learn design patterns</h2>
+<p>Besides reading a lot of well-written code, the issue recommends a book: <i>Head First Design Patterns</i>, second edition. The author found the classic <i>Design Patterns</i> by the Gang of Four hard going at first; after Head First, the original read as familiar.</p>
+<p>Two things the post likes about it. It makes software's "invisible" structure visible, with diagrams, arrows and comments on almost every page, which matters most for patterns, since they are abstractions on top of code. And it asks the questions a learner is afraid to ask, through a Guru and a Student, then answers them.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Left out</p>
+<h2 id="left" data-toc="Left out">What this page leaves out</h2>
+<p>The issue ends with links to the author's book and video channel. Those are promotional and aren't covered here.</p>
+<p>For more on HTTPS, later issues in this series cover it again as a video diagram and ask whether HTTPS is safe against interception; those get their own pages.</p>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Rosa's team runs the members' portal for a climbing gym: bookings, memberships and a login. Every hop is HTTPS, and passwords are stored the way the post describes, with a slow hash on top.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Certificates renew themselves.</b> Managed certificates are renewed by the platform before they expire, which removes the most common cause of HTTPS outages.</li>
+<li><b>TLS is re-established at each hop.</b> The edge ends the visitor's TLS connection and opens a new one to the origin, so traffic inside the cloud is encrypted too.</li>
+<li><b>The pepper lives elsewhere.</b> A secret pepper kept in the secret store, not the database, means a stolen copy of the users table alone isn't enough to start guessing.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "how does HTTPS work?" and "how do you store passwords?"</p></div>
+<ol class="steps">
+<li><p>TCP, then hello messages agree on version and cipher suite.</p></li>
+<li><p>The certificate proves the server's identity and carries its public key.</p></li>
+<li><p>Asymmetric crypto sets up a shared session key; symmetric crypto carries data.</p></li>
+<li><p>TLS 1.3: ephemeral key exchange, one round trip.</p></li>
+<li><p>Passwords: unique salt per user, slow hash such as Argon2id.</p></li>
+<li><p>Rate-limit logins and compare hashes in constant time.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What does the certificate contain?</summary><div><p>The server's public key, hostname, expiry dates and more, signed by a certificate authority the client trusts.</p></div></details>
+<details class="qa"><summary>In the post's flow, how does the session key reach the server?</summary><div><p>The client encrypts it with the server's public key; only the server's private key can decrypt it.</p></div></details>
+<details class="qa"><summary>Why not encrypt all the traffic with the public and private keys?</summary><div><p>Asymmetric encryption is slow, and data encrypted with the private key can be read by anyone with the public key. A shared symmetric key is fast and works both ways.</p></div></details>
+<details class="qa"><summary>How many round trips does a new HTTPS connection need before the response, with TLS 1.2 and with TLS 1.3?</summary><div><p>Four with TLS 1.2 (TCP, two for TLS, one for the request) and three with TLS 1.3, against two for plain HTTP.</p></div></details>
+<details class="qa"><summary>Two users pick the same password. How does a salt help?</summary><div><p>Each has a different random salt, so their stored hashes differ, and a table of precomputed hashes doesn't match either.</p></div></details>
+<details class="qa"><summary>Is the salt secret?</summary><div><p>No. It is stored in plain text beside the hash. Its job is to make each hash unique.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-does-https-work-episode-6">“How does HTTPS work? (Episode 6)”</a> (May 5, 2022) by Alex Xu, ByteByteGo newsletter, including its items on storing passwords and learning design patterns. Password recommendations follow the <a href="https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html">OWASP Password Storage Cheat Sheet</a>. Diagrams, examples and the simulators drawn for this blog; the toy RSA numbers are a textbook example, far too small for real use.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's HTTPS sequence, as TLS 1.2 with RSA key exchange */
+{
+const L=330,R=670,msg=(a,y,t)=>a?{a:'cl',b:'sv',ap:[L,y],bp:[R,y],t,ly:-10}:{a:'sv',b:'cl',ap:[R,y],bp:[L,y],t,ly:-10};
+Flow($('#f-main'),{w:1000,h:670,minw:860,label:'TCP handshake, hello messages and certificate, key exchange, then encrypted data, between a client and a server',
+regions:[{x:L-1,y:78,w:2,h:570,t:''},{x:R-1,y:78,w:2,h:570,t:''}],
+nodes:{cl:{x:L,y:48,w:120,k:'app',t:'Client'},sv:{x:R,y:48,w:120,t:'Server'},
+kc:{x:140,y:420,w:200,h:60,k:'pink',t:'Encrypt session key',s:'with the public key'},ks:{x:860,y:420,w:200,h:60,k:'pink',t:'Decrypt session key',s:'with the private key'},
+ka:{x:860,y:250,w:170,h:44,k:'dark',t:'Asymmetric'},ky:{x:860,y:575,w:170,h:44,k:'dark',t:'Symmetric'}},
+edges:{syn:msg(1,110,'TCP SYN'),sa:msg(0,140,'TCP SYN + ACK'),ack:msg(1,170,'TCP ACK'),
+ch:msg(1,225,'Client Hello'),sh:msg(0,255,'Server Hello'),cert:msg(0,285,'Certificate (public key)'),shd:msg(0,315,'Server Hello Done'),
+cke:msg(1,370,'Client Key Exchange'),cc1:msg(1,400,'Change Cipher Spec'),f1:msg(1,430,'Finished'),cc2:msg(0,460,'Change Cipher Spec'),f2:msg(0,490,'Finished'),
+d1:msg(1,560,'Encrypted data'),d2:msg(0,590,'Encrypted data')},
+notes:[{x:140,y:144,t:'1. TCP handshake',c:'b'},{x:140,y:274,t:'2. Certificate check',c:'b'},{x:140,y:350,t:'3. Key exchange',c:'b'},{x:140,y:579,t:'4. Data transmission',c:'b'},
+{x:500,y:196,t:'connection established',c:'m'},{x:500,y:530,t:'session key now shared',c:'m'}],
+steps:[{e:['syn','sa','ack'],t:'1 · TCP handshake',d:'The browser and the server set up a TCP connection: SYN, SYN-ACK, ACK. Nothing is encrypted yet.',p:'SYN'},
+{e:['ch','sh'],t:'2 · Hello messages',d:'The client hello lists the cipher suites the browser supports and the latest TLS version it can use. The server hello picks the ones both sides support.',p:'hello'},
+{e:['cert','shd'],n:['ka'],t:'2 · The certificate',d:'The server sends its certificate: public key, hostname, expiry dates and more. The client validates it against the certificate authorities it trusts. Asymmetric encryption starts here.',p:'cert'},
+{e:['cke'],n:['kc','ks'],t:'3 · Key exchange',d:'The client generates a session key, encrypts it with the server\'s public key and sends it. Only the server\'s private key can decrypt it.',p:'🔒 key'},
+{e:['cc1','f1','cc2','f2'],t:'3 · Switch ciphers',d:'Each side announces that from now on it encrypts with the session key, and sends a Finished message that proves the handshake wasn\'t tampered with.',p:'finished'},
+{e:['d1','d2'],n:['ky'],t:'4 · Data transmission',d:'Both hold the same session key, so requests and responses flow encrypted in both directions with fast symmetric encryption.',p:'🔒 data'},
+{e:[],n:['kc','ks'],t:'In TLS 1.3',d:'TLS 1.3 drops the encrypted session key. Client and server swap ephemeral Diffie-Hellman shares in the hello messages and each derive the same key, in one round trip instead of two.',p:''}],
+cap:'An original drawing of the handshake in the post, which follows TLS 1.2 with RSA key exchange.'});
+}
+
+/* round-trip lab */
+{
+const rows=[['HTTP, no TLS',0,'none'],['HTTPS, TLS 1.2',2,'t12'],['HTTPS, TLS 1.3',1,'t13'],['TLS 1.3, resumed with 0-RTT',0,'z']];
+function run(){const t=+$('#r-t').value,n=+$('#r-n').value;$('#r-tv').textContent=t+' ms';$('#r-nv').textContent=n;
+  const tot=rows.map(r=>(1+r[1]+n)*t),mx=Math.max(...tot),W=900,L=230,bh=26,gap=16,H=rows.length*(bh+gap)+34,sc=(W-L-90)/mx;
+  let s=`<svg viewBox="0 0 ${W} ${H}" style="min-width:620px;width:100%;display:block" role="img" aria-label="Time until the response for each protocol">`;
+  rows.forEach((r,i)=>{const y=10+i*(bh+gap);let x=L;
+    s+=`<text x="${L-10}" y="${y+bh/2+4}" text-anchor="end" class="ax">${r[0]}</text>`;
+    const seg=[['TCP',t,'var(--muted)'],['TLS',r[1]*t,'var(--blue)'],[n>1?`${n} requests`:'request',n*t,'var(--green-deep)']];
+    seg.forEach(([l,v,c])=>{if(!v)return;const w=v*sc;s+=`<rect x="${x}" y="${y}" width="${w}" height="${bh}" fill="${c}"/>`;if(w>46)s+=`<text x="${x+w/2}" y="${y+bh/2+4}" text-anchor="middle" class="bl">${l}</text>`;x+=w});
+    s+=`<text x="${x+8}" y="${y+bh/2+4}" class="ax">${tot[i].toLocaleString('en-US')} ms</text>`});
+  s+=`<text x="${L}" y="${H-6}" class="ax">each block is one round trip of ${t} ms</text></svg>`;$('#r-svg').innerHTML=s;
+  const e12=2*t,e13=t;
+  $('#r-kv').innerHTML=[[e12+' ms','TLS 1.2 adds'],[e13+' ms','TLS 1.3 adds'],[(e13/n).toFixed(n>1?1:0)+' ms','TLS 1.3, per request on this connection'],[Math.round(100*e13/((1+n)*t))+'%','TLS 1.3 extra time vs HTTP']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#r-st').textContent=`New TLS 1.3 connection: ${3*t} ms to the first response`}
+['#r-t','#r-n'].forEach(s=>$(s).addEventListener('input',run));run();
+}
+
+/* toy RSA key exchange */
+{
+const p=61n,q=53n,n=p*q,e=17n,d=2753n;
+const pow=(b,x,m)=>{let r=1n;b%=m;while(x>0n){if(x&1n)r=r*b%m;b=b*b%m;x>>=1n}return r};
+function run(){const k=BigInt($('#k-k').value);$('#k-kv').textContent=k;const c=pow(k,e,n),back=pow(c,d,n);
+  $('#k-math').textContent=`Server's public key  (n, e) = (${n}, ${e})\nServer's private key d = ${d}   (kept secret)\n\nClient:  c = k^e mod n = ${k}^${e} mod ${n} = ${c}\nServer:  k = c^d mod n = ${c}^${d} mod ${n} = ${back}`;
+  $('#k-eve').textContent=`n = ${n}\ne = ${e}\nc = ${c}\n\nNot sent: d, k`;
+  const st=$('#k-st');st.className=back===k?'st ok':'st bad';st.textContent=back===k?`Both sides now hold session key ${k}`:'Mismatch';$('#k-crk').textContent=''}
+$('#k-k').addEventListener('input',run);
+$('#k-crack').addEventListener('click',()=>{let f=2n,tries=0;while(n%f!==0n){f++;tries++}const g=n/f,phi=(f-1n)*(g-1n);
+  let a=e,m=phi,x0=0n,x1=1n;const m0=m;while(a>1n){const qq=a/m;[a,m]=[m,a%m];[x0,x1]=[x1-qq*x0,x0]}const dd=(x1%m0+m0)%m0;
+  const c=pow(BigInt($('#k-k').value),e,n);
+  $('#k-crk').textContent=`Trial division finds ${n} = ${f} × ${g} after ${tries+1} tries. From those, d = ${dd}, so c = ${c} decrypts to ${pow(c,dd,n)}. A real 2048-bit n has 617 digits, and no known method can factor it in practice.`});
+run();
+}
+
+/* SHA-256, written out so the password lab runs anywhere */
+const SHA=(()=>{const K=[],H0=[];let x=2,c=0;const pr=v=>{for(let i=2;i*i<=v;i++)if(v%i===0)return false;return true};
+  while(c<64){if(pr(x)){if(c<8)H0.push((Math.sqrt(x)%1)*4294967296>>>0);K.push((Math.cbrt(x)%1)*4294967296>>>0);c++}x++}
+  const ror=(v,r)=>(v>>>r)|(v<<(32-r)),enc=new TextEncoder();
+  function hex(str){const bytes=enc.encode(str),l=bytes.length,nb=((l+9+63)>>6)<<6,m=new Uint8Array(nb);m.set(bytes);m[l]=0x80;
+    const dv=new DataView(m.buffer);dv.setUint32(nb-4,(l*8)>>>0);dv.setUint32(nb-8,Math.floor(l/536870912));const h=H0.slice(),w=new Uint32Array(64);
+    for(let o=0;o<nb;o+=64){for(let i=0;i<16;i++)w[i]=dv.getUint32(o+i*4);
+      for(let i=16;i<64;i++){const a=w[i-15],b=w[i-2];w[i]=(w[i-16]+(ror(a,7)^ror(a,18)^(a>>>3))+w[i-7]+(ror(b,17)^ror(b,19)^(b>>>10)))>>>0}
+      let [a,b,cc,d,e,f,g,hh]=h;
+      for(let i=0;i<64;i++){const t1=(hh+(ror(e,6)^ror(e,11)^ror(e,25))+((e&f)^(~e&g))+K[i]+w[i])>>>0,t2=((ror(a,2)^ror(a,13)^ror(a,22))+((a&b)^(a&cc)^(b&cc)))>>>0;hh=g;g=f;f=e;e=(d+t1)>>>0;d=cc;cc=b;b=a;a=(t1+t2)>>>0}
+      [a,b,cc,d,e,f,g,hh].forEach((v,i)=>h[i]=(h[i]+v)>>>0)}
+    return h.map(v=>v.toString(16).padStart(8,'0')).join('')}
+  return{hex}})();
+window.SHA=SHA;
+
+/* password storage lab */
+{
+const IT=[1,10,100,1000,10000,100000],COMMON=['123456','password','123456789','qwerty','sunshine','iloveyou','letmein','dragon','monkey','football'];
+let mode='salt';const users=[];
+const salt=()=>{const a=new Uint8Array(8);try{crypto.getRandomValues(a)}catch(e){a.forEach((_,i)=>a[i]=Math.random()*256|0)}return[...a].map(v=>v.toString(16).padStart(2,'0')).join('')};
+const iters=()=>IT[+$('#v-i').value];
+function H(pw,s,it){let h=SHA.hex(pw+s);for(let i=1;i<it;i++)h=SHA.hex(h);return h}
+function store(u){u.plain=u.p;u.hash=SHA.hex(u.p);u.salted=H(u.p,u.salt,iters())}
+const shown=u=>mode==='plain'?u.plain:mode==='hash'?u.hash:u.salted;
+function table(cr){const vals=users.map(shown),dup=v=>vals.filter(x=>x===v).length>1;
+  const head=mode==='plain'?'<th>id</th><th>username</th><th>password</th>':mode==='hash'?'<th>id</th><th>username</th><th>sha256(password)</th>':'<th>id</th><th>username</th><th>salt</th><th>hash(password + salt)</th>';
+  $('#p-tab').innerHTML=`<thead><tr>${head}</tr></thead><tbody>${users.map((u,i)=>{const v=shown(u),cls=[dup(v)?'dup':'',cr&&cr[i]?'cr':''].join(' ').trim();
+    const cell=mode==='plain'?esc(v):`<code>${v.slice(0,20)}…</code>`;return`<tr${cls?` class="${cls}"`:''}><td>${i+1}</td><td>${esc(u.u)}</td>${mode==='salt'?`<td><code>${u.salt}</code></td>`:''}<td>${cell}${cr&&cr[i]?` <span class="tag">cracked: ${esc(u.p)}</span>`:''}</td></tr>`}).join('')}</tbody>`;
+  const st=$('#p-st'),d=new Set(vals).size<vals.length;
+  if(mode==='plain'){st.className='st bad';st.textContent='Anyone with database access reads every password'}
+  else if(mode==='hash'){st.className='st bad';st.textContent=d?'Same password, same hash: visible at a glance':'Open to precomputed tables'}
+  else{st.className='st ok';st.textContent='Same password, different hashes'}}
+function log(t){$('#p-log').textContent=t}
+$$('[data-pm]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.pm;$$('[data-pm]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));table();log('')}));
+$('#p-add').addEventListener('click',()=>{const u=$('#p-u').value.trim()||'user'+(users.length+1),p=$('#p-p').value;if(!p){log('Enter a password.');return}
+  const ex=users.find(x=>x.u===u),row=ex||{u};row.p=p;row.salt=salt();store(row);if(!ex)users.push(row);table();
+  log(mode==='plain'?`Stored "${p}" for ${u} as is.`:mode==='hash'?`Stored sha256("${p}") for ${u}.`:`New random salt ${row.salt} for ${u}.\nStored hash("${p}" + salt)${iters()>1?`, iterated ${iters().toLocaleString('en-US')} times`:''}.`)});
+$('#p-atk').addEventListener('click',()=>{const t0=performance.now(),tab=new Map(COMMON.map(p=>[SHA.hex(p),p])),ms=(performance.now()-t0).toFixed(1);
+  const cr=users.map(u=>mode==='plain'?true:mode==='hash'?tab.has(u.hash):tab.has(u.salted));table(cr);
+  const n=cr.filter(Boolean).length;
+  log(`The attacker precomputed sha256 for ${COMMON.length} common passwords (${ms} ms here; real tables hold billions).\n`+
+    (mode==='plain'?`Not even needed: all ${users.length} passwords are readable.`:mode==='hash'?`Looked up each stored hash: ${n} of ${users.length} found instantly.`:
+    `Looked up each stored hash: ${n} of ${users.length} found. Every salt is different, so the table is useless; the attacker must hash each guess again for each user${iters()>1?`, ${iters().toLocaleString('en-US')} times per guess`:''}.`))});
+$('#v-i').addEventListener('input',()=>{$('#v-iv').textContent=iters().toLocaleString('en-US')});
+$('#v-i').addEventListener('change',()=>{const t0=performance.now();users.forEach(store);table();log(`Re-hashed the table with ${iters().toLocaleString('en-US')} iteration${iters()>1?'s':''} per password (${(performance.now()-t0).toFixed(0)} ms for ${users.length} users).`)});
+$('#v-go').addEventListener('click',()=>{const u=users.find(x=>x.u===$('#v-u').value.trim()),p=$('#v-p').value,st=$('#p-st');
+  if(!u){log(`1  client sends username "${$('#v-u').value.trim()}"\n   no such user`);return}
+  if(mode!=='salt'){const ok=mode==='plain'?p===u.plain:SHA.hex(p)===u.hash;log(`Stored as ${mode==='plain'?'plain text':'a bare hash'}: compare directly → ${ok?'valid':'invalid'}. Switch to "SHA-256 with salt" to see the post's four steps.`);return}
+  const t0=performance.now(),h1=H(p,u.salt,iters()),ms=performance.now()-t0,ok=h1===u.salted;
+  log(`1  client enters the password for ${u.u}\n2  fetch salt from the database: ${u.salt}\n3  H1 = hash(password + salt)${iters()>1?` × ${iters().toLocaleString('en-US')}`:''} = ${h1.slice(0,32)}…   (${ms<1?ms.toFixed(2):ms.toFixed(0)} ms here)\n4  H2 from the database          = ${u.salted.slice(0,32)}…\n   ${ok?'H1 = H2 → password valid':'H1 ≠ H2 → password invalid'}`);
+  st.className=ok?'st ok':'st bad';st.textContent=ok?'Password valid':'Password invalid'});
+[['maple','sunshine'],['orbit','sunshine'],['delta','T7#qv!m2']].forEach(([u,p])=>{const r={u,p,salt:salt()};store(r);users.push(r)});
+$('#v-iv').textContent='1';table();
+window.__pw={users,H};
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:440,minw:880,label:{aws:'A members portal on AWS: CloudFront with an ACM certificate, AWS WAF, an ALB, ECS, Secrets Manager and Aurora PostgreSQL',az:'A members portal on Azure: Front Door with a managed certificate, a WAF policy, Application Gateway, App Service, Key Vault and PostgreSQL'},
+nodes:{usr:{x:60,y:200,k:'user',any:['Member','browser']},
+cert:{x:260,y:60,w:180,k:'svc',aws:['ACM','public certificate','AWS Certificate Manager'],az:['Managed certificate','auto-renewed','a managed certificate'],r:'Certificate'},
+edge:{x:260,y:200,w:180,k:'svc',aws:['CloudFront','TLS 1.2+ policy','Amazon CloudFront'],az:['Front Door','minimum TLS 1.2','Azure Front Door'],r:'Edge, where TLS starts'},
+waf:{x:260,y:350,w:180,k:'svc',aws:['AWS WAF','rate-based rule','AWS WAF'],az:['WAF policy','rate limit rule','an Azure WAF policy on Front Door'],r:'Login rate limit'},
+lb:{x:490,y:200,w:180,k:'svc',aws:['ALB','HTTPS listener','an Application Load Balancer'],az:['Application Gateway','end-to-end TLS','Azure Application Gateway'],r:'Load balancer'},
+app:{x:720,y:200,w:180,k:'dark',aws:['ECS on Fargate','members app','the members app on Amazon ECS'],az:['App Service','members app','the members app on Azure App Service'],r:'App, hashes passwords'},
+sec:{x:720,y:60,w:180,k:'svc',aws:['Secrets Manager','pepper','AWS Secrets Manager'],az:['Key Vault','pepper','Azure Key Vault'],r:'Pepper'},
+db:{x:960,y:200,w:190,k:'db',aws:['Aurora PostgreSQL','users: salt, hash','Amazon Aurora PostgreSQL'],az:['PostgreSQL','users: salt, hash','Azure Database for PostgreSQL'],r:'User table'}},
+edges:{e1:{a:'usr',b:'edge',t:'TLS 1.3',ly:-12},c1:{a:'cert',b:'edge',t:'certificate',lx:42},w1:{a:'edge',b:'waf',t:'inspect',lx:34},o1:{a:'edge',b:'lb',t:'HTTPS',ly:-12},a1:{a:'lb',b:'app',t:'HTTPS',ly:-12},
+s1:{a:'app',b:'sec',t:'pepper',lx:30},d1:{a:'app',b:'db',t:'TLS',ly:-12}},
+steps:[{e:['c1'],t:'A certificate that renews itself',d:{aws:'{cert} issues a public certificate for the portal\'s domain after a DNS check and renews it before it expires. For CloudFront the certificate must be requested in us-east-1.',az:'Front Door issues {cert} for the portal\'s domain and renews it before it expires.'},p:'cert'},
+{e:['e1','-e1'],t:'The handshake happens nearby',d:{aws:'A member opens the portal. The TCP and TLS handshakes end at the nearest {edge} location, so the extra round trips are short. The security policy allows only TLS 1.2 and 1.3.',az:'A member opens the portal. The TCP and TLS handshakes end at the nearest {edge} location, so the extra round trips are short. The minimum TLS version is 1.2.'},p:'hello'},
+{e:['o1','a1'],t:'Encrypted again to the origin',d:'The edge opens its own HTTPS connection to {lb}, which forwards over HTTPS to {app}. Traffic is encrypted on every hop.',p:'HTTPS'},
+{e:['e1','o1','a1','s1','d1'],t:'Sign up',d:'A new member chooses a password. {app} generates a random 16-byte salt, hashes the password with Argon2id, applies the pepper from {sec}, and stores the salt and hash in {db}. The password itself is never stored.',p:'salt + hash'},
+{e:['d1','-d1'],t:'Log in',d:'At login the app fetches the member\'s salt and hash, recomputes with the same parameters and compares in constant time, as in the post\'s four validation steps.',p:'H1 = H2?'},
+{e:['w1'],t:'Slow down guessing',d:'A bot starts trying passwords. A rate-based rule on {waf} blocks a client that sends too many login requests in a short window, and each guess already costs the app a slow hash.',p:'429'},
+{e:['d1'],n:['db'],t:'The database connection is encrypted too',d:{aws:'The app connects to {db} over TLS, enforced with the rds.force_ssl parameter.',az:'The app connects to {db} over TLS; require_secure_transport is on by default.'},p:'TLS'}],
+extra:[['Let someone else store passwords','Amazon Cognito user pools','Microsoft Entra External ID','A managed identity service takes password storage off your hands.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

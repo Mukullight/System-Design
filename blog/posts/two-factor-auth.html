@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How does Google Authenticator work?</title>
+<meta name="description" content="The two stages of Google Authenticator, a live TOTP lab that computes real codes, the odds of guessing a 6-digit code with and without rate limits, how search engines rank pages with an inverted index lab, and staff logins with TOTP on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.t-sec,.i-q{flex-wrap:wrap;gap:10px}
+.t-sec label,.i-q label{display:inline-flex;align-items:center;gap:8px;font-size:14px;flex-wrap:wrap}
+.t-sec input,.i-q input{font:13px var(--fm);padding:8px 10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);min-height:40px;box-sizing:border-box;width:22em;max-width:100%}
+.t-steps{margin:16px 0 8px;padding-left:1.4em;font-size:14px;line-height:1.7}
+.t-steps code{font:12.5px var(--fm)}
+.t-mac{word-break:break-all}
+.t-mac span{padding:0 1px}
+.t-mac .t-hi{background:var(--tint);color:var(--blue);font-weight:600}
+.t-mac .t-off{text-decoration:underline;text-decoration-color:var(--red);text-decoration-thickness:2px}
+.t-code{font:600 18px var(--fm)!important;color:var(--blue)}
+.i-h{font-size:15px;margin:14px 0 6px}
+</style>
+</head>
+<body data-root="../" data-post="two-factor-auth">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Security</span><span>/</span><span>69</span></nav>
+<h1>How does Google Authenticator work?</h1>
+<p class="lead">Google Authenticator is commonly used to log in to accounts with two-factor authentication turned on. How does it keep the account safe? There are two stages: turning on two-step verification, then using the authenticator to log in. This page animates both and computes real codes in your browser. It works out what an attacker's guessing is worth, and walks through how search engines rank pages and Postman's 2022 API trends. It ends with staff logins with TOTP on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">TOTP lab</span><span class="chip">Inverted index lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep-16-design-google-placesyelp-also">Original post · Jul 23, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="stages"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Two stages</p>
+<h2 id="stages-h" data-toc="Enabling it, then logging in">Enabling it, then logging in</h2>
+<div class="cols">
+<div class="prose">
+<h3>Stage 1: Bob turns on two-step verification</h3>
+<ol>
+<li><b>Steps 1 and 2.</b> Bob opens the web page to enable two-step verification. The frontend requests a secret key, and the authentication service generates one for Bob and stores it in the database.</li>
+<li><b>Step 3.</b> The authentication service returns a URI to the frontend, made of the key issuer, the user name and the secret key. The page shows the URI as a QR code.</li>
+<li><b>Step 4.</b> Bob scans the QR code with Google Authenticator, which stores the secret key on the client side.</li>
+</ol>
+<pre class="code"><code>otpauth://totp/MyWebsite:Bob?secret=X5CTBOMEYE3TXIIS
+              └ issuer ┘ └user┘       └── secret key ──┘</code></pre>
+</div>
+<div class="prose">
+<h3>Stage 2: Bob logs in</h3>
+<ol>
+<li><b>Steps 1 and 2.</b> To log in to a website with two-step verification, Bob needs the code as well as the password. Every 30 seconds, Google Authenticator generates a 6-digit code with the TOTP (time-based one-time password) algorithm. Bob types it in.</li>
+<li><b>Steps 3 and 4.</b> The frontend sends the code to the backend. The authentication service reads the secret key from the database and generates a 6-digit code with the same TOTP algorithm as the client.</li>
+<li><b>Step 5.</b> The service compares the two codes and returns the result to the frontend. Bob can only go on with the login if they match.</li>
+</ol>
+<p>In short: <b>secret key + timestamp = 6-digit code</b>, computed separately on the phone and on the server. Nothing is sent between them at login time; they agree because they share the key and the clock.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="totp"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="totp-h" data-toc="TOTP lab">TOTP lab: from secret and clock to six digits</h2>
+<p class="lead">TOTP is defined in RFC 6238, on top of HOTP in RFC 4226. The code below is computed live in your browser, the same way an authenticator app does it, and it matches the RFC's own test values.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Phone and server, one shared secret</span><span id="t-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl t-sec"><label>Secret key (Base32) <input id="t-k" type="text" value="X5CTBOMEYE3TXIIS" spellcheck="false" autocomplete="off"></label><button type="button" class="tb" id="t-new">New random secret</button></div>
+<label class="rng"><span>Phone clock is off by <b id="t-dv">0 s</b></span><input type="range" id="t-d" min="-120" max="120" step="10" value="0"></label>
+<ol class="t-steps" id="t-steps"></ol>
+<div class="kv" id="t-kv"></div>
+<p id="t-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="safe"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Is it safe?</p>
+<h2 id="safe-h" data-toc="Is it safe?">Is this mechanism safe?</h2>
+<div class="cols">
+<div class="prose">
+<h3>Can someone else get the secret key?</h3>
+<p>The key must travel over HTTPS. The authenticator client and the database both store it, and both copies must be encrypted. Anyone with the key can generate the codes forever, so it is as sensitive as a password, and unlike a password the server can't store only a hash of it: it needs the key itself to compute the code.</p>
+<h3>Can the 6-digit code be guessed?</h3>
+<p>Per the post, no. Six digits give 1 million combinations, and the code changes every 30 seconds. To try them all in 30 seconds, an attacker would need to enter about 33,000 guesses a second; the post rounds this to 30,000.</p>
+<p>That holds only if the server limits attempts. RFC 4226 asks servers to throttle or lock out after failed tries, and RFC 6238 says a code that was accepted once must not be accepted again. The calculator shows why the limit matters more than the six digits.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">An attacker who has the password</span><span id="g-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Guessing rate"><span class="muted">Guesses</span><button type="button" class="tb" data-gr="0.1667" aria-pressed="true">5 per 30 s</button><button type="button" class="tb" data-gr="1" aria-pressed="false">1 a second</button><button type="button" class="tb" data-gr="100" aria-pressed="false">100 a second</button><button type="button" class="tb" data-gr="33334" aria-pressed="false">33,334 a second</button></div>
+<div class="ctl" role="group" aria-label="Codes accepted"><span class="muted">Server accepts</span><button type="button" class="tb" data-gw="1" aria-pressed="false">current code only</button><button type="button" class="tb" data-gw="3" aria-pressed="true">±1 step, 3 codes</button></div>
+<div class="ctl" role="group" aria-label="How long"><span class="muted">For</span><button type="button" class="tb" data-gt="30" aria-pressed="false">30 s</button><button type="button" class="tb" data-gt="3600" aria-pressed="false">1 hour</button><button type="button" class="tb" data-gt="86400" aria-pressed="true">1 day</button><button type="button" class="tb" data-gt="2592000" aria-pressed="false">30 days</button></div>
+<div class="kv" id="g-kv"></div>
+<p id="g-txt"></p>
+</div>
+</div>
+</div>
+<p class="muted" style="margin-top:16px">Over to you: what other two-factor devices have you used? Hardware security keys and passkeys go further than codes: they sign a challenge for the exact site, so a fake login page can't collect anything it can replay.</p>
+</div></section>
+
+<section class="sec soft" id="seo"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="seo-h" data-toc="Making sense of SEO">Making sense of search engine optimization</h2>
+<p class="lead">You have just built a new website. What does it take to rank at the top? You need to know how search engines rank websites, and make yours friendly to them. That is SEO.</p>
+<figure id="f-seo"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>How a search engine works</h3>
+<ol>
+<li><b>Crawl.</b> The crawler reads a page's HTML and follows its links to read more pages.</li>
+<li><b>Preprocess,</b> in three steps. Remove HTML tags, stop words such as "a", "an" and "the", and noise that isn't about the page, like a disclaimer. Build forward indexes (page to keywords) and inverted indexes (keyword to pages). Work out the link relationships: how many links a page has, and how many point to it.</li>
+<li><b>Rank.</b> When someone searches, the engine uses the indexes and its ranking algorithms to order the pages and show the results.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>How to rank higher</h3>
+<ul>
+<li><b>Optimize the site structure.</b> Make it easy to crawl: remove what the crawler can't read, such as Flash, frames and dynamic URLs, and keep the hierarchy shallow so pages are close to the home page. Keep URLs short and descriptive, with keywords, use HTTPS, and don't put underscores in URLs, because they spoil tokenization. A sitemap listed in robots.txt, which also allows or disallows crawling of pages, helps.</li>
+<li><b>Choose the keywords.</b> They must be relevant to what the site sells and have business value. A keyword is valuable if it is searched often but has few results.</li>
+<li><b>Optimize the pages.</b> The title and description should be concise and include the keywords, and so should the body. User experience counts too: in May 2020 Google published Core Web Vitals, officially listing it as a ranking factor. The post's diagram lists LCP under 2.5 s, FID under 100 ms, and CLS; since March 2024, INP has replaced FID.</li>
+<li><b>Build external links.</b> A link from a highly ranked site raises yours. Publishing useful, high-quality content is a good way to earn them.</li>
+</ul>
+</div>
+</div>
+<div class="sim" style="margin-top:24px">
+<div class="sim-h"><span class="label">Four pages, one query</span><span id="i-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl i-q"><label>Search for <input id="i-q" type="text" value="system design diagrams" spellcheck="false" autocomplete="off"></label></div>
+<div class="cols">
+<div><h3 class="i-h">Forward index</h3><table class="stack" id="i-fwd"><thead><tr><th>Page</th><th>Keywords after preprocessing</th><th>Links in</th></tr></thead><tbody></tbody></table></div>
+<div><h3 class="i-h">Inverted index, for the query's words</h3><table class="stack" id="i-inv"><thead><tr><th>Keyword</th><th>Pages</th></tr></thead><tbody></tbody></table></div>
+</div>
+<p id="i-txt"></p>
+<p class="muted">A toy engine: it matches pages that contain every word of the query and orders them by the number of links pointing in. Real engines combine hundreds of signals.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="api"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="api-h" data-toc="The 2022 API landscape">The 2022 API platform landscape</h2>
+<div class="cols">
+<div class="prose">
+<p>The issue summarized Postman's article on the trends and challenges in the 2022 API platform landscape:</p>
+<ul>
+<li>Companies are moving toward API-first.</li>
+<li>Multi-cloud and hybrid architectures.</li>
+<li>APIs as products.</li>
+<li>An explosion of API gateways and service meshes.</li>
+<li>More protocols and more choices for developers.</li>
+<li>Shifting security left.</li>
+</ul>
+<p>Over to you: what challenges have you faced designing the API layer? Comparing <a href="api-styles.html">SOAP, REST, GraphQL and RPC</a> is a good start.</p>
+</div>
+<div class="card">
+<h3>Designing a location-based service</h3>
+<p>The issue's video asks how to find the best restaurants nearby on Yelp, or the k nearest gas stations on Google Maps. Both are covered on this blog: <a href="proximity-service.html">Design a proximity service</a>, and geohash and quadtrees in <a href="interview-algorithms.html#geo">Algorithms you should know</a>.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: staff logins with TOTP</h2>
+<p class="lead">Bao's team runs a clinic booking site. Patients book online; staff log in to see the day's appointments, so staff accounts need a second factor. This is the post's design, built with the parts it doesn't draw: encrypting the secret, limiting guesses, and refusing a code twice.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Use the managed option when you can.</b> Amazon Cognito user pools support TOTP as software token MFA, and Microsoft Entra ID supports authenticator apps. This build shows what they do inside.</li>
+<li><b>The secret never sits in the table in plain text.</b> It is encrypted with a key held in the key service, and only the login function may decrypt it.</li>
+<li><b>One code, one use.</b> The table keeps the last time step that succeeded, and the function refuses that step or any earlier one.</li>
+<li><b>Recovery codes.</b> At enrollment the staff member gets ten one-time recovery codes, stored as salted hashes like passwords, for when the phone is lost.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For two-factor authentication.</p></div>
+<ol class="steps">
+<li><p>Explain the shared secret: set up once by QR code, then both sides compute HMAC(secret, time step).</p></li>
+<li><p>Say how the secret is protected: HTTPS once, encrypted at rest, decrypted only by the login service.</p></li>
+<li><p>Accept a small window for clock drift, and never the same code twice.</p></li>
+<li><p>Rate-limit and lock out; six digits are only safe with a limit.</p></li>
+<li><p>Plan for a lost phone: recovery codes, or a second registered device.</p></li>
+<li><p>Mention phishing: codes can be relayed by a fake page; security keys and passkeys can't.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What does the QR code shown at enrollment contain?</summary><div><p>An otpauth URI with the issuer, the user name and the secret key.</p></div></details>
+<details class="qa"><summary>How do the phone and the server agree on a code without talking to each other?</summary><div><p>Both compute HMAC-SHA-1 of the current 30-second time step with the shared secret and shorten it to six digits. Same secret, same clock, same code.</p></div></details>
+<details class="qa"><summary>Why can't the server store only a hash of the secret key, as it does for passwords?</summary><div><p>It needs the key itself to compute the expected code. So the key is encrypted, not hashed.</p></div></details>
+<details class="qa"><summary>Why accept the codes for one step before and after?</summary><div><p>To allow for a phone clock that is slightly off and for the time it takes to type and send the code. RFC 6238 recommends allowing at most one step of network delay.</p></div></details>
+<details class="qa"><summary>What makes six digits safe enough?</summary><div><p>A limit on attempts. Without one, an attacker with the password can try codes until one works; with a lockout after a few failures, the odds stay tiny.</p></div></details>
+<details class="qa"><summary>What is an inverted index?</summary><div><p>A map from each keyword to the pages that contain it, built during preprocessing so the engine can find matching pages without scanning them all.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep-16-design-google-placesyelp-also">“Ep 16: Design Google Places/Yelp. Also...”</a> (Jul 23, 2022), ByteByteGo newsletter, with the items on designing a location-based service, how Google Authenticator works, making sense of SEO, and Postman's 2022 API platform landscape. Also used: <a href="https://www.rfc-editor.org/rfc/rfc6238">RFC 6238</a> (TOTP) and its test values, and <a href="https://www.rfc-editor.org/rfc/rfc4226">RFC 4226</a> (HOTP). Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+
+/* hero: the two stages */
+Flow($('#f-main'),{w:1080,h:600,minw:900,label:'Google Authenticator in two stages. Stage 1: Bob asks to enable two-step verification, the authentication service generates a secret key, stores it and returns an otpauth URI shown as a QR code, which the authenticator app scans. Stage 2: the app shows a new 6-digit code every 30 seconds, Bob enters it, and the service computes the same code from the stored key and compares',
+regions:[{x:20,y:15,w:1040,h:270,t:'Stage 1 · turn on two-step verification'},{x:20,y:310,w:1040,h:275,t:'Stage 2 · log in'}],
+nodes:{bob1:{x:90,y:110,k:'user',t:'Bob'},fe1:{x:300,y:125,w:160,h:56,k:'app',t:'Web page'},auth1:{x:650,y:125,w:190,h:56,k:'svc',t:'Authentication\nservice'},db1:{x:930,y:125,w:150,k:'db',t:'Database',s:'secret keys'},
+app1:{x:300,y:240,w:190,h:52,k:'app',t:'Authenticator app'},
+bob2:{x:90,y:410,k:'user',t:'Bob'},fe2:{x:300,y:425,w:160,h:56,k:'app',t:'Web page'},auth2:{x:650,y:425,w:190,h:56,k:'svc',t:'Authentication\nservice'},db2:{x:930,y:425,w:150,k:'db',t:'Database',s:'secret keys'},
+app2:{x:300,y:545,w:190,h:52,k:'app',t:'Authenticator app'}},
+edges:{b1:{a:'bob1',b:'fe1',t:'enable',ly:-12},r1:{a:'fe1',b:'auth1',o:-12,t:'1 · request a key',ly:-12},s1:{a:'auth1',b:'db1',t:'2 · store',ly:-12},u1:{a:'auth1',b:'fe1',o:-12,t:'3 · URI as a QR code',ly:14},q1:{a:'fe1',b:'app1',t:'4 · scan',lx:34},
+a2:{a:'app2',b:'bob2',t:'1 · new code every 30 s',lx:-66,ly:12},e2:{a:'bob2',b:'fe2',t:'2 · enter it',ly:-12},c2:{a:'fe2',b:'auth2',o:-12,t:'3 · check the code',ly:-12},k2:{a:'db2',b:'auth2',t:'4 · read key',ly:-12},m2:{a:'auth2',b:'fe2',o:-12,t:'5 · match or not',ly:14}},
+notes:[{x:760,y:245,t:'otpauth://totp/MyWebsite:Bob?secret=X5CTBOMEYE3TXIIS',c:'m'},{x:780,y:545,t:'secret key + time step = 6-digit code, on both sides',c:'b'}],
+steps:[{e:['b1','r1','s1'],n:['fe1','auth1','db1'],t:'Stage 1 · Steps 1 and 2: a secret key',d:'Bob opens the page to turn on two-step verification. The frontend asks for a secret key; the authentication service generates one for Bob and stores it in the database.',p:'key'},
+{e:['u1'],n:['fe1'],t:'Step 3: a URI as a QR code',d:'The service returns a URI made of the issuer, the user name and the secret key, and the page shows it as a QR code.',p:'URI'},
+{e:['q1'],n:['app1'],t:'Step 4: scan',d:'Bob scans the QR code with the authenticator app, which stores the secret key on the phone.',p:'key'},
+{e:['a2','e2'],n:['app2','fe2'],t:'Stage 2 · Steps 1 and 2: a code',d:'Every 30 seconds the app generates a 6-digit code with TOTP from the secret key and the time. To log in, Bob enters the current code along with the password.',p:'492039'},
+{e:['c2','k2'],n:['auth2','db2'],t:'Steps 3 and 4: the server computes it too',d:'The frontend sends the code to the authentication service, which reads Bob\'s secret key from the database and generates a code with the same TOTP algorithm.',p:'492039'},
+{e:['m2'],n:['fe2'],t:'Step 5: compare',d:'The service compares the two codes and returns the result. Bob can go on only if they match.',p:'match'}]});
+
+/* TOTP lab */
+{
+const B32='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const b32dec=s=>{s=s.toUpperCase().replace(/[^A-Z2-7]/g,'');let bits=0,v=0;const out=[];for(const c of s){v=((v<<5)|B32.indexOf(c))&0xffff;bits+=5;if(bits>=8){out.push((v>>>(bits-8))&255);bits-=8}}return new Uint8Array(out)};
+const b32enc=b=>{let bits=0,v=0,o='';for(const x of b){v=((v<<8)|x)&0xffff;bits+=8;while(bits>=5){o+=B32[(v>>>(bits-5))&31];bits-=5}}if(bits)o+=B32[(v<<(5-bits))&31];return o};
+async function hotp(key,ctr){const k=await crypto.subtle.importKey('raw',key,{name:'HMAC',hash:'SHA-1'},false,['sign']);
+  const m=new Uint8Array(8);let c=ctr;for(let i=7;i>=0;i--){m[i]=c%256;c=Math.floor(c/256)}
+  const h=new Uint8Array(await crypto.subtle.sign('HMAC',k,m)),o=h[19]&15,bin=((h[o]&127)<<24)|(h[o+1]<<16)|(h[o+2]<<8)|h[o+3];
+  return {h,o,bin,code:String(bin%1e6).padStart(6,'0')}}
+const hx=b=>b.toString(16).padStart(2,'0');
+let busy=0;
+async function draw(){
+  const my=++busy,raw=$('#t-k').value,key=b32dec(raw),skew=+$('#t-d').value;$('#t-dv').textContent=(skew>0?'+':'')+skew+' s';
+  if(key.length<1){$('#t-steps').innerHTML='<li>Type a Base32 secret: letters A to Z and digits 2 to 7.</li>';$('#t-kv').innerHTML='';$('#t-st').className='st bad';$('#t-st').textContent='no secret';return}
+  const now=Math.floor(Date.now()/1000),tp=now+skew,T=Math.floor(tp/30),Ts=Math.floor(now/30),left=30-(tp%30);
+  const ph=await hotp(key,T),sv=await Promise.all([Ts-1,Ts,Ts+1].map(c=>hotp(key,c)));if(my!==busy)return;
+  const hit=sv.findIndex(r=>r.code===ph.code),ok=hit>=0;
+  const bytes=[...ph.h].map((b,i)=>'<span class="'+(i>=ph.o&&i<ph.o+4?'t-hi':i===19?'t-off':'')+'">'+hx(b)+'</span>').join('');
+  $('#t-steps').innerHTML='<li><b>Clock.</b> Unix time on the phone: <code>'+tp+'</code>'+(skew?' (the server reads <code>'+now+'</code>)':'')+'.</li>'+
+    '<li><b>Time step.</b> T = floor('+tp+' / 30) = <code>'+T+'</code>, '+left+' s left in this step.</li>'+
+    '<li><b>HMAC-SHA-1</b>(secret, T as 8 bytes) = <code class="t-mac">'+bytes+'</code></li>'+
+    '<li><b>Dynamic truncation.</b> The last half-byte, <code>'+hx(ph.h[19]).slice(1)+'</code>, gives offset '+ph.o+'. The 4 bytes from there, top bit cleared: <code>'+fmt(ph.bin)+'</code>.</li>'+
+    '<li><b>Six digits.</b> '+fmt(ph.bin)+' mod 1,000,000 = <code class="t-code">'+ph.code.slice(0,3)+' '+ph.code.slice(3)+'</code></li>';
+  $('#t-kv').innerHTML='<div><b>'+ph.code+'</b><span>code on the phone</span></div><div><b>'+sv.map(r=>r.code).join(' ')+'</b><span>server accepts: step before, now, after</span></div><div><b>'+(ok?'accepted':'rejected')+'</b><span>login result</span></div><div><b>'+left+' s</b><span>until the next code</span></div>';
+  let t='';const bits=key.length*8;
+  if(!skew)t='Phone and server agree on the clock, so the phone\'s code is the server\'s current one. ';
+  else if(ok)t='The phone\'s clock is '+Math.abs(skew)+' s '+(skew>0?'fast':'slow')+', so its time step is '+(hit===1?'the same as':hit===0?'one behind':'one ahead of')+' the server\'s. The server accepts one step either way, so the code still works. ';
+  else t='The phone\'s clock is '+Math.abs(skew)+' s '+(skew>0?'fast':'slow')+', more than one time step away from the server, so its code is rejected. Authenticator apps rely on the phone\'s clock being set automatically. ';
+  if(bits<128)t+='This secret is '+bits+' bits. RFC 4226 asks for at least 128 bits and recommends 160; the post\'s example secret is 16 Base32 characters, 80 bits.';
+  else t+='This secret is '+bits+' bits'+(bits>=160?', the length RFC 4226 recommends.':'.');
+  $('#t-txt').textContent=t;
+  const st=$('#t-st');st.className='st '+(ok?(bits<128?'wait':'ok'):'bad');st.textContent=ok?'code accepted':'code rejected';
+}
+$('#t-k').addEventListener('input',draw);$('#t-d').addEventListener('input',draw);
+$('#t-new').addEventListener('click',()=>{$('#t-k').value=b32enc(crypto.getRandomValues(new Uint8Array(20)));draw()});
+draw();setInterval(draw,1000);
+}
+
+/* guessing calculator */
+{
+let r=1/6,w=3,D=86400;
+const pc=p=>p>=0.9995?'over 99.9%':p>=0.01?(p*100).toFixed(1)+'%':p>=1e-6?(p*100).toPrecision(2)+'%':'under 0.0001%';
+const span=s=>s<60?Math.round(s)+' s':s<3600?Math.round(s/60)+' min':s<172800?(s/3600).toFixed(1)+' hours':s<63072000?Math.round(s/86400)+' days':Math.round(s/31536000)+' years';
+const DL={30:'30 seconds',3600:'an hour',86400:'a day',2592000:'30 days'};
+function draw(){
+  const a=r*30,steps=D/30,p=Math.min(1,a*w/1e6),P=1-Math.pow(1-p,steps),mean=30/p;
+  $('#g-kv').innerHTML='<div><b>'+fmt(a*steps)+'</b><span>guesses</span></div><div><b>'+pc(P)+'</b><span>chance one works</span></div><div><b>'+span(mean)+'</b><span>typical time to get in</span></div>';
+  let t='';
+  if(r>=33334)t='This is the post\'s figure: at about 33,000 guesses a second, an attacker covers all million codes inside one 30-second step. Without a limit on attempts, six digits fall in seconds.';
+  else if(r>=100)t='At 100 guesses a second the attacker covers '+fmt(a*w)+' of a million codes per step, and the code changes anyway. That is still enough to get in within '+span(mean)+' on average: six digits alone are not a defense.';
+  else if(r>=1)t='One guess a second sounds slow, but over '+DL[D]+' it adds up to '+fmt(a*steps)+' tries, a '+pc(P)+' chance. A server should lock the account after a handful of failures.';
+  else t='Five tries per 30 seconds is a typical rate limit. Each step gives a '+(w*5)+'-in-a-million chance; over '+DL[D]+' that is '+pc(P)+'. '+(P>0.001?'Patient attackers still win, which is why accounts also lock after repeated failures and alert the owner.':'Add a lockout after repeated failures and the odds stay negligible.');
+  $('#g-txt').textContent=t;
+  const st=$('#g-st');st.className='st '+(P>0.5?'bad':P>0.01?'wait':'ok');st.textContent=pc(P)+' chance';
+}
+$$('[data-gr]').forEach(bt=>bt.addEventListener('click',()=>{r=+bt.dataset.gr;if(r<0.2)r=1/6;press('[data-gr]',bt);draw()}));
+$$('[data-gw]').forEach(bt=>bt.addEventListener('click',()=>{w=+bt.dataset.gw;press('[data-gw]',bt);draw()}));
+$$('[data-gt]').forEach(bt=>bt.addEventListener('click',()=>{D=+bt.dataset.gt;press('[data-gt]',bt);draw()}));
+draw();
+}
+
+/* SEO: crawl, preprocess, rank */
+Flow($('#f-seo'),{w:1000,h:440,minw:820,label:'How a search engine works and how to rank higher: crawling is helped by a good site structure, preprocessing by well-chosen keywords and well-built pages, and ranking by external links',
+nodes:{crawl:{x:180,y:70,w:190,h:52,k:'svc',t:'1 · Crawl web pages'},pre:{x:180,y:215,w:190,h:52,k:'svc',t:'2 · Preprocess'},rank:{x:180,y:370,w:190,h:52,k:'svc',t:'3 · Rank'},
+t1:{x:560,y:70,w:210,t:'Optimize site structure'},t2:{x:560,y:175,w:210,t:'Choose the keywords'},t3:{x:560,y:260,w:210,t:'Optimize the pages'},t4:{x:560,y:370,w:210,t:'Build external links'}},
+edges:{p1:{a:'crawl',b:'pre'},p2:{a:'pre',b:'rank'},x1:{a:'t1',b:'crawl',t:'easier to crawl',ly:-12},x2:{a:'t2',b:'pre',t:'easier to',lx:6,ly:-10},x3:{a:'t3',b:'pre',t:'preprocess',lx:6,ly:12},x4:{a:'t4',b:'rank',t:'link signals',ly:-12}},
+notes:[{x:680,y:74,t:'short URLs, sitemap, robots.txt',c:'m',a:'start'},{x:680,y:179,t:'relevant; searched often, few results',c:'m',a:'start'},{x:680,y:264,t:'title, description, Core Web Vitals',c:'m',a:'start'},{x:680,y:374,t:'quality content earns links',c:'m',a:'start'}],
+steps:[{e:['x1','p1'],n:['crawl','t1'],t:'Crawl',d:'The crawler reads each page\'s HTML and follows its links. A shallow site with short, descriptive URLs, a sitemap and a robots.txt is easier to crawl.',p:'HTML'},
+{e:['x2','x3','p2'],n:['pre','t2','t3'],t:'Preprocess',d:'Tags, stop words and noise are removed, forward and inverted indexes are built, and link counts are worked out. Relevant keywords in the title, description and body make this step work for you.',p:'index'},
+{e:['x4'],n:['rank','t4'],t:'Rank',d:'At query time the engine ranks the pages with its indexes and ranking algorithms. Links from highly ranked sites lift yours, which the post compares to decompiling the ranking algorithm.',p:'rank'}]});
+
+/* inverted index lab */
+{
+const STOP=new Set(['a','an','the','to','for','with','and','of','how','we','in','is','about','it','on','by']);
+const DOCS=[{u:'/product/system-design',t:'System design interview course',b:'Learn system design for interviews, with diagrams.',l:3},
+{u:'/blog/caching',t:'A guide to caching',b:'Caching strategies for system design.',l:5},
+{u:'/blog/dns',t:'How DNS works',b:'The domain name system, explained with diagrams.',l:1},
+{u:'/about',t:'About the shop',b:'We sell books and courses.',l:0}];
+const tok=s=>s.toLowerCase().split(/[^a-z0-9]+/).filter(x=>x&&!STOP.has(x));
+const FWD=DOCS.map(d=>[...new Set(tok(d.t+' '+d.b))]);
+function draw(){
+  const q=tok($('#i-q').value),uq=[...new Set(q)];
+  $('#i-fwd tbody').innerHTML=DOCS.map((d,i)=>'<tr><td style="font-family:var(--fm)">'+d.u+'</td><td>'+FWD[i].map(k=>uq.includes(k)?'<b>'+k+'</b>':k).join(', ')+'</td><td>'+d.l+'</td></tr>').join('');
+  $('#i-inv tbody').innerHTML=uq.length?uq.map(k=>{const ps=DOCS.filter((d,i)=>FWD[i].includes(k)).map(d=>d.u);return '<tr><td><b>'+esc(k)+'</b></td><td style="font-family:var(--fm)">'+(ps.length?ps.join('<br>'):'none')+'</td></tr>'}).join(''):'<tr><td colspan="2">Type a search with at least one word that isn\'t a stop word.</td></tr>';
+  const hits=DOCS.filter((d,i)=>uq.length&&uq.every(k=>FWD[i].includes(k))).sort((a,b)=>b.l-a.l);
+  const dropped=$('#i-q').value.toLowerCase().split(/[^a-z0-9]+/).filter(x=>STOP.has(x));
+  let t=(dropped.length?'Stop words dropped from the query: '+[...new Set(dropped)].join(', ')+'. ':'')+(uq.length?'The engine looks up '+uq.length+' word'+(uq.length>1?'s':'')+' in the inverted index and keeps the pages listed under '+(uq.length>1?'all of them':'it')+'. ':'');
+  t+=hits.length?'Results: '+hits.map(d=>d.u+' ('+d.l+' link'+(d.l===1?'':'s')+' in)').join(', ')+'.':uq.length?'No page contains every word.':'';
+  $('#i-txt').textContent=t;const st=$('#i-st');st.className='st '+(hits.length?'ok':'wait');st.textContent=hits.length+' result'+(hits.length===1?'':'s');
+}
+$('#i-q').addEventListener('input',draw);draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1080,h:520,minw:900,label:{aws:'Staff two-factor login on AWS: the staff site behind CloudFront with an AWS WAF rate-based rule, an authentication API on API Gateway and Lambda, TOTP secrets encrypted with AWS KMS and stored in DynamoDB with the last used time step and a failure counter',az:'Staff two-factor login on Azure: the staff site behind Azure Front Door with a WAF rate limit rule, an authentication API on API Management and Azure Functions, TOTP secrets wrapped with a Key Vault key and stored in Cosmos DB with the last used time step and a failure counter'},
+nodes:{staff:{x:80,y:230,k:'user',any:['Staff','browser','the staff member']},phone:{x:80,y:440,w:180,k:'ext',any:['Authenticator app','on the phone','the authenticator app on the phone']},
+edge:{x:340,y:250,w:190,h:56,aws:['CloudFront + WAF','rate-based rule','CloudFront with an AWS WAF rate-based rule'],az:['Front Door + WAF','rate limit rule','Azure Front Door with a WAF rate limit rule'],r:'Edge and rate limit'},
+api:{x:620,y:250,w:190,h:56,k:'svc',aws:['Auth API','API Gateway · Lambda','the authentication API on API Gateway and Lambda'],az:['Auth API','APIM · Functions','the authentication API on API Management and Azure Functions'],r:'Authentication service'},
+kms:{x:900,y:110,w:160,aws:['AWS KMS','encrypt, decrypt','AWS KMS'],az:['Key Vault','wrap, unwrap','Azure Key Vault'],r:'Key service'},
+tbl:{x:900,y:390,w:160,k:'db',aws:['Staff table','DynamoDB','the staff table in DynamoDB'],az:['Staff table','Cosmos DB','the staff container in Cosmos DB'],r:'Secrets and counters',n:'Encrypted secret, last step used, failed tries.'}},
+edges:{c1:{a:'staff',b:'edge',o:-12,t:'password, code',ly:-12},c8:{a:'edge',b:'staff',o:-12,t:'QR, result',ly:14},c2:{a:'edge',b:'api',o:-12,t:'login',ly:-12},c7:{a:'api',b:'edge',o:-12,t:'reply',ly:14},
+c3:{a:'api',b:'kms',t:'encrypt, decrypt',lx:-40},c4:{a:'api',b:'tbl',t:'read, update',both:true,lx:-36},
+c9:{a:'staff',b:'phone',ap:[64,304],bp:[64,412],t:'scan QR',lx:-36},c6:{a:'phone',b:'staff',ap:[98,412],bp:[98,304],t:'code',lx:26}},
+steps:[{e:['c1','c2','c3','c4'],n:['api','kms','tbl'],t:'Enroll',d:'A staff member, logged in with a password, turns on two-factor login. {api} generates 20 random bytes, encrypts them with {kms}, and stores the result in {tbl}, marked pending.',p:'enroll'},
+{e:['c7','c8','c9'],n:['phone'],t:'Scan, then prove it',d:'{api} returns the otpauth URI once; the page shows it as a QR code, and the staff member scans it with {phone}. Two-factor login turns on only after the first correct code, which proves the phone has the secret.',p:'QR'},
+{e:['c6','c1','c2'],n:['edge'],t:'Log in',d:'At login the staff member enters the password, then the code from the phone. {edge} limits login requests per IP address before they reach {api}.',p:'code'},
+{e:['c3','c4'],n:['kms','tbl'],t:'Check the code',d:'{api} decrypts the secret with {kms}, computes the codes for the steps before, at and after the current time, and compares in constant time. It accepts only a step later than the last one used, and records it, so a code can\'t be replayed.',p:'check'},
+{e:['c4','c7','c8'],n:['tbl'],t:'Lock out',d:'Five wrong codes in a row lock the account for 15 minutes. The failure counter in {tbl} is changed with a conditional update, so parallel guesses can\'t race past it.',p:'locked'}],
+extra:[['Managed TOTP','Cognito user pools: software token MFA','Microsoft Entra ID: authenticator apps','Prefer these when they fit.'],
+['Random secret','KMS GenerateRandom, or crypto.randomBytes in Lambda','RandomNumberGenerator in a .NET Function','20 bytes, the length RFC 4226 recommends.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

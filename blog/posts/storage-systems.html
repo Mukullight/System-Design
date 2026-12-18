@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Block, file and object storage</title>
+<meta name="description" content="The post's three storage categories compared: what each is, how they stack, what they cost on AWS, and which job each fits, with an AWS and Azure build.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="storage-systems">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>33</span></nav>
+<h1>Block, file and object storage</h1>
+<p class="lead">The original post reviews storage systems in general and sorts them into three broad categories: block storage, file storage and object storage. Block came first and is the most flexible. File storage is built on top of block and is easy to share. Object storage gives up performance for durability, scale and low cost. This page follows the post's comparison, then adds what each type looks like on AWS and Azure, what it costs, and how to choose.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Storage cost calculator</span><a class="chip" href="https://blog.bytebytego.com/p/storage-systems-overview">Original post · Feb 10, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="three"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The three categories</p>
+<h2 id="categories" data-toc="Block, file and object">Block, file and object, as the post describes them</h2>
+<div class="cols3">
+<div class="card"><span class="label">Since the 1960s</span><h3 style="margin-top:0">Block storage</h3>
+<p>Hard disks and SSDs attached to a server are block storage. The server sees raw blocks as a volume, and can format them into a file system or hand them to an application. Databases and virtual machine engines often manage blocks directly to get the most performance.</p>
+<p>Block storage can also sit on a network, over Fibre Channel or iSCSI. It still presents raw blocks, and it is still owned by a single server, not shared.</p></div>
+<div class="card"><span class="label">Built on block</span><h3 style="margin-top:0">File storage</h3>
+<p>File storage adds a higher-level abstraction: files in a hierarchy of directories. It is the most common general-purpose storage.</p>
+<p>Many servers can use the same file storage over network protocols such as SMB/CIFS and NFS, without managing blocks or formatting volumes. That makes it a good way to share many files and folders across an organization.</p></div>
+<div class="card"><span class="label">The newest</span><h3 style="margin-top:0">Object storage</h3>
+<p>Object storage deliberately trades performance for high durability, vast scale and low cost. It targets relatively cold data and is mainly used for archives and backups.</p>
+<p>Data is stored as objects in a flat structure, without directories, and is usually reached through a RESTful API. It is slower than the other two. Most public clouds offer it: Amazon S3, Azure Blob Storage, and Google Cloud Storage.</p></div>
+</div>
+<table class="stack" style="margin-top:28px">
+<thead><tr><th></th><th>Block</th><th>File</th><th>Object</th></tr></thead>
+<tbody>
+<tr><td><b>Unit</b></td><td>Fixed-size block, addressed by number</td><td>File, addressed by path</td><td>Object: ID, metadata and payload</td></tr>
+<tr><td><b>Structure</b></td><td>None; the server decides</td><td>Directory tree</td><td>Flat namespace (prefixes only look like folders)</td></tr>
+<tr><td><b>Access</b></td><td>SCSI or NVMe, locally or over FC, iSCSI or NVMe-oF</td><td>NFS, SMB/CIFS</td><td>HTTP REST API: PUT, GET, DELETE</td></tr>
+<tr><td><b>Shared?</b></td><td>No, one server at a time (with rare exceptions)</td><td>Yes, many servers</td><td>Yes, any client with permission</td></tr>
+<tr><td><b>Change in place</b></td><td>Any block</td><td>Any byte range in a file</td><td>No; replace the whole object</td></tr>
+<tr><td><b>Speed</b></td><td>Fastest</td><td>Medium</td><td>Slowest per request, high total throughput</td></tr>
+<tr><td><b>Scale and cost</b></td><td>Small, most expensive per GB</td><td>Medium</td><td>Practically unlimited, cheapest per GB</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="layers"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>How they stack</p>
+<h2 id="stack" data-toc="One built on another">One built on another</h2>
+<p>The post notes that file storage is built on top of block storage. The same is true one level up: an object store is a service that keeps its data on disks, and many keep it in files on those disks.</p>
+<p>So the three are not separate worlds. They are three interfaces at different heights. Lower interfaces give more control and speed; higher ones give sharing, scale and simplicity.</p>
+<p>When an application writes "report.pdf" to a file share, the file server turns the write into block writes on its own disks. When it PUTs an object, the object store splits the data into chunks, adds replicas or parity, and writes those chunks as blocks on many servers.</p>
+</div>
+<div>
+<pre class="code"><span class="c"># block: a raw device, formatted by this server</span>
+lsblk                         <span class="c"># nvme1n1  100G  disk</span>
+mkfs.ext4 /dev/nvme1n1
+mount /dev/nvme1n1 /data
+
+<span class="c"># file: a share many servers mount</span>
+mount -t nfs4 fs.example:/projects /mnt/projects
+ls /mnt/projects/edit-0412/
+
+<span class="c"># object: HTTP calls, no mount</span>
+aws s3 cp render.mp4 s3://studio-renders/0412/render.mp4
+az storage blob upload --container-name renders \
+    --name 0412/render.mp4 --file render.mp4</pre>
+</div>
+</div></section>
+
+<section class="sec" id="calc"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="calc-h" data-toc="Storage cost calculator">Storage cost calculator</h2>
+<p class="lead">How much does the same data cost on each type? Set the amount of data and how many servers need it. Block volumes can't be shared, so each server needs its own copy. Prices are AWS list prices in us-east-1 per GB-month for the default tier of each service; check the pricing pages before you rely on them.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Monthly storage cost</span><span id="s-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols">
+<div>
+<label class="rng" for="s-gb">Data <b id="s-gbv"></b><input type="range" id="s-gb" min="0" max="12" value="5"></label>
+<label class="rng" for="s-n">Servers that need the data <b id="s-nv"></b><input type="range" id="s-n" min="1" max="20" value="1"></label>
+</div>
+<div>
+<div class="ctl" id="s-acc"><span class="label">Data is</span><button type="button" class="tb" data-a="hot" aria-pressed="true">Read all day</button><button type="button" class="tb" data-a="cold" aria-pressed="false">Kept for years, rarely read</button></div>
+<p class="muted" style="margin:0">Block: EBS gp3, $0.08. File: EFS Standard, $0.30. Object: S3 Standard, $0.023. Archive: S3 Glacier Deep Archive, $0.00099. Request, throughput and retrieval charges are left out.</p>
+</div>
+</div>
+<div class="kv" id="s-kv"></div>
+<div class="bars" id="s-bars"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="choose"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Choosing</p>
+<h2 id="which" data-toc="Which type for which job">Which type for which job</h2>
+<table class="stack">
+<thead><tr><th>Job</th><th>Type</th><th>Why</th><th>AWS</th><th>Azure</th></tr></thead>
+<tbody>
+<tr><td><b>Database data files</b></td><td>Block</td><td>Random small reads and writes at low latency, owned by one server</td><td>EBS gp3 or io2; instance store NVMe for scratch</td><td>Managed Disks: Premium SSD v2 or Ultra Disk</td></tr>
+<tr><td><b>VM boot disk</b></td><td>Block</td><td>The operating system expects a disk</td><td>EBS</td><td>Managed Disks</td></tr>
+<tr><td><b>Shared home directories, CMS uploads</b></td><td>File</td><td>Many servers, normal file paths, POSIX permissions</td><td>EFS (NFS); FSx for Windows File Server (SMB)</td><td>Azure Files (SMB, NFS); Azure NetApp Files</td></tr>
+<tr><td><b>High-performance compute scratch</b></td><td>File</td><td>Thousands of nodes reading the same files in parallel</td><td>FSx for Lustre</td><td>Azure Managed Lustre</td></tr>
+<tr><td><b>Backups and archives</b></td><td>Object</td><td>Cheap, durable, written once, read rarely</td><td>S3 Glacier classes</td><td>Blob Storage cool, cold and archive tiers</td></tr>
+<tr><td><b>Images, video, static sites</b></td><td>Object</td><td>Served over HTTP, often through a CDN</td><td>S3 + CloudFront</td><td>Blob Storage + Front Door</td></tr>
+<tr><td><b>Data lake</b></td><td>Object</td><td>Huge scale; engines read files in parallel by range</td><td>S3 with Athena, EMR, Redshift Spectrum</td><td>ADLS Gen2 with Fabric, Synapse, Databricks</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">Object storage isn't only for cold data any more</span><p>The post describes object storage as mainly for archives and backups, and slow. That is still true per request. But data lakes, ML training sets and most media on the web now live in object storage, because parallel reads give very high total throughput and the price per GB is low. Some offerings, such as S3 Express One Zone, target single-digit millisecond access.</p></div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A video studio uses all three types in one workflow. Lena, an editor, opens a shared project, a render node turns it into a video, the result is delivered to viewers, and the project is archived. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Each type where it is best.</b> The shared project lives on file storage, the render scratch space and the asset database on block, and finished videos and archives in object storage.</li>
+<li><b>Block is per server.</b> Each render node has its own scratch volume. Nothing on it is kept after the job; anything worth keeping is copied to object storage.</li>
+<li><b>Lifecycle rules move cold data.</b> Finished projects move from the file share to object storage, and after 90 days to an archive tier, without anyone copying files by hand.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Name the access pattern first, then the storage type, then the service.</p></div>
+<ol class="steps">
+<li><p>Block: raw volume, one server, lowest latency; databases and boot disks.</p></li>
+<li><p>File: directory tree over NFS or SMB, shared by many servers.</p></li>
+<li><p>Object: flat namespace, REST API, cheap and durable at any scale.</p></li>
+<li><p>Updates: block and file change in place; objects are replaced whole.</p></li>
+<li><p>Cost: object is several times cheaper per GB than block, and file is the most expensive.</p></li>
+<li><p>Lifecycle: move data down to cheaper tiers as it cools.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Ten web servers need to read and write the same uploaded files through normal file paths. Which type?</summary><div><p>File storage: EFS on AWS or Azure Files. A block volume is owned by one server, and object storage has no file paths.</p></div></details>
+<details class="qa"><summary>Why does a database run on block storage rather than object storage?</summary><div><p>It makes many small random reads and writes and changes pages in place. Block storage gives low latency per operation and in-place updates; an object must be replaced whole on every change.</p></div></details>
+<details class="qa"><summary>Is network-attached block storage, such as iSCSI or EBS, shared storage?</summary><div><p>No. It travels over a network, but it still presents raw blocks to one server, as the post says. Two servers mounting the same file system on one volume would corrupt it without a cluster file system.</p></div></details>
+<details class="qa"><summary>A bucket shows "folders" like photos/2022/. Does object storage have directories after all?</summary><div><p>No. The key is the full string "photos/2022/cat.jpg". Consoles use the slashes to group keys as if they were folders, but the namespace is flat.</p></div></details>
+<details class="qa"><summary>10 TB of backups kept for seven years. Roughly how much cheaper is archive storage than block storage per month?</summary><div><p>At the list prices above, about $10 a month in S3 Glacier Deep Archive against about $800 in EBS gp3, roughly 80 times cheaper, at the cost of hours to read the data back.</p></div></details>
+<details class="qa"><summary>Which of the three is built on which?</summary><div><p>File storage is built on block storage, as the post says. Object stores also keep their data on disks, usually through files or raw blocks on many servers.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/storage-systems-overview">“Storage systems overview”</a> (Feb 10, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the calculator drawn for this blog. Prices are AWS list prices in us-east-1 at the time of writing.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: three ways to reach storage */
+Flow($('#f-main'),{w:1000,h:500,minw:760,label:'Block, file and object storage, and how servers reach each',
+regions:[{x:470,y:20,w:500,h:140,t:'Block: one server'},{x:470,y:180,w:500,h:140,t:'File: shared'},{x:470,y:340,w:500,h:140,t:'Object: flat, over HTTP',fill:1}],
+nodes:{s1:{x:130,y:170,w:170,k:'app',t:'Server 1',s:'database, app'},s2:{x:130,y:380,w:170,k:'app',t:'Server 2',s:'app'},
+blk:{x:600,y:95,w:200,k:'db',t:'Block volume',s:'raw blocks · SSD, HDD, SAN'},fs:{x:870,y:95,w:160,h:46,t:'Its file system',s:'ext4, XFS, NTFS'},
+nas:{x:600,y:255,w:200,k:'db',t:'File storage',s:'/projects/edit-0412/'},
+obj:{x:600,y:415,w:200,k:'db',t:'Object storage',s:'bucket · key · metadata'},meta:{x:860,y:415,w:180,h:46,t:'Object',s:'ID, metadata, payload'}},
+edges:{b1:{a:'s1',b:'blk',t:'read block 812',ly:-12},bf:{a:'blk',b:'fs',t:'formats',ly:-14},
+n1:{a:'s1',b:'nas',t:'NFS / SMB',ly:-10},n2:{a:'s2',b:'nas',t:'NFS / SMB',ly:12},nb:{a:'nas',b:'blk',t:'built on blocks',lx:-60,o:0},
+o2:{a:'s2',b:'obj',t:'HTTPS: PUT, GET',ly:14},om:{a:'obj',b:'meta',t:'holds',ly:-14}},
+steps:[{e:['b1'],t:'Block: raw blocks as a volume',d:'Server 1 sees a volume of numbered blocks, on a local SSD or over Fibre Channel or iSCSI. Nothing else can use it at the same time: block storage is owned by one server.',p:'block 812'},
+{e:['bf'],t:'The server decides what blocks mean',d:'Server 1 formats the blocks into a file system, or lets a database manage them directly for maximum performance. That is why block is the most flexible type.',p:'mkfs'},
+{e:['n1','n2'],t:'File: a shared directory tree',d:'File storage gives files and folders over NFS or SMB. Both servers open the same paths, without formatting or managing any blocks themselves.',p:'open()'},
+{e:['nb'],t:'File storage is built on block',d:'Behind the share, the file server turns file writes into block writes on its own disks, as the post points out.',p:'blocks'},
+{e:['o2'],t:'Object: flat, over HTTP',d:'Any client with permission PUTs and GETs whole objects through a REST API. There are no directories and no partial updates.',p:'PUT'},
+{e:['om'],t:'An object: ID, metadata, payload',d:'Each object is stored with its key and metadata in a flat namespace. That trade of speed for durability, scale and low cost is why it suits backups and archives.',p:'object'}],
+cap:'The post\'s three categories, from lowest level to highest.'});
+
+/* storage cost calculator */
+{
+const SZ=[10,50,100,250,500,1000,2500,5000,10000,50000,100000,500000,1000000],P={b:0.08,f:0.30,o:0.023,a:0.00099};
+let acc='hot';
+const fG=g=>g>=1e6?(g/1e6)+' PB':g>=1000?(g/1000)+' TB':g+' GB';
+const fD=v=>v>=1000?'$'+Math.round(v).toLocaleString('en-US'):v>=10?'$'+v.toFixed(0):'$'+v.toFixed(2);
+function draw(){const gb=SZ[+$('#s-gb').value],n=+$('#s-n').value;$('#s-gbv').textContent=fG(gb);$('#s-nv').textContent=n+(n>1?' servers':' server');
+  const c={b:gb*n*P.b,f:gb*P.f,o:gb*P.o,a:gb*P.a};
+  let pick,why;
+  if(acc==='cold'){pick='a';why='Rarely read data belongs in an archive tier; reads take hours but storage is the cheapest.'}
+  else if(n===1){pick='b';why='One server reading all day: block is fastest. Use object storage instead if the data is files served over HTTP.'}
+  else{pick='f';why=`${n} servers need the same files: file storage shares one copy. If the app can use an HTTP API, object storage is ${Math.round(c.f/c.o)} times cheaper.`}
+  const names={b:`Block (EBS gp3)${n>1?', '+n+' copies':''}`,f:'File (EFS Standard)',o:'Object (S3 Standard)',a:'Archive (S3 Glacier Deep Archive)'};
+  $('#s-kv').innerHTML=[['b','Block'],['f','File'],['o','Object'],['a','Archive']].map(([k,l])=>`<div><b>${fD(c[k])}</b><span>${l} per month</span></div>`).join('');
+  const mx=Math.max(...Object.values(c));
+  $('#s-bars').innerHTML=['b','f','o','a'].map(k=>`<div class="row"><span>${names[k]}</span><span class="tr"><span class="fill ${k===pick?'g':''}" style="width:${Math.max(.6,c[k]/mx*100)}%"></span></span><span class="v">${fD(c[k])}</span></div>`).join('');
+  const st=$('#s-st');st.className='st ok';st.textContent='Suggested: '+names[pick].split(' (')[0]+(gb*n>16384&&pick==='b'?' · over 16 TiB needs several gp3 volumes':'');
+  $('#s-why').textContent=why}
+$('#s-bars').insertAdjacentHTML('afterend','<p id="s-why" class="muted" style="margin-top:12px"></p>');
+$('#s-acc').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;acc=b.dataset.a;$$('#s-acc [data-a]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));draw()});
+['s-gb','s-n'].forEach(i=>$('#'+i).addEventListener('input',draw));draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:500,minw:900,label:{aws:'Video studio on AWS using block, file and object storage',az:'Video studio on Azure using block, file and object storage'},
+nodes:{lena:{x:70,y:110,k:'user',any:['Lena','editor']},
+ws:{x:330,y:110,w:190,k:'app',aws:['Edit workstation','EC2 · Amazon DCV','Amazon EC2 with Amazon DCV'],az:['Edit workstation','Azure Virtual Desktop','Azure Virtual Desktop'],r:'Editing',n:'Cloud workstation near the data.'},
+share:{x:600,y:110,w:230,k:'db',aws:['FSx for NetApp ONTAP','projects share · SMB, NFS','Amazon FSx for NetApp ONTAP'],az:['Azure NetApp Files','projects share · SMB, NFS','Azure NetApp Files'],r:'File storage',n:'One copy of each project, opened by many machines.'},
+rn:{x:290,y:300,w:190,k:'svc',aws:['Render node','EC2 · Batch','AWS Batch on EC2'],az:['Render node','Azure Batch','Azure Batch pool'],r:'Rendering',n:'Spot capacity; many nodes per job.'},
+scr:{x:290,y:440,w:200,k:'db',aws:['EBS gp3','scratch volume','Amazon EBS gp3 volume per node'],az:['Managed Disk','scratch volume','Azure Managed Disk (Premium SSD v2) per node'],r:'Block storage',n:'Owned by one node; deleted with it.'},
+db:{x:600,y:300,w:230,k:'db',aws:['RDS PostgreSQL','asset catalog · on EBS','Amazon RDS for PostgreSQL'],az:['PostgreSQL flexible','asset catalog · on disks','Azure Database for PostgreSQL flexible server'],r:'Database (on block)',n:'Which takes, versions and renders exist.'},
+obj:{x:900,y:300,w:200,k:'db',aws:['S3','studio-renders','Amazon S3 (studio-renders bucket)'],az:['Blob Storage','studio-renders','Azure Blob Storage (studio-renders container)'],r:'Object storage',n:'Finished renders and archived projects.'},
+cdn:{x:900,y:110,w:180,k:'svc',aws:['CloudFront','streaming','Amazon CloudFront'],az:['Front Door','streaming','Azure Front Door'],r:'Delivery',n:'Viewers never touch the bucket directly.'},
+arc:{x:900,y:450,w:200,k:'db',aws:['Glacier Deep Archive','after 90 days','S3 Glacier Deep Archive (lifecycle rule)'],az:['Archive tier','after 90 days','Blob Storage archive tier (lifecycle policy)'],r:'Archive',n:'Hours to restore; cheapest per GB.'}},
+edges:{l1:{a:'lena',b:'ws',t:'remote desktop',ly:-12},w1:{a:'ws',b:'share',t:'open project',ly:-12},r1:{a:'rn',b:'share',t:'read project',lx:-10,ly:8},r2:{a:'rn',b:'scr',t:'temp frames',lx:62},
+r3:{a:'rn',b:'db',t:'record render',ly:-12},r4:{a:'rn',b:'obj',c:-70,t:'PUT render.mp4',ly:-6},c1:{a:'cdn',b:'obj',t:'origin fetch',lx:56},a1:{a:'obj',b:'arc',t:'lifecycle',lx:46}},
+steps:[{e:['l1','w1'],t:'Open the shared project',d:'Lena works on a cloud workstation. Her project, edit-0412, is on {share}, where colleagues open the same files at the same time.',p:'open()'},
+{e:['r1'],t:'Render reads the same files',d:'A render node from {rn} mounts the same share and reads the project. Nobody copies files between machines.',p:'NFS'},
+{e:['r2'],t:'Scratch on block storage',d:'Intermediate frames go to the node\'s own {scr}, the fastest storage for one machine. The volume is deleted with the node.',p:'blocks'},
+{e:['r3'],t:'Record the render',d:'The node records the new version in {db}, a database whose own data files sit on block storage.',p:'INSERT'},
+{e:['r4'],t:'Deliver to object storage',d:'The finished render.mp4 is PUT to {obj} under the key 0412/render.mp4: one object with its metadata, in a flat namespace.',p:'PUT'},
+{e:['c1'],t:'Viewers stream through the CDN',d:'Clients play the video through {cdn}, which fetches it from the bucket once per edge location.',p:'GET'},
+{e:['a1'],t:'Archive the old project',d:'When the project is done, it is copied to object storage and deleted from the share. After 90 days a lifecycle rule moves it to {arc}.',p:'archive'}],
+extra:[['Sharing rule','EBS volumes attach to one instance (Multi-Attach only for io1/io2 with a cluster-aware file system)','Managed Disks attach to one VM (shared disks only with cluster software)','Block storage is owned by one server, as the post says.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Designing S3-style object storage</title>
+<meta name="description" content="Buckets, objects and metadata; API, IAM, metadata and data services; replication, packing small objects, multipart upload and versioning, with upload and versioning simulators.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="object-storage">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>35</span></nav>
+<h1>Designing S3-style object storage</h1>
+<p class="lead">What happens when you upload a file to Amazon S3? The first of two original posts defines buckets and objects, then follows two requests, creating a bucket and uploading an object into it, through an API service, IAM, a metadata store and a data store. The second explains multipart upload for large files. This page covers both, with the posts\' own examples.</p>
+<div class="meta"><span class="chip">19 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Multipart upload and versioning simulators</span><a class="chip" href="https://blog.bytebytego.com/p/design-a-s3-like-storage-system">Original post · Feb 15, 2022</a> <a class="chip" href="https://blog.bytebytego.com/p/how-to-upload-a-large-file-to-s3">Original post · Mar 2, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="concepts"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Concepts</p>
+<h2 id="buckets-objects" data-toc="Buckets, objects, metadata">Buckets, objects, metadata</h2>
+<div class="cols3">
+<div class="card"><span class="label">Bucket</span><h4>A named container</h4><p>A logical container for objects. The name is globally unique, and you create a bucket before you can upload anything. Buckets don't nest.</p></div>
+<div class="card"><span class="label">Object</span><h4>Immutable bytes</h4><p>One piece of data: the object data (payload) plus its metadata. The payload can be any sequence of bytes and is immutable. You don't edit an object in place: you replace it (possibly as a new version).</p></div>
+<div class="card"><span class="label">Metadata</span><h4>Small, mutable facts</h4><p>Name-value pairs that describe the object: its ID, bucket name and object name, plus size, content type, ETag (checksum), version and tags. Kilobytes per object, but billions of rows.</p></div>
+</div>
+<div class="cols">
+<div class="prose"><p>There are no real folders. <code>photos/2024/cat.jpg</code> is a single key; consoles fake directories by listing keys with a <b>prefix</b> and a <b>delimiter</b>. That makes renaming a "folder" a copy of every object inside it.</p></div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>11 nines</b><span>Durability target, 99.999999999%</span></div>
+<div class="stat"><b>99.99%</b><span>Availability target</span></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="create"><div class="in cols">
+<div>
+<p class="eyebrow"><span class="tri"></span>The API</p>
+<h2 id="api" data-toc="The API and flows">The API and flows</h2>
+<pre class="code"><span class="k">PUT</span>    /bucket-to-share                <span class="c"># create bucket</span>
+<span class="k">PUT</span>    /bucket-to-share/script.txt     <span class="c"># upload object</span>
+<span class="k">GET</span>    /bucket-to-share/script.txt     <span class="c"># download</span>
+<span class="k">GET</span>    /bucket-to-share?prefix=logs/&amp;delimiter=/   <span class="c"># list</span>
+<span class="k">DELETE</span> /bucket-to-share/script.txt
+<span class="k">POST</span>   /bucket-to-share/big.zip?uploads <span class="c"># start multipart</span></pre>
+<h3>The post's two requests</h3>
+<p>The post creates a bucket named <code>bucket-to-share</code> and uploads <code>script.txt</code> into it, so the object's path is <code>/bucket-to-share/script.txt</code>.</p>
+<ol class="steps">
+<li><p>The client sends an HTTP PUT to create the bucket. It is forwarded to the API service.</p></li>
+<li><p>The API service calls IAM to make sure the user is authorized and has WRITE permission.</p></li>
+<li><p>The API service calls the metadata store to create the bucket entry in the metadata database. A success message goes back to the client.</p></li>
+<li><p>The client sends an HTTP PUT to create the object <code>script.txt</code>.</p></li>
+<li><p>The API service checks the user's identity and WRITE permission on the bucket.</p></li>
+<li><p>The API service sends the payload to the data store, which persists it and returns the object's UUID.</p></li>
+<li><p>The API service calls the metadata store to create an entry with the object_id (the UUID), bucket_id, object_name and so on.</p></li>
+</ol>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Metadata schema</p>
+<h3 style="margin-top:0">Two tables, sharded</h3>
+<pre class="code"><span class="k">bucket</span>(bucket_name PK, bucket_id, owner_id, region,
+       versioning_enabled, created_at)
+
+<span class="k">object</span>(bucket_name, object_name, version_id,
+       object_id,       <span class="c">-- UUID pointing into the data store</span>
+       size, etag, content_type, created_at,
+       is_delete_marker,
+       <span class="k">PRIMARY KEY</span> (bucket_name, object_name, version_id))</pre>
+<p>Buckets are few and fit on one database with replicas. Objects number in the billions: shard by <code>hash(bucket_name, object_name)</code>, which spreads load evenly but means "list everything with prefix X" must ask every shard and merge. Some designs keep a separate listing table sharded by bucket to make listing cheap.</p>
+</div>
+</div></section>
+
+<section class="sec" id="data"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The data store</p>
+<h2 id="data-store" data-toc="Inside the data store">Inside the data store</h2>
+<div class="cols">
+<div class="prose">
+<p><b>Data routing service:</b> stateless; accepts reads and writes from the API tier.</p>
+<p><b>Placement service:</b> keeps the cluster map (which nodes are in which rack and zone, and whether they're alive, from heartbeats) and decides which nodes hold each object. Small cluster of 5–7 replicas using Raft, because everything depends on it.</p>
+<p><b>Data nodes:</b> store bytes on disk. A write goes to a primary that replicates to two others in different failure domains.</p>
+<p><b>Packing small objects:</b> millions of 4 KB files would waste disk blocks and exhaust inodes. Instead, objects are appended to large read-write files of a few GB. When full, a file becomes read-only. A local table maps each object to its place:</p>
+</div>
+<div>
+<pre class="code"><span class="c">-- on each data node (RocksDB or SQLite)</span>
+object_mapping(
+  object_id  <span class="k">UUID PRIMARY KEY</span>,
+  file_name  <span class="k">TEXT</span>,     <span class="c">-- /data/0007.blk</span>
+  start_offset <span class="k">BIGINT</span>,
+  size       <span class="k">BIGINT</span>,
+  checksum   <span class="k">BIGINT</span>    <span class="c">-- detect bit rot on read</span>
+)</pre>
+<table class="stack"><thead><tr><th>Write acknowledged when…</th><th>Durability</th><th>Latency</th></tr></thead><tbody>
+<tr><td>All 3 replicas persisted</td><td>Highest</td><td>Slowest replica</td></tr>
+<tr><td>Primary + 1 replica (quorum)</td><td>High</td><td>Medium</td></tr>
+<tr><td>Primary only, replicate async</td><td>Risk of loss</td><td>Fastest</td></tr>
+</tbody></table>
+<p class="muted">Three full copies cost 200% overhead. <a href="erasure-coding.html">Erasure coding</a> gets better durability for about 50%.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="multipart"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="multipart-upload" data-toc="Multipart upload">Multipart upload</h2>
+<p class="lead">Uploading a large file in one request takes a long time, and if the network fails partway through, the upload starts over. The post's answer is multipart upload, and its example is a 1.6 GB file split into 8 parts of 200 MB.</p>
+<ol class="steps">
+<li><p>The client calls the object storage to start a multipart upload.</p></li>
+<li><p>The data store returns an uploadID that identifies this upload.</p></li>
+<li><p>The client splits the file into parts and uploads each one with the uploadID.</p></li>
+<li><p>For each part, the data store returns an ETag, the MD5 checksum of that part.</p></li>
+<li><p>When every part is up, the client sends "complete multipart upload" with the uploadID, the part numbers and their ETags.</p></li>
+<li><p>The data store reassembles the object in part-number order, which can take a few minutes for a large object, and returns success.</p></li>
+</ol>
+<p>The simulator starts with the post's numbers. Turn up the failure rate to see that only failed parts are sent again.</p>
+<div class="sim">
+<div class="sim-h"><span class="label" id="m-h"></span><span id="m-st" class="st wait">Ready</span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng" for="m-size">File size <b id="m-sizev"></b><input type="range" id="m-size" min="200" max="10000" step="100" value="1600"></label>
+<label class="rng" for="m-part">Part size <b id="m-partv"></b><input type="range" id="m-part" min="0" max="4" value="3"></label>
+<label class="rng" for="m-par">Parallel uploads <b id="m-parv"></b><input type="range" id="m-par" min="1" max="16" value="6"></label>
+</div>
+<div class="ctl"><label class="rng" for="m-fail" style="min-width:240px;margin:0">Chance a part fails <b id="m-failv"></b><input type="range" id="m-fail" min="0" max="30" value="8"></label><span class="gap"></span><button class="tb pri" id="m-go" type="button">Start upload</button></div>
+<div class="grid-cells" id="m-grid" style="grid-template-columns:repeat(25,minmax(0,1fr));gap:2px"></div>
+<div class="kv" id="m-kv"></div>
+<div class="log" id="m-log" style="max-height:150px"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="versioning"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="versions" data-toc="Versioning and delete markers">Versioning and delete markers</h2>
+<div class="cols">
+<div class="prose">
+<p>With versioning on, every PUT to the same key creates a new <code>version_id</code> row in the metadata table; the bytes of old versions stay put. A plain DELETE doesn't remove anything: it adds a <b>delete marker</b> as the newest version, so GET returns 404 while older versions remain recoverable.</p>
+<p>Lifecycle rules then clean up, for example "delete non-current versions after 30 days". A garbage collector reclaims space from deleted objects and compacts the large data files.</p>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">photos / cat.jpg</span><label class="chk" style="min-height:auto"><input type="checkbox" id="v-on" checked> Versioning on</label></div>
+<div class="sim-b">
+<div class="ctl"><button class="tb pri" id="v-put" type="button">PUT new content</button><button class="tb" id="v-del" type="button">DELETE</button><button class="tb" id="v-get" type="button">GET</button><button class="tb" id="v-rst" type="button">Reset</button></div>
+<table><thead><tr><th>Version</th><th>Object id</th><th>ETag</th><th>State</th></tr></thead><tbody id="v-tab"></tbody></table>
+<div class="log" id="v-log" style="max-height:140px"></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">On a cloud you don't build the data store; S3 and Azure Blob Storage are the post's design as a service. What you build is the application around it. The example uses the posts' names: an admin creates <code>bucket-to-share</code>, then Dana uploads a 1.6 GB file in 8 parts straight from her browser.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Azure has no uploadID.</b> Blob Storage stages "blocks" directly against the blob name with block IDs you choose (Put Block), and the final Put Block List commits them in order. S3 needs CreateMultipartUpload first and CompleteMultipartUpload with part numbers and ETags at the end.</li>
+<li><b>Leftover parts.</b> S3 keeps the parts of an unfinished upload, and bills for them, until it is aborted; add a lifecycle rule that aborts incomplete uploads after a few days. Azure discards uncommitted blocks after 7 days.</li>
+<li><b>Direct uploads.</b> The browser sends parts straight to storage with pre-signed URLs (S3) or a user delegation SAS (Azure), so the large file never passes through your API.</li>
+<li><b>Names.</b> An S3 bucket name is globally unique. On Azure the storage account name is globally unique and <code>bucket-to-share</code> is a container inside it.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Split metadata from data first, then walk the post's two requests and talk about durability.</p></div>
+<ol class="steps">
+<li><p>API service (stateless) + IAM + metadata service + data store.</p></li>
+<li><p>Metadata in a sharded DB; object bytes in a separate data store.</p></li>
+<li><p>Placement service with a cluster map; data nodes with replicas across zones.</p></li>
+<li><p>Pack small objects into large files; checksum everything.</p></li>
+<li><p>Replication or erasure coding; quorum writes.</p></li>
+<li><p>Multipart upload, versioning, lifecycle, garbage collection.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why keep metadata and data in separate systems?</summary><div><p>Their shapes differ completely. Metadata is small, mutable, queried by key and prefix, and needs transactions. Data is huge, immutable and read sequentially. Each gets storage designed for it.</p></div></details>
+<details class="qa"><summary>Why is renaming a "folder" slow?</summary><div><p>Folders don't exist; each object's key includes the prefix. Renaming means copying every object to a new key and deleting the old ones.</p></div></details>
+<details class="qa"><summary>Why pack small objects into big files?</summary><div><p>Filesystems waste space on block rounding and run out of inodes with billions of tiny files. Appending to large files keeps writes sequential and metadata small.</p></div></details>
+<details class="qa"><summary>A part fails in a multipart upload. What do you resend?</summary><div><p>Only that part, using the same uploadID and part number. The final "complete" call lists each part's ETag so the server can assemble and verify them.</p></div></details>
+<details class="qa"><summary>Versioning is on and you DELETE an object. Is storage freed?</summary><div><p>No. A delete marker is added and all versions remain (and are billed). Delete specific versions or use lifecycle rules to actually free space.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/design-a-s3-like-storage-system">“S3-like storage system”</a> (Feb 15, 2022) and <a href="https://blog.bytebytego.com/p/how-to-upload-a-large-file-to-s3">“How to upload a large file to S3?”</a> (Mar 2, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:500,minw:840,label:'Uploading an object to S3-style storage',
+regions:[{x:500,y:24,w:490,h:456,t:'Data store',fill:1}],
+nodes:{client:{x:50,y:230,k:'user',t:'Client'},lb:{x:180,y:230,w:120,k:'svc',t:'Load balancer'},api:{x:370,y:230,w:150,k:'svc',t:'API service',s:'stateless'},iam:{x:370,y:80,w:150,t:'IAM',s:'authn · authz'},
+meta:{x:370,y:400,w:150,k:'svc',t:'Metadata service'},mdb:{x:170,y:400,w:150,k:'db',t:'Metadata DB',s:'sharded'},
+router:{x:600,y:230,w:150,t:'Data routing'},place:{x:600,y:80,w:160,t:'Placement service',s:'cluster map · Raft'},
+p:{x:840,y:110,w:160,k:'db',t:'Data node A',s:'primary · zone 1'},r1:{x:840,y:260,w:160,k:'db',t:'Data node B',s:'replica · zone 2'},r2:{x:840,y:410,w:160,k:'db',t:'Data node C',s:'replica · zone 3'}},
+edges:{u1:{a:'client',b:'lb',t:'PUT',ly:-12},u2:{a:'lb',b:'api'},u3:{a:'api',b:'iam',both:1,t:'may write?',lx:44},u4:{a:'api',b:'router',t:'bytes',ly:-12},u5:{a:'router',b:'place',both:1,t:'which nodes?',lx:50},
+u6:{a:'router',b:'p',t:'write',lx:24,ly:14},u7:{a:'p',b:'r1',t:'replicate',lx:40},u8:{a:'p',b:'r2',via:[[945,110],[945,410]],ap:[921,110],bp:[921,410]},
+u10:{a:'api',b:'meta',t:'object_id, name',lx:62},u11:{a:'meta',b:'mdb',t:'insert'}},
+steps:[{e:['u1','u2'],t:'4. Client uploads',d:'The bucket <code>bucket-to-share</code> exists. The client sends <code>PUT /bucket-to-share/script.txt</code> with the bytes and a Content-MD5 header. Any API server can take it.',p:'PUT'},
+{e:['u3'],t:'5. Check permissions',d:'IAM checks who the user is and that they have WRITE permission on the bucket.',p:'auth'},
+{e:['u4','u5'],t:'6. Send the payload to the data store',d:'The API service streams the data to the data routing service, which asks the placement service for a replica group spread across zones.',p:'where?'},
+{e:['u6'],t:'Write to the primary',d:'The primary appends the bytes to its current large data file and records offset and checksum in its local mapping table.',p:'4 MB'},
+{e:['u7','u8'],t:'Replicate across zones',d:'Two replicas in other zones persist the same bytes. The write is acknowledged once enough copies are durable.',p:'copy'},
+{e:['-u6','-u4'],n:['p','router','api'],t:'6. The UUID comes back',d:'The data store returns a UUID for the stored bytes. It knows nothing about names or buckets.',p:'UUID'},
+{e:['u10','u11'],t:'7. Record the metadata',d:'The metadata store creates an entry with object_id (the UUID), bucket_id and object_name. Only now does the object become visible.',p:'row'},
+{e:['-u2','-u1'],n:['api','lb','client'],t:'200 OK with ETag',d:'The client compares the ETag with its own checksum to confirm the upload.',p:'200'}],
+cap:'Bytes and names travel separately: the data store returns an id, and the metadata store maps names to ids.'});
+
+/* multipart */
+const PS=[8,16,64,200,512],g=id=>$('#'+id);let mt=null;
+function mlbl(){const sz=+g('m-size').value,ps=PS[+g('m-part').value],n=Math.ceil(sz/ps);g('m-sizev').textContent=sz>=1000?(sz/1000).toFixed(1)+' GB':sz+' MB';g('m-partv').textContent=ps+' MB';g('m-parv').textContent=g('m-par').value;g('m-failv').textContent=g('m-fail').value+'%';g('m-h').textContent=`${n} parts of ${ps} MB`;return{sz,ps,n}}
+['m-size','m-part','m-par','m-fail'].forEach(i=>g(i).addEventListener('input',()=>{if(!mt){const {n}=mlbl();drawGrid(Array(Math.min(n,500)).fill(0))}}));
+function drawGrid(st){g('m-grid').innerHTML=st.map(s=>`<div class="cell ${s===2?'on':s===1?'blue':s===3?'bad':''}" style="min-height:16px"></div>`).join('')}
+g('m-go').addEventListener('click',()=>{if(mt){clearInterval(mt);mt=null}const {sz,ps,n}=mlbl(),par=+g('m-par').value,fail=+g('m-fail').value/100,N=Math.min(n,500);
+  const bw=12.5; // MB/s per connection
+  const st=Array(N).fill(0),left=Array(N).fill(0);let t=0,retries=0,inflight=0;const log=g('m-log');log.innerHTML=`<span class="b">POST ?uploads</span> → UploadId=7f3a…\n`;
+  const s=g('m-st');s.className='st wait';s.textContent='Uploading';
+  mt=setInterval(()=>{for(let k=0;k<5;k++){t+=0.5;
+    for(let i=0;i<N;i++)if(st[i]===1){left[i]-=bw*0.5;if(left[i]<=0){if(Math.random()<fail){st[i]=3;retries++;inflight--;log.innerHTML+=`<span class="r">part ${i+1} failed</span>, retrying only this part\n`}else{st[i]=2;inflight--}}}
+    for(let i=0;i<N&&inflight<par;i++)if(st[i]===0||st[i]===3){st[i]=1;left[i]=ps;inflight++}}
+    drawGrid(st);log.scrollTop=1e6;
+    const done=st.filter(x=>x===2).length;
+    // single PUT expectation: success prob = (1-fail)^n ; expected time = size/bw / p (restart on failure)
+    const pOk=Math.pow(1-fail,n),single=pOk>1e-6?sz/bw/pOk:Infinity;
+    g('m-kv').innerHTML=[[`${done}/${N}`,'Parts done'],[Math.round(t)+' s','Elapsed (simulated)'],[retries,'Parts retried'],[single===Infinity?'never':single>3600?(single/3600).toFixed(1)+' h':Math.round(single)+' s','Expected single-PUT time']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+    if(done===N){clearInterval(mt);mt=null;log.innerHTML+=`<span class="g">POST ?uploadId=7f3a… CompleteMultipartUpload</span> (${N} ETags) → 200\n`;log.scrollTop=1e6;s.className='st ok';s.textContent='Complete'}},B.rm?10:120)});
+{const {n}=mlbl();drawGrid(Array(Math.min(n,500)).fill(0))}
+
+/* versioning */
+let vers=[],vn=0;const vlog=h=>{const l=g('v-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+const hex=n=>Array.from({length:n},()=>'0123456789abcdef'[Math.floor(Math.random()*16)]).join('');
+function vdraw(){g('v-tab').innerHTML=vers.length?vers.slice().reverse().map((v,i)=>`<tr><td><code>${v.id}</code></td><td>${v.dm?'—':`<code>${v.oid}</code>`}</td><td>${v.dm?'—':`<code>${v.etag}</code>`}</td><td>${v.dm?'<span class="st bad">delete marker</span>':i===0?'<span class="st ok">current</span>':'<span class="st wait">non-current</span>'}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">No object yet</td></tr>'}
+g('v-put').addEventListener('click',()=>{const on=g('v-on').checked,v={id:on?'v'+(++vn):'null',oid:hex(8),etag:'"'+hex(6)+'"'};if(!on)vers=vers.filter(x=>x.id!=='null');vers.push(v);vlog(`<span class="b">PUT</span> cat.jpg → 200 ${on?'x-amz-version-id: '+v.id:'(overwrote the null version)'}`);vdraw()});
+g('v-del').addEventListener('click',()=>{const on=g('v-on').checked;if(!vers.length){vlog('<span class="d">nothing to delete</span>');return}if(on){vers.push({id:'v'+(++vn),dm:true});vlog(`<span class="y">DELETE</span> cat.jpg → 204, delete marker v${vn} added; older versions kept`)}else{vers=vers.filter(x=>x.id!=='null'||x.dm);vlog('<span class="r">DELETE</span> cat.jpg → 204, null version removed');}vdraw()});
+g('v-get').addEventListener('click',()=>{const cur=vers[vers.length-1];if(!cur||cur.dm)vlog('<span class="r">GET</span> cat.jpg → 404 Not Found'+(cur&&cur.dm?' (latest version is a delete marker)':''));else vlog(`<span class="g">GET</span> cat.jpg → 200 ETag ${cur.etag} (version ${cur.id})`)});
+g('v-rst').addEventListener('click',()=>{vers=[];vn=0;g('v-log').innerHTML='';vdraw()});
+vdraw();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'Uploads to S3',az:'Uploads to Azure Blob Storage'},
+nodes:{dana:{x:60,y:270,k:'user',any:['Dana','browser']},
+admin:{x:60,y:470,k:'user',any:['Admin','CLI']},
+api:{x:300,y:110,w:190,k:'svc',aws:['API Gateway + Lambda','upload API','Amazon API Gateway with AWS Lambda'],az:['Functions','upload API','Azure Functions (HTTP trigger)'],r:'Your upload API',n:'Starts uploads and hands out signed URLs.'},
+iam:{x:300,y:470,w:190,k:'svc',aws:['IAM','policy check','AWS IAM'],az:['Entra ID + RBAC','role check','Microsoft Entra ID and Azure RBAC'],r:'IAM (authorization)',n:'WRITE permission on the bucket.'},
+s3:{x:600,y:270,w:220,h:70,k:'dark',aws:['S3','bucket-to-share','Amazon S3 bucket'],az:['Blob container','bucket-to-share','Azure Blob Storage container'],r:'API service, metadata and data stores',n:'Managed: the post\'s whole design behind one endpoint.'},
+evt:{x:880,y:110,w:170,k:'svc',aws:['EventBridge','Object Created','Amazon EventBridge (S3 events)'],az:['Event Grid','BlobCreated','Azure Event Grid'],r:'Upload events',n:'Fires once the object exists.'},
+proc:{x:880,y:270,w:170,k:'svc',aws:['Lambda','record file','AWS Lambda'],az:['Functions','record file','Azure Functions'],r:'Post-processing',n:'Writes the app\'s own catalog entry.'},
+db:{x:880,y:430,w:170,k:'db',aws:['DynamoDB','file catalog','Amazon DynamoDB'],az:['Cosmos DB','file catalog','Azure Cosmos DB'],r:'App metadata',n:'Owner, sharing, display name.'},
+lc:{x:600,y:470,w:200,k:'svc',aws:['Lifecycle rule','abort after 7 days','S3 Lifecycle rule (AbortIncompleteMultipartUpload)'],az:['Built in','uncommitted: 7 days','Uncommitted blocks are discarded after 7 days'],r:'Cleanup of unfinished uploads',n:'Stops paying for abandoned parts.'}},
+edges:{a1:{a:'admin',b:'iam',t:'create bucket',ly:-12},a2:{a:'iam',b:'s3',t:'allowed',lx:-10,ly:-12},d1:{a:'dana',b:'api',o:-8,t:'start',lx:-20,ly:-6},d2:{a:'api',b:'dana',o:-8,t:'uploadID + URLs',lx:46,ly:18},d3:{a:'api',b:'s3',t:{aws:'CreateMultipartUpload',az:'user delegation SAS'},lx:30,ly:-12},
+d4:{a:'dana',b:'s3',t:{aws:'8 parts → ETags',az:'8 blocks'},ly:-12},d5:{a:'s3',b:'evt',t:'created',lx:-20,ly:-6},d6:{a:'evt',b:'proc',lx:20},d7:{a:'proc',b:'db',t:'insert',lx:26},l1:{a:'lc',b:'s3',t:'clean up',lx:34}},
+steps:[{e:['a1','a2'],t:'1–3. Create the bucket',d:{aws:'An admin runs <code>aws s3api create-bucket --bucket bucket-to-share</code>. {iam} checks the permission, and S3 records the bucket. This is the post\'s steps 1 to 3, all inside S3.',az:'An admin runs <code>az storage container create -n bucket-to-share</code>. {iam} checks the role, and Blob Storage records the container. This is the post\'s steps 1 to 3, all inside the service.'},p:'PUT'},
+{e:['d1','d3'],t:'Start the upload',d:{aws:'Dana picks a 1.6 GB file. Her browser asks {api}, which calls CreateMultipartUpload and gets back an uploadID.',az:'Dana picks a 1.6 GB file. Her browser asks {api}, which issues a short-lived user delegation SAS for the blob. Azure needs no "start" call.'},p:'start'},
+{e:['d2'],t:'URLs for each part',d:{aws:'{api} returns the uploadID and 8 pre-signed URLs, one per 200 MB part.',az:'{api} returns the SAS URL. The browser will name each 200 MB block with a block ID.'},p:'URLs'},
+{e:['d4'],t:'8 parts in parallel',d:{aws:'The browser uploads 4 parts at a time straight to {s3}. Each response carries the part\'s ETag. Part 6 fails on a bad connection and only part 6 is sent again.',az:'The browser sends Put Block requests, 4 at a time, straight to {s3}. Block 6 fails on a bad connection and only block 6 is sent again.'},p:'200 MB'},
+{e:['d4'],t:'Complete',d:{aws:'The browser sends CompleteMultipartUpload with the uploadID, the part numbers and their ETags. S3 assembles the object in part order.',az:'The browser sends Put Block List with the 8 block IDs in order. Blob Storage commits them as one blob.'},p:'complete'},
+{e:['d5','d6','d7'],t:'Record it in the app',d:'{evt} reports the new object, and {proc} writes Dana\'s file to {db} with its owner and sharing settings.',p:'event'},
+{e:['l1'],t:'Abandoned uploads',d:{aws:'If someone closes the tab halfway, the uploaded parts stay. The {lc} removes them after 7 days.',az:'If someone closes the tab halfway, the staged blocks are never committed, and Azure discards them after 7 days.'},p:'cleanup'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

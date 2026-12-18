@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTTP/1.0 to HTTP/3: what each version fixed</title>
+<meta name="description" content="Persistent connections, streams and QUIC: the problem each generation of HTTP solved, the one it left, and when to move to HTTP/3.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="http-versions">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>19</span></nav>
+<h1>HTTP/1.0 to HTTP/3: what each version fixed</h1>
+<p class="lead">The original post asks what problem each generation of HTTP solves. HTTP/1.0 opened a new TCP connection for every request. HTTP/1.1 kept connections open but still made requests wait in line. HTTP/2 multiplexed streams over one connection, which removed that wait in HTTP but not in TCP underneath. HTTP/3 replaced TCP with QUIC, which runs on UDP and treats streams as first-class, so a lost packet delays only its own stream. This page animates each step, races the four versions on a lossy network, and serves a site over HTTP/3 on AWS, with the Azure equivalent and where it differs.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Page load race</span><a class="chip" href="https://blog.bytebytego.com/p/http-10-http-11-http-20-http-30-quic">Original post · Mar 31, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="v1"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>1996 and 1997</p>
+<h2 id="http1" data-toc="HTTP/1.0 and HTTP/1.1">HTTP/1.0 and HTTP/1.1</h2>
+<p><b>HTTP/1.0</b> was finalized and fully documented in 1996 (RFC 1945). Every request to the same server needs a separate TCP connection: a three-way handshake (SYN, SYN+ACK, ACK), the request, the response, then close. A page with 30 images paid for 31 handshakes, and each new connection started TCP's slow start again.</p>
+<p><b>HTTP/1.1</b> was published in 1997. A TCP connection can be left open and reused, the "keep-alive" in the post's diagram, so the handshake is paid once. It also made the <code>Host</code> header required, which is what lets one IP address serve many websites.</p>
+<p>What it didn't solve is head-of-line (HOL) blocking. On one connection, a response must finish before the next can start. Browsers work around it by opening several connections per host, six in Chrome, and when all six are busy, further requests wait for earlier ones to complete. HTTP/1.1 did define pipelining, sending several requests without waiting, but responses still had to come back in order, and it was never turned on in mainstream browsers.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>2015</p>
+<h2 id="http2" data-toc="HTTP/2: streams">HTTP/2: streams on one connection</h2>
+<p>HTTP/2 was published in 2015 (RFC 7540). It introduced HTTP <b>streams</b>: an abstraction that lets many request and response exchanges share one TCP connection. Each message is cut into frames tagged with a stream ID, and frames from different streams are interleaved, as in the post's "stream 1 header, stream 2 data, stream 3 data" row. Streams don't need to be sent in order, so a slow response no longer holds up a fast one. That removes HOL blocking at the application layer.</p>
+<p>It also compresses headers with HPACK, which matters when every request repeats the same cookies and user agent.</p>
+<p>But the streams all ride one TCP connection, and TCP delivers bytes strictly in order. If one packet is lost, every byte after it waits in the receiver's buffer until it is resent, whichever stream those bytes belong to. HOL blocking moved down to the transport layer. On a clean network that rarely matters; on a lossy mobile link HTTP/2 can do worse than HTTP/1.1's six independent connections.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="v3"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>2020 onward</p>
+<h2 id="http3" data-toc="HTTP/3 and QUIC">HTTP/3 and QUIC</h2>
+<p>The first HTTP/3 draft the post mentions came out in 2020, as the proposed successor to HTTP/2. It has since been standardized: QUIC as RFC 9000 in May 2021 and HTTP/3 as RFC 9114 in June 2022.</p>
+<p>HTTP/3 uses QUIC instead of TCP. QUIC runs on UDP and puts streams in the transport layer itself. Streams share one QUIC connection, so opening a new one needs no extra handshake or slow start, but they are delivered independently: in most cases a packet lost on one stream doesn't hold up the others.</p>
+<p>Three more things come with QUIC:</p>
+<ul>
+<li><b>A faster handshake.</b> TLS 1.3 is built in, so connection setup and encryption setup happen together in one round trip, and a returning client can send data in its very first packet (0-RTT).</li>
+<li><b>Connection migration.</b> A connection is identified by a connection ID, not by IP address and port, so it can survive a phone moving from Wi-Fi to cellular.</li>
+<li><b>Encrypted transport headers.</b> Middleboxes can't see or tamper with most of QUIC's control information, which also lets QUIC evolve without waiting for every router to be upgraded.</li>
+</ul>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="upgrade" data-toc="When to upgrade to HTTP/3">When should you upgrade?</h2>
+<p>The post asks when to move to HTTP/3 and what the pros and cons are.</p>
+<p><b>For:</b> users on mobile and lossy networks gain the most, from independent streams, the shorter handshake and connection migration. Most CDNs and modern browsers support it, so turning it on at the edge is often a setting.</p>
+<p><b>Against, or at least caution:</b> some corporate networks block or throttle UDP, so clients must fall back to HTTP/2, which browsers do automatically. QUIC runs in user space and encrypts more, so it costs more CPU per byte than kernel TCP. Firewalls and debugging tools see less. And inside a data center, where loss is near zero, the gains are small.</p>
+<p>A common answer: HTTP/3 between users and the edge, HTTP/1.1 or HTTP/2 from the edge to the origin.</p>
+<div class="callout"><span class="label">How a browser finds HTTP/3</span><p>The first visit uses TCP. The server's response includes an <code>Alt-Svc: h3=":443"</code> header, and the browser tries QUIC on UDP port 443 for later requests. A DNS <code>HTTPS</code> record can advertise it before the first connection.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="race" data-toc="Page load race">Page load race</h2>
+<p class="lead">One page with many small files over a 10 Mbit/s link, loaded with each version over HTTPS. Raise the round trip time and the packet loss and watch the order change. The model is simple on purpose: a lost packet costs one round trip of waiting for whatever it blocks, and that is where the versions differ.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Same page, four protocols</span><span id="h-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<div><label class="rng" for="h-rtt">Round trip time <b id="h-rttv"></b><input type="range" id="h-rtt" min="10" max="300" step="10" value="80"></label></div>
+<div><label class="rng" for="h-loss">Packet loss <b id="h-lossv"></b><input type="range" id="h-loss" min="0" max="50" value="5"></label></div>
+<div><label class="rng" for="h-n">Files on the page <b id="h-nv"></b><input type="range" id="h-n" min="5" max="100" step="5" value="40"></label></div>
+</div>
+<div class="ctl"><button type="button" class="tb pri" id="h-again">Run again with new losses</button></div>
+<div class="bars" id="h-bars"></div>
+<table class="stack" id="h-tab"></table>
+<p class="muted" id="h-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A news site with readers on phones. The edge speaks the newest protocol each browser supports, and the origin behind it uses long-lived HTTP/1.1 connections from the edge. Noor reads on a train, where the connection drops packets. The same design is shown on AWS and on Azure, and the protocols differ at the edge.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Edge support differs.</b> CloudFront has supported HTTP/3 for viewers since 2022; it is one setting on a distribution. Azure Front Door's documentation lists HTTP/2 for clients and HTTP/1.1 to origins, and HTTP/3 is in preview on Azure Application Gateway. Check the current docs before you rely on HTTP/3 on Azure.</li>
+<li><b>The slow part is the last mile.</b> Loss and long round trips happen mostly between the user and the edge. That is where HTTP/3 helps; behind the edge, the networks are clean and connections are reused.</li>
+<li><b>Fallback is automatic.</b> If UDP is blocked on Noor's network, her browser keeps using HTTP/2 over TCP. Nothing on the server side needs to handle it.</li>
+<li><b>Measure the mix.</b> CloudFront's access logs record the protocol of each request, so the team can see how much traffic actually uses HTTP/3 and compare load times by protocol.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For each version, give the problem it fixed and the one it left.</p></div>
+<ol class="steps">
+<li><p>1.0: a new TCP connection per request.</p></li>
+<li><p>1.1: persistent connections; HOL blocking in the browser's connection limit.</p></li>
+<li><p>2: streams multiplexed on one TCP connection, HPACK; HOL moves to TCP.</p></li>
+<li><p>3: QUIC on UDP, independent streams, 1-RTT handshake with TLS 1.3, connection migration.</p></li>
+<li><p>Discovery via Alt-Svc or a DNS HTTPS record; fallback to HTTP/2 when UDP is blocked.</p></li>
+<li><p>Use HTTP/3 at the edge for mobile users; keep the origin simple.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What did persistent connections in HTTP/1.1 fix, and what did they leave?</summary><div><p>They removed the handshake per request. They left head-of-line blocking: one response at a time per connection, so with the browser's limit of connections used up, other requests wait.</p></div></details>
+<details class="qa"><summary>HTTP/2 multiplexes streams. Why can one lost packet still slow every stream?</summary><div><p>All streams share one TCP connection, and TCP delivers bytes in order. Data after the lost packet waits in the buffer until it is retransmitted, whatever stream it belongs to.</p></div></details>
+<details class="qa"><summary>Why is QUIC built on UDP rather than as a new protocol next to TCP?</summary><div><p>Routers, firewalls and operating systems across the internet already pass UDP. A new transport protocol number would be blocked by many of them, and changing TCP itself would take decades of kernel and middlebox upgrades.</p></div></details>
+<details class="qa"><summary>How many round trips does a fresh HTTPS connection take before the request with TCP and TLS 1.3, and with QUIC?</summary><div><p>TCP plus TLS 1.3 takes two round trips (one for TCP, one for TLS). QUIC combines them into one, and a returning client can use 0-RTT.</p></div></details>
+<details class="qa"><summary>How does a browser learn that a site supports HTTP/3?</summary><div><p>From an Alt-Svc response header on an earlier HTTP/1.1 or HTTP/2 connection, or from a DNS HTTPS record.</p></div></details>
+<details class="qa"><summary>Give one reason not to rush HTTP/3 everywhere.</summary><div><p>Any of: UDP blocked on some networks, more CPU per byte than kernel TCP, less visibility for firewalls and tools, and little gain inside low-loss data center networks.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/http-10-http-11-http-20-http-30-quic">“HTTP 1.0 -&gt; HTTP 1.1 -&gt; HTTP 2.0 -&gt; HTTP 3.0 (QUIC)”</a> (Mar 31, 2022) by Alex Xu, ByteByteGo newsletter. The same text appears in <a href="https://blog.bytebytego.com/p/aws-lamda-http-10-http-11-http-20">Episode 1</a> (Apr 2, 2022). Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: four rows, one per HTTP version */
+Flow($('#f-main'),{w:1000,h:520,minw:780,label:'HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3 between a browser and a server',
+nodes:{c10:{x:110,y:80,k:'app',w:120,t:'Browser'},s10:{x:890,y:80,w:120,t:'Server'},
+c11:{x:110,y:200,k:'app',w:120,t:'Browser'},s11:{x:890,y:200,w:120,t:'Server'},
+c2:{x:110,y:320,k:'app',w:120,t:'Browser'},s2:{x:890,y:320,w:120,t:'Server'},
+c3:{x:110,y:440,k:'app',w:120,t:'Browser'},s3:{x:890,y:440,w:120,t:'Server'}},
+edges:{e10:{a:'c10',b:'s10',t:'HTTP/1.0 · a new TCP connection per request',ly:-14},
+e11a:{a:'c11',b:'s11',o:-10,t:'HTTP/1.1 · keep-alive, up to 6 connections',ly:-14},e11b:{a:'c11',b:'s11',o:10},
+e2:{a:'c2',b:'s2',t:'HTTP/2 · streams 1, 2, 3 on one TCP connection',ly:-14},
+e3:{a:'c3',b:'s3',t:'HTTP/3 · QUIC streams over UDP',ly:-14}},
+notes:[{x:500,y:106,t:'SYN · SYN+ACK · ACK · request · response · close, for every file',c:'m'},{x:500,y:232,t:'one handshake, then request, response, request, response …',c:'m'},{x:500,y:346,t:'frames: s1 header · s2 data · s3 data · s2 header · s1 data · s3 header',c:'m'},{x:500,y:466,t:'streams delivered independently · TLS 1.3 built in · survives a network change',c:'m'}],
+steps:[{e:['e10','-e10'],t:'HTTP/1.0: handshake first',d:'Before any request, a TCP three-way handshake: SYN, SYN+ACK, ACK.',p:'SYN'},
+{e:['e10','-e10'],t:'HTTP/1.0: one request, then close',d:'The browser sends the request and gets the response, and the connection is closed.',p:'GET /a'},
+{e:['e10','-e10','e10','-e10'],t:'HTTP/1.0: the next file starts over',d:'Every request to the same server needs a new TCP connection, with a new handshake and a new slow start.',p:'SYN'},
+{e:['e11a','-e11a','e11a','-e11a'],t:'HTTP/1.1: keep-alive',d:'The connection stays open and is reused for the next request: one handshake, many requests.',p:'GET /b'},
+{e:['e11a','e11b'],t:'HTTP/1.1: head-of-line blocking',d:'One response at a time per connection. The browser opens up to six; when all are busy, the next requests wait for earlier ones to complete.',p:'wait'},
+{e:['e2','-e2'],t:'HTTP/2: streams',d:'Many requests share one TCP connection as streams. Their frames interleave, so a slow response no longer blocks a fast one, and headers are compressed.',p:'s1 s2 s3'},
+{e:['e2'],t:'HTTP/2: one lost packet stalls every stream',d:'TCP delivers bytes in order. A lost packet holds back all the data behind it, for every stream, until it is resent. Head-of-line blocking has moved down to the transport layer.',p:'lost'},
+{e:['e3','-e3'],t:'HTTP/3: QUIC over UDP',d:'QUIC sets up the transport and TLS 1.3 in one round trip and carries the streams itself, over UDP.',p:'QUIC'},
+{e:['e3','-e3'],t:'HTTP/3: a loss affects one stream',d:'QUIC streams are delivered independently. A lost packet delays only the stream it belongs to; the others keep going.',p:'s2 only'}],
+cap:'The post\'s diagram has the same four generations: HTTP over TCP, persistent connections, streams in one TCP connection, and QUIC streams over UDP.'});
+
+/* page load race */
+{
+const BW=1.25,S=20,K=17;let seed=3,base=3;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
+const ramp=pk=>Math.max(0,Math.log2(pk/10));
+function run(){const R=+$('#h-rtt').value,p=+$('#h-loss').value/1000,N=+$('#h-n').value;
+  $('#h-rttv').textContent=R+' ms';$('#h-lossv').textContent=(p*100).toFixed(1)+'%';$('#h-nv').textContent=`${N} × ${S} KB`;
+  seed=base;const L=[];for(let i=0;i<N;i++){let c=0;for(let j=0;j<K;j++)if(rnd()<p)c++;L.push(c)}
+  const lost=L.reduce((a,b)=>a+b,0),xfer=6*S/BW;
+  const lane=new Array(6).fill(0),lane11=new Array(6).fill(0),cnt=new Array(6).fill(0);
+  L.forEach((c,i)=>{const k=i%6;lane[k]+=3*R+ramp(K)*R+xfer+c*R;lane11[k]+=R+xfer+c*R;cnt[k]++});
+  const h10=Math.max(...lane),h11=Math.max(...lane11.map((t,k)=>t+2*R+ramp(cnt[k]*K)*R));
+  const h2=2*R+R+ramp(N*K)*R+N*S/BW+lost*R,h3=R+R+ramp(N*K)*R+N*S/BW+Math.max(0,...L)*R;
+  const V=[['HTTP/1.0',h10,'3 per file','6 at a time, new each file',lost],['HTTP/1.1',h11,'2 per connection','6, kept open',lost],['HTTP/2',h2,'2','1 TCP',lost],['HTTP/3',h3,'1','1 QUIC',lost]];
+  const mx=Math.max(...V.map(v=>v[1]))*1.05,best=V.reduce((a,b)=>b[1]<a[1]?b:a);
+  $('#h-bars').innerHTML=V.map(v=>`<div class="row"><span>${v[0]}</span><span class="tr"><span class="fill ${v===best?'g':''}" style="width:${v[1]/mx*100}%"></span></span><span class="v">${(v[1]/1000).toFixed(2)} s</span></div>`).join('');
+  $('#h-tab').innerHTML='<thead><tr><th>Version</th><th>Handshake round trips</th><th>Connections</th><th>Who waits for a lost packet</th></tr></thead><tbody>'+[['HTTP/1.0','3 per file (TCP, TLS, request)','6 at a time, a new one per file','The file on that connection'],['HTTP/1.1','2 per connection, then 1 per file','6, kept open','Every file queued on that connection'],['HTTP/2','2, then all files at once','1 TCP','Every stream on the connection'],['HTTP/3','1, then all files at once','1 QUIC','Only the stream that lost it']].map(r=>`<tr>${r.map((c,i)=>`<td>${i?c:`<b>${c}</b>`}</td>`).join('')}</tr>`).join('')+'</tbody>';
+  B.stack();
+  const st=$('#h-st');st.className='st ok';st.textContent=`${lost} packets lost · fastest: ${best[0]}`;
+  $('#h-note').textContent=(lost===0?'No losses: the difference is handshakes and connection setup. HTTP/1.0 pays for a new connection for every file.':h2>h11?`With ${lost} lost packets, HTTP/2 falls behind HTTP/1.1: each loss stalls its single TCP connection for every stream, while HTTP/1.1's six connections stall separately.`:`With ${lost} lost packets, each one stalls HTTP/2's whole connection, but there are few enough that one connection still beats six.`)+` HTTP/3 waits only for the stream with the most losses (${Math.max(0,...L)}).`}
+['#h-rtt','#h-loss','#h-n'].forEach(s=>$(s).addEventListener('input',run));
+$('#h-again').addEventListener('click',()=>{base=(base*48271)%2147483647||5;run()});run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:460,minw:880,label:{aws:'A news site on AWS: CloudFront speaks HTTP/3 to readers, HTTP/1.1 to the origin',az:'A news site on Azure: Front Door speaks HTTP/2 to readers, HTTP/1.1 to the origin'},
+nodes:{noor:{x:70,y:220,k:'user',any:['Noor','on a train']},
+dns:{x:300,y:70,w:150,k:'svc',aws:['Route 53','DNS','Amazon Route 53'],az:['Azure DNS','DNS','Azure DNS'],r:'DNS'},
+edge:{x:320,y:220,w:170,k:'svc',aws:['CloudFront','HTTP/3 and HTTP/2','Amazon CloudFront'],az:['Front Door','HTTP/2','Azure Front Door'],r:'Edge',n:'Ends TLS near the reader; caches pages and assets.'},
+alb:{x:630,y:220,w:150,k:'svc',aws:['ALB','origin','Application Load Balancer'],az:['App Gateway','origin','Azure Application Gateway'],r:'Origin load balancer'},
+web:{x:900,y:220,w:170,k:'svc',aws:['Web servers','ECS','Amazon ECS'],az:['Web servers','App Service','Azure App Service'],r:'Web servers'},
+logs:{x:320,y:390,w:180,k:'db',aws:['Access logs','S3 + Athena','CloudFront standard logs in Amazon S3, queried with Amazon Athena'],az:['Access logs','Log Analytics','Front Door access logs in Log Analytics'],r:'Logs',n:'Each request\'s protocol version is recorded.'}},
+edges:{d1:{a:'noor',b:'dns',t:'lookup',lx:-24,ly:-6},n1:{a:'noor',b:'edge',o:8,t:{aws:'HTTP/2, then HTTP/3',az:'HTTP/2 over TCP'},ly:16},n2:{a:'edge',b:'noor',o:8,t:{aws:'Alt-Svc: h3',az:'HTML'},ly:-16},
+e1:{a:'edge',b:'alb',t:'HTTP/1.1, reused',ly:-14},a1:{a:'alb',b:'web',t:'HTTP/1.1',ly:-14},l1:{a:'edge',b:'logs',t:'protocol per request',lx:70}},
+steps:[{e:['d1','n1','n2'],t:'First visit over TCP',d:{aws:'Noor\'s browser doesn\'t know yet that the site supports HTTP/3. It connects over TCP with TLS 1.3 and speaks HTTP/2 to {edge}. The response carries Alt-Svc: h3=":443".',az:'Noor\'s browser connects over TCP with TLS 1.3 and speaks HTTP/2 to {edge}.'},p:'h2'},
+{e:['e1','a1','-a1','-e1'],t:'Edge to origin',d:'On a cache miss, {edge} forwards the request over a connection it keeps open to the {alb}, which passes it to the {web}. Both hops use HTTP/1.1 on clean, low-latency networks.',p:'GET'},
+{e:['n2'],t:'Forty files, one connection',d:'The page\'s CSS, scripts and images come from the edge cache as streams on Noor\'s single connection.',p:'streams'},
+{e:['n1','n2'],t:{aws:'The next page over QUIC',az:'The next page, still HTTP/2'},d:{aws:'On her next click, the browser opens a QUIC connection to the same edge on UDP port 443: transport and TLS in one round trip, then HTTP/3.',az:'Front Door keeps serving HTTP/2. On Azure, HTTP/3 is in preview on Application Gateway, and Front Door\'s documentation doesn\'t list it.'},p:'next'},
+{e:['n2'],t:'The train drops a packet',d:{aws:'A lost packet delays one image\'s stream. The article text, on another stream, arrives on time.',az:'A lost packet holds back every stream on the TCP connection for a round trip: the case HTTP/3 was designed for.'},p:'loss'},
+{e:['l1'],t:'Measure the mix',d:'{logs} record each request\'s protocol, so the team can compare load times for readers on each version and see how many fall back to TCP.',p:'log'}],
+extra:[['Fallback','Automatic in the browser','Automatic in the browser','If UDP is blocked, browsers keep using HTTP/2 over TCP.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

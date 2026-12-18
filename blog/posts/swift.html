@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWIFT: how a payment message crosses the world</title>
+<meta name="description" content="The post's 17 steps from Bank A in New York to Bank B in London: regional and slice processors, ACK/NAK, MON and UAK/UNK, why SWIFT moves messages and not money, and a cloud payments hub.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="swift">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>08</span></nav>
+<h1>SWIFT: how a payment message crosses the world</h1>
+<p class="lead">SWIFT, the Society for Worldwide Interbank Financial Telecommunication, is the main secure messaging system linking the world's banks. It is based in Belgium, run by its member banks, and handles millions of payment messages a day. The original post traces one message from Bank A in New York to Bank B in London in 17 steps, through regional processors and slice processors. This page animates those steps, explains what each part does, and shows what SWIFT doesn't do: move the money itself.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">17-step walkthrough</span><span class="chip">Message tracer</span><a class="chip" href="https://blog.bytebytego.com/p/swift-payment-messaging-system">Original post · Feb 25, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="parts"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The parts</p>
+<h2 id="processors" data-toc="Regional and slice processors">Regional processors and slice processors</h2>
+<p>The post's diagram has two kinds of processor on each side of the Atlantic.</p>
+<p>A <b>regional processor</b> is the bank's entry and exit point. It validates incoming messages and queues outgoing ones. On the sending side it checks the format before anything else happens; on the receiving side it holds the message until the bank takes it.</p>
+<p>A <b>slice processor</b> stores and routes messages safely. It keeps every message and every delivery report, so nothing is lost if a link or a bank is down.</p>
+<p>Three kinds of acknowledgment run through the flow: <b>ACK/NAK</b> tells Bank A whether SWIFT accepted its message; <b>MON</b>, the Message Output Number, numbers each message delivered to Bank B; <b>UAK/UNK</b> is Bank B's reply, positive if it received the message without error, negative on a checksum failure.</p>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Part</th><th>Job in the post</th></tr></thead>
+<tbody>
+<tr><td><b>Bank A</b></td><td>Sends the transfer details; gets ACK or NAK</td></tr>
+<tr><td><b>Regional Processor A</b></td><td>Validates the format; passes it on; relays ACK/NAK</td></tr>
+<tr><td><b>Slice Processor A</b></td><td>Stores the message; routes it to London; stores the final report</td></tr>
+<tr><td><b>Regional Processor B</b></td><td>Stores the message temporarily; assigns the MON; delivers to Bank B; builds the report</td></tr>
+<tr><td><b>Slice Processor B</b></td><td>Validates the MON; authorizes delivery; stores the report; copies it to A</td></tr>
+<tr><td><b>Bank B</b></td><td>Receives and stores the message; replies UAK or UNK</td></tr>
+</tbody>
+</table>
+<div class="stats">
+<div class="stat"><b>17</b><span>Steps in the post's diagram</span></div>
+<div class="stat"><b>4</b><span>Places the message or its report is stored</span></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="steps"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The 17 steps</p>
+<h2 id="seventeen" data-toc="The 17 steps in three phases">The 17 steps in three phases</h2>
+<div class="cols3">
+<div><h3 style="margin-top:0">Accept in New York (1–5)</h3>
+<ol class="steps">
+<li><p>Bank A sends the transfer details to Regional Processor A. The destination is Bank B.</p></li>
+<li><p>Regional Processor A validates the format and sends the message to Slice Processor A.</p></li>
+<li><p>Slice Processor A stores the message.</p></li>
+<li><p>Slice Processor A tells Regional Processor A that the message is stored.</p></li>
+<li><p>Regional Processor A sends ACK or NAK to Bank A. ACK means the message will be sent to Bank B; NAK means it won't.</p></li>
+</ol></div>
+<div><h3 style="margin-top:0">Deliver in London (6–13)</h3>
+<ol class="steps" start="6">
+<li><p>Slice Processor A sends the message to Regional Processor B in London.</p></li>
+<li><p>Regional Processor B stores it temporarily.</p></li>
+<li><p>It assigns the MON and sends the message to Slice Processor B.</p></li>
+<li><p>Slice Processor B validates the MON.</p></li>
+<li><p>Slice Processor B authorizes Regional Processor B to send the message to Bank B.</p></li>
+<li><p>Regional Processor B sends the message to Bank B.</p></li>
+<li><p>Bank B receives the message and stores it.</p></li>
+<li><p>Bank B sends UAK or UNK to Regional Processor B.</p></li>
+</ol></div>
+<div><h3 style="margin-top:0">Report back (14–17)</h3>
+<ol class="steps" start="14">
+<li><p>Regional Processor B creates a report from Bank B's response and sends it to Slice Processor B.</p></li>
+<li><p>Slice Processor B stores the report.</p></li>
+<li><p>Slice Processor B sends a copy of the report to Slice Processor A.</p></li>
+<li><p>Slice Processor A stores the report.</p></li>
+</ol>
+<div class="callout"><span class="label">Store and forward</span><p>Every hand-off is stored before it is acknowledged. That is the same rule as at-least-once delivery in a message queue, and why a message survives an outage on either side.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="money"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>What SWIFT doesn't do</p>
+<h2 id="messages-not-money" data-toc="Messages, not money">SWIFT moves messages, not money</h2>
+<p>The 17 steps deliver an instruction. No money moves through SWIFT. Bank A and Bank B settle by debiting and crediting accounts they hold with each other, or with correspondent banks in between.</p>
+<p>A bank's account at another bank is a <b>nostro</b> account ("ours, with you"); the same account seen from the other side is a <b>vostro</b> ("yours, with us"). If Bank A has no account with Bank B, one or more intermediary banks pass the payment along, each with its own message and its own fee. That chain is why international transfers used to take days.</p>
+<p>The foreign-exchange post in this blog follows the money side of the same kind of payment.</p>
+</div>
+<div>
+<h3 style="margin-top:0">Since the post</h3>
+<table class="stack">
+<thead><tr><th>Change</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td><b>SWIFT gpi</b></td><td>Each payment carries a UETR, a unique end-to-end reference, so every bank in the chain reports status to a tracker. Most gpi payments reach the beneficiary bank within minutes or hours.</td></tr>
+<tr><td><b>ISO 20022</b></td><td>Cross-border payments moved from the old MT formats (such as MT103) to richer XML messages (such as pacs.008). The MT/MX coexistence period for cross-border payments was set to end in November 2025.</td></tr>
+<tr><td><b>Cloud connectivity</b></td><td>Banks can reach SWIFT from AWS, Azure or Google Cloud through Alliance Connect Virtual instead of hardware boxes in a data center.</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="sec soft" id="tracer"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="tracer-h" data-toc="Message tracer">Message tracer</h2>
+<p class="lead">Send a payment message from Bank A to Bank B and choose what goes wrong. The tracer runs the post's steps and shows where the message stops, what each bank is told, and what is stored where.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Bank A, New York → Bank B, London</span><span id="w-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="w-fmt"><span class="label">Format</span><button type="button" class="tb" data-v="ok" aria-pressed="true">Valid</button><button type="button" class="tb" data-v="bad" aria-pressed="false">Missing beneficiary account</button></div>
+<div class="ctl" id="w-mon"><span class="label">MON check</span><button type="button" class="tb" data-v="ok" aria-pressed="true">Valid</button><button type="button" class="tb" data-v="bad" aria-pressed="false">Out of sequence</button></div>
+<div class="ctl" id="w-bank"><span class="label">Bank B</span><button type="button" class="tb" data-v="uak" aria-pressed="true">Receives cleanly</button><button type="button" class="tb" data-v="unk" aria-pressed="false">Checksum failure</button><button type="button" class="tb" data-v="down" aria-pressed="false">Offline for an hour</button></div>
+<div class="ctl"><button type="button" class="tb pri" id="w-go">Send message</button></div>
+<div class="kv" id="w-kv"></div>
+<div class="log" id="w-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The post covers what happens inside SWIFT. This build covers Bank A's side: a payments hub in the cloud that turns a customer's request into a SWIFT message and tracks it to the end. Sofia, a New York business owner, pays a London supplier $25,000. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The message is stored before it is sent.</b> Like the slice processors, the hub writes the payment and its UETR to its own database before the message goes to the gateway, so a crash at any point can be resumed.</li>
+<li><b>The gateway is the only door.</b> Only the SWIFT gateway subnet can reach Alliance Connect Virtual, and only the gateway holds the signing keys.</li>
+<li><b>Status comes from three places.</b> The ACK from SWIFT, the delivery report from the receiving side, and gpi tracker updates all land in the same status table, keyed by UETR.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">SWIFT is a good example of reliable messaging between parties that don't trust each other's systems.</p></div>
+<ol class="steps">
+<li><p>Store and forward: every hop stores before acknowledging.</p></li>
+<li><p>Validation at the edge: the regional processor rejects bad formats early (NAK).</p></li>
+<li><p>Sequence numbers: the MON lets the receiver detect gaps and repeats.</p></li>
+<li><p>End-to-end acknowledgment: UAK/UNK and the report travel back to the sender.</p></li>
+<li><p>Messaging is not settlement: money moves through nostro and vostro accounts.</p></li>
+<li><p>Tracking: one reference (UETR) across every bank in the chain.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What is the difference between a regional processor and a slice processor?</summary><div><p>The regional processor validates incoming messages and queues outgoing ones; it is the bank's entry and exit. The slice processor stores and routes messages safely.</p></div></details>
+<details class="qa"><summary>Bank A gets an ACK. Has Bank B received the payment?</summary><div><p>No. ACK (step 5) only means SWIFT stored the message and will send it to Bank B. Bank B's receipt is confirmed later by UAK (step 13) and the report (steps 14–17).</p></div></details>
+<details class="qa"><summary>What does the MON protect against?</summary><div><p>Every message delivered to Bank B gets a Message Output Number. Slice Processor B checks it before authorizing delivery, so missing or repeated messages show up as gaps or duplicates in the sequence.</p></div></details>
+<details class="qa"><summary>Does money move during the 17 steps?</summary><div><p>No. SWIFT carries instructions. Settlement happens on the banks' books, through accounts they hold with each other or with correspondent banks.</p></div></details>
+<details class="qa"><summary>Why is the report copied back to Slice Processor A?</summary><div><p>So the sending side has its own durable record of the outcome, and Bank A's side can answer "was my message delivered?" without asking London.</p></div></details>
+<details class="qa"><summary>What does a UNK mean, and what should happen next?</summary><div><p>Bank B received the message with a checksum failure. The report records the failure, and the message has to be delivered again before Bank B acts on it.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/swift-payment-messaging-system">“SWIFT payment messaging system”</a> (Feb 25, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the tracer drawn for this blog; the tracer's failure handling is illustrative.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's 17 steps */
+Flow($('#f-main'),{w:1040,h:570,minw:820,label:'A SWIFT payment message from Bank A in New York to Bank B in London, in 17 steps',
+regions:[{x:20,y:20,w:1000,h:385,t:'SWIFT',fill:1},{x:560,y:425,w:460,h:120,t:'Bank B'}],
+nodes:{stA:{x:330,y:75,w:200,h:60,k:'db',t:'Messages · Reports',s:'slice A store'},
+spA:{x:330,y:200,w:200,h:50,k:'pink',t:'Slice Processor A',s:'store · route'},rpA:{x:330,y:330,w:200,h:50,t:'Regional Processor A',s:'validate · queue'},
+spB:{x:690,y:200,w:200,h:50,k:'pink',t:'Slice Processor B',s:'store · route'},rpB:{x:690,y:330,w:200,h:50,t:'Regional Processor B',s:'validate · queue'},
+stB1:{x:935,y:200,w:150,h:60,k:'db',t:'Messages',s:'reports'},stB2:{x:935,y:330,w:150,h:60,k:'db',t:'Messages',s:'temporary'},
+bankA:{x:330,y:485,w:170,h:50,k:'app',t:'Bank A',s:'New York'},bankB:{x:690,y:485,w:170,h:50,k:'app',t:'Bank B',s:'London'},stBk:{x:935,y:485,w:150,h:60,k:'db',t:'Messages',s:'Bank B'}},
+edges:{e1:{a:'bankA',b:'rpA',o:-12,t:'1 send',lx:-42},e2:{a:'rpA',b:'spA',o:-12,t:'2 send',lx:-42},e3:{a:'spA',b:'stA',o:-12,t:'3 store',lx:-44},
+e4:{a:'spA',b:'rpA',o:-12,t:'4 stored',lx:48},e5:{a:'rpA',b:'bankA',o:-12,t:'5 ACK/NAK',lx:58},e6:{a:'spA',b:'rpB',t:'6 send',lx:-30,ly:22},
+e7:{a:'rpB',b:'stB2',t:'7 store',ly:-12},e8:{a:'rpB',b:'spB',o:-16,t:'8 MON',lx:-46,ly:-10},e10:{a:'spB',b:'rpB',o:-16,t:'10 authorize',lx:66},
+e11:{a:'rpB',b:'bankB',o:-12,t:'11 send',lx:46},e12:{a:'bankB',b:'stBk',t:'12 store',ly:-12},e13:{a:'bankB',b:'rpB',o:-12,t:'13 UAK/UNK',lx:-58},
+e14:{a:'rpB',b:'spB',o:0,t:'14 report',lx:-52,ly:16},e15:{a:'spB',b:'stB1',t:'15 store',ly:-12},e16:{a:'spB',b:'spA',t:'16 copy of report',ly:-12},e17:{a:'spA',b:'stA',o:12,t:'17 store',lx:46}},
+notes:[{x:200,y:560,t:'New York',c:'muted'},{x:1010,y:562,t:'London',a:'end',c:'muted'}],
+steps:[{e:['e1'],t:'1. Bank A sends the message',d:'Bank A sends the transfer details to Regional Processor A in New York. The destination is Bank B.',p:'MT103'},
+{e:['e2'],t:'2. Validate and pass on',d:'Regional Processor A validates the format and sends the message to Slice Processor A.',p:'valid'},
+{e:['e3'],t:'3. Store the message',d:'Slice Processor A stores the message. From here on, an outage can\'t lose it.',p:'store'},
+{e:['e4'],t:'4. Confirm it is stored',d:'Slice Processor A tells Regional Processor A that the message is stored.',p:'stored'},
+{e:['e5'],t:'5. ACK or NAK to Bank A',d:'ACK means the message will be sent to Bank B. NAK means it will not.',p:'ACK'},
+{e:['e6'],t:'6. Across to London',d:'Slice Processor A sends the message to Regional Processor B in London.',p:'send'},
+{e:['e7'],t:'7. Store temporarily',d:'Regional Processor B stores the message temporarily.',p:'store'},
+{e:['e8'],t:'8. Assign the MON',d:'Regional Processor B gives the message a unique Message Output Number and sends it to Slice Processor B.',p:'MON 4411'},
+{e:[],n:['spB'],t:'9. Validate the MON',d:'Slice Processor B validates the MON, so a missing or repeated message would show up in the sequence.'},
+{e:['e10'],t:'10. Authorize delivery',d:'Slice Processor B authorizes Regional Processor B to send the message to Bank B.',p:'OK'},
+{e:['e11'],t:'11. Deliver to Bank B',d:'Regional Processor B sends the message to Bank B.',p:'MT103'},
+{e:['e12'],t:'12. Bank B stores it',d:'Bank B receives the message and stores it.',p:'store'},
+{e:['e13'],t:'13. UAK or UNK',d:'UAK: Bank B received the message without error. UNK: Bank B saw a checksum failure.',p:'UAK'},
+{e:['e14'],t:'14. Build the report',d:'Regional Processor B creates a report from Bank B\'s response and sends it to Slice Processor B.',p:'report'},
+{e:['e15'],t:'15. Store the report',d:'Slice Processor B stores the report.',p:'store'},
+{e:['e16'],t:'16. Copy the report to New York',d:'Slice Processor B sends a copy of the report to Slice Processor A.',p:'copy'},
+{e:['e17'],t:'17. Store the report in New York',d:'Slice Processor A stores the report. Both sides now hold the message and its outcome.',p:'store'}],
+cap:'The post\'s 17 steps. Every hand-off is stored before it is acknowledged.'});
+
+/* message tracer */
+{
+const S={fmt:'ok',mon:'ok',bank:'uak'};
+const T=['','Bank A → RP A: send','RP A: validate format, send to SP A','SP A: store message','SP A → RP A: stored','RP A → Bank A: ACK','SP A → RP B: send','RP B: store temporarily','RP B: assign MON, send to SP B','SP B: validate MON','SP B → RP B: authorize','RP B → Bank B: send','Bank B: store','Bank B → RP B: ','RP B → SP B: report','SP B: store report','SP B → SP A: copy of report','SP A: store report'];
+const log=h=>{const l=$('#w-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+function go(){$('#w-log').innerHTML='';let a='·',b='not received',rep=0,stores=0,st='ok',msg='Delivered and reported';
+  const step=(n,extra,c)=>log(`<span class="${c||'d'}">${String(n).padStart(2,' ')}</span> ${T[n]}${extra||''}`);
+  step(1);
+  if(S.fmt==='bad'){log(' <span class="r">2</span> RP A: format check failed: field 59 (beneficiary account) missing');log(' <span class="r">5</span> RP A → Bank A: <span class="r">NAK</span>. The message will not be sent.');a='NAK';st='bad';msg='Rejected at the edge (NAK)';}
+  else{[2,3,4].forEach(n=>step(n));stores++;step(5,'','g');a='ACK';[6,7,8].forEach(n=>step(n));stores++;
+    if(S.mon==='bad'){log(' <span class="r">9</span> SP B: MON out of sequence. Delivery is not authorized; the message waits in RP B\'s store.');b='held in London';st='wait';msg='Held at step 9';}
+    else{step(9);step(10);
+      if(S.bank==='down'){log(' <span class="y">11</span> Bank B is offline. RP B keeps the message queued.');log(' <span class="d">..</span> one hour later Bank B reconnects');}
+      step(11);step(12);stores++;
+      if(S.bank==='unk'){log(' <span class="r">13</span> Bank B → RP B: <span class="r">UNK</span> (checksum failure)');[14,15,16,17].forEach(n=>step(n));rep=2;log(' <span class="y">..</span> the report records the failure; the message is delivered again');step(11);step(12);step(13,'<span class="g">UAK</span>','g');b='received on second delivery'}
+      else{step(13,'<span class="g">UAK</span>','g');b='received'}
+      [14,15,16,17].forEach(n=>step(n));rep+=2;stores+=0}}
+  $('#w-kv').innerHTML=[[a,'Bank A was told'],[b,'Bank B'],[rep,'Reports stored'],[S.fmt==='bad'?0:(S.mon==='bad'?2:3),'Copies of the message stored']].map(([v,l])=>`<div class="small"><b>${v}</b><span>${l}</span></div>`).join('');
+  const s=$('#w-st');s.className='st '+st;s.textContent=msg}
+['fmt','mon','bank'].forEach(k=>$('#w-'+k).addEventListener('click',e=>{const b=e.target.closest('[data-v]');if(!b)return;S[k]=b.dataset.v;$$('#w-'+k+' [data-v]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));go()}));
+$('#w-go').addEventListener('click',go);go();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'Bank A\'s payments hub on AWS connected to SWIFT',az:'Bank A\'s payments hub on Azure connected to SWIFT'},
+nodes:{sofia:{x:70,y:120,k:'user',any:['Sofia','business customer']},
+api:{x:270,y:120,w:180,k:'svc',aws:['Payments API','ECS on Fargate','Amazon ECS on AWS Fargate'],az:['Payments API','AKS','Azure Kubernetes Service'],r:'Payment initiation',n:'Assigns the UETR.'},
+db:{x:270,y:300,w:190,k:'db',aws:['Aurora PostgreSQL','payments · status','Amazon Aurora PostgreSQL'],az:['Azure SQL Database','payments · status','Azure SQL Database'],r:'Payment store',n:'Written before anything is sent.'},
+scr:{x:520,y:120,w:190,k:'svc',aws:['Sanctions screening','containers','Screening engine on Amazon ECS'],az:['Sanctions screening','containers','Screening engine on AKS'],r:'Compliance',n:'Holds the payment if a name matches a list.'},
+mq:{x:520,y:300,w:190,k:'queue',aws:['Amazon MQ','outbound pacs.008','Amazon MQ'],az:['Service Bus','outbound pacs.008','Azure Service Bus'],r:'Outbound queue',n:'Persistent; one message per payment.'},
+gw:{x:760,y:300,w:200,k:'svc',aws:['SWIFT gateway','Alliance Access on EC2','SWIFT Alliance Access on Amazon EC2'],az:['SWIFT gateway','Alliance Access on VMs','SWIFT Alliance Access on Azure VMs'],r:'SWIFT interface',n:'Signs messages; the only component with SWIFT keys.'},
+acv:{x:760,y:120,w:200,k:'svc',any:['Alliance Connect','Virtual','SWIFT Alliance Connect Virtual']},
+net:{x:1010,y:120,w:150,k:'ext',any:['SWIFT network','steps 2-17']},
+trk:{x:760,y:450,w:200,k:'svc',aws:['Status consumer','Lambda','AWS Lambda (status updates)'],az:['Status consumer','Functions','Azure Functions (status updates)'],r:'Status tracking',n:'ACK, report and gpi updates by UETR.'}},
+edges:{s1:{a:'sofia',b:'api',t:'pay $25,000',ly:-12},d1:{a:'api',b:'db',t:'record',lx:-34},c1:{a:'api',b:'scr',t:'screen',ly:-12},q1:{a:'db',b:'mq',t:'outbox',ly:-12},
+g1:{a:'mq',b:'gw',t:'pacs.008',ly:-12},v1:{a:'gw',b:'acv',t:'signed',lx:40},n1:{a:'acv',b:'net',t:'send',ly:-12},
+r1:{a:'gw',b:'trk',t:'ACK, report',lx:52},u1:{a:'trk',b:'db',t:'status',ly:12}},
+steps:[{e:['s1','d1'],t:'Sofia pays a London supplier',d:'Sofia sends $25,000 to a supplier\'s account at Bank B. The {api} records the payment in {db} with a new UETR before doing anything else.',p:'$25,000'},
+{e:['c1','-c1'],t:'Screen the names',d:'The payment is checked against sanctions lists by {scr}. A match would hold it for a compliance officer.',p:'check'},
+{e:['q1'],t:'Build the message',d:'An outbox job turns the payment into an ISO 20022 pacs.008 message and puts it on {mq}. The database row and the queued message share the UETR.',p:'pacs.008'},
+{e:['g1','v1','n1'],t:'Into SWIFT (step 1)',d:'The {gw} signs the message and sends it through {acv}. For SWIFT this is step 1: Bank A sends to its regional processor.',p:'send'},
+{e:['-n1','-v1','r1','u1'],t:'ACK comes back (step 5)',d:'SWIFT validated and stored the message and returns an ACK. The status consumer marks the payment "sent".',p:'ACK'},
+{e:['-n1','-v1','r1','u1'],t:'The report arrives (steps 13-17)',d:'Bank B received the message (UAK) and the delivery report reaches New York. The payment is marked "delivered"; gpi updates later confirm the credit to the supplier.',p:'report'}],
+extra:[['Network isolation','The gateway in its own VPC subnet; only it reaches Alliance Connect Virtual','The gateway in its own VNet subnet; only it reaches Alliance Connect Virtual','Mirrors SWIFT\'s Customer Security Programme zones.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

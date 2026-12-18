@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a payment system moves money</title>
+<meta name="description" content="An animated walkthrough of a payment system: payment service, executor, PSPs, card schemes, wallet, ledger and reconciliation.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="payment-system">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>02</span></nav>
+<h1>How a payment system moves money</h1>
+<p class="lead">The original post was written for Cyber Monday 2021 and follows the money after someone clicks Buy on Amazon or any other shop: ten steps from the payment event to the settlement file the PSP sends every night. The diagram below goes through those ten steps. The rest of the page covers pay-out, PSP integration, failures, and how to run the same design on AWS and Azure.</p>
+<div class="meta"><span class="chip">22 min read</span><span class="chip">Animated walkthrough</span><span class="chip">State-machine simulator</span><a class="chip" href="https://blog.bytebytego.com/p/payment-system">Original post · Nov 29, 2021</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="problem"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="requirements" data-toc="Requirements and scale">Requirements and scale</h2>
+<div class="cols">
+<div class="prose">
+<p>A payment system has two jobs. <b>Pay-in</b> moves money from the buyer to the platform when an order is placed. <b>Pay-out</b> moves it from the platform to the seller, minus fees, usually days later. The rest of the system is there to make both flows reliable and auditable.</p>
+<p>Functional requirements are short: accept a payment, charge the buyer through a payment service provider (PSP), credit the seller, and pay them out. The non-functional ones are where the design effort goes:</p>
+<ul>
+<li><b>Reliability and fault tolerance.</b> Every failure must be retried or surfaced. A charge must never vanish silently.</li>
+<li><b>Exactly-once effects.</b> A buyer is charged once, even if messages are delivered twice.</li>
+<li><b>Auditability.</b> Every cent has a ledger entry, and internal records reconcile with the PSP and the bank.</li>
+<li><b>Compliance.</b> Card data falls under PCI DSS, which is why most companies never touch it (see the hosted payment page below).</li>
+</ul>
+</div>
+<div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>1M</b><span>Transactions per day</span></div>
+<div class="stat"><b>≈12</b><span>Transactions per second</span></div>
+<div class="stat"><b>0</b><span>Acceptable lost or double charges</span></div>
+<div class="stat"><b>2–3 days</b><span>Typical card settlement delay</span></div>
+</div>
+<p class="muted">1,000,000 ÷ 86,400 s ≈ 11.6 TPS. One database can handle that. Most of the design work goes into getting each transaction right.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="flows"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Pay-in and pay-out</p>
+<h2 id="payout" data-toc="Pay-out flow">Pay-in and pay-out</h2>
+<p class="lead">The walkthrough at the top is pay-in. Pay-out is the second half: the seller asks for their balance and the platform sends it to their bank through a payout provider.</p>
+<figure id="f-payout"></figure>
+<div class="cols3" style="margin-top:28px">
+<div class="card"><span class="label">Why the delay</span><p>Card payments settle in batches two or three days later, and marketplaces hold funds for a return window. Pay-out runs on a schedule, not per order.</p></div>
+<div class="card"><span class="label">Who pays out</span><p>Most platforms use a payout provider (Tipalti, Stripe Connect, Adyen for Platforms) that handles bank formats, KYC, tax forms and international transfers.</p></div>
+<div class="card"><span class="label">What can go wrong</span><p>Wrong bank details, sanctions hits, or a balance that changed between check and payout. Debit the wallet only once the payout is confirmed, and reverse it if the transfer bounces.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="components"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Components</p>
+<h2 id="parts" data-toc="The components">What each component does</h2>
+<div class="cols" style="row-gap:20px">
+<div class="card"><span class="label">Payment service</span><h4>The coordinator</h4><p>Accepts payment events from checkout, stores them, runs risk checks, fans out one payment order per seller, then updates the wallet and ledger once the executor reports back. It owns the overall status of a checkout.</p></div>
+<div class="card"><span class="label">Payment executor</span><h4>The only caller of PSPs</h4><p>Executes one payment order at a time through a PSP. It persists the order and its idempotency key before calling out, so after a crash it can ask the PSP "what happened to order X?" instead of charging again.</p></div>
+<div class="card"><span class="label">PSP</span><h4>Stripe, Adyen, PayPal, Braintree</h4><p>Holds the merchant account, talks to card schemes and banks, stores card data in its PCI-certified vault, and returns a result. Large platforms use several PSPs for cost and failover.</p></div>
+<div class="card"><span class="label">Card schemes</span><h4>Visa, Mastercard</h4><p>The networks that carry an authorization from the acquiring bank (the merchant's) to the issuing bank (the buyer's) and back, then run clearing and settlement between them.</p></div>
+<div class="card"><span class="label">Wallet</span><h4>Balances people can see</h4><p>Tracks what each seller has earned and can withdraw. It's a view derived from money movements, and it must always agree with the ledger.</p></div>
+<div class="card"><span class="label">Ledger</span><h4>The source of truth</h4><p>An append-only, double-entry record of every movement: who was debited, who was credited, how much, and why. Revenue reports, audits and reconciliation all read from it.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="hosted"><div class="in">
+<p class="eyebrow"><span class="tri"></span>PSP integration</p>
+<h2 id="hosted-page" data-toc="Hosted payment page">Hosted payment page</h2>
+<div class="cols">
+<div class="prose">
+<p>If card numbers pass through your servers, all of them fall under PCI DSS: hundreds of controls, quarterly scans and annual audits. Most companies avoid this with a <b>hosted payment page</b>. The PSP renders the card form (as a redirect or an iframe), the card data goes straight to the PSP, and your systems only ever see a token and a result.</p>
+<p>The <b>nonce</b> sent at registration is your idempotency key. Registering the same checkout twice returns the same token instead of creating a second payment.</p>
+</div>
+<div class="callout"><span class="label">Why the webhook matters</span><p>The browser redirect can fail: the user closes the tab, the network drops. The PSP's server-to-server <b>webhook</b> is the reliable signal that the payment succeeded, so the payment service must handle it idempotently, because PSPs deliver webhooks at least once.</p></div>
+</div>
+<figure id="f-hosted"></figure>
+</div></section>
+
+<section class="sec" id="states"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="state-machine" data-toc="Payment state machine">Payment order states</h2>
+<p class="lead">A payment order is a small state machine. The dangerous transition is a <b>timeout</b>: the PSP may or may not have charged the card. Try the unsafe path (retry blindly) and the safe one (query the PSP, or retry with an idempotency key).</p>
+<div class="sim" id="sm">
+<div class="sim-h"><span class="label">Payment order #PO-1042 · $60.00 to Seller A</span><label class="chk"><input type="checkbox" id="sm-idem" checked> Send idempotency key</label></div>
+<div class="sim-b">
+<div class="grid-cells" id="sm-states" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px"></div>
+<div class="ctl" id="sm-ctl">
+<button type="button" class="tb pri" data-a="submit">Submit to PSP</button>
+<button type="button" class="tb" data-a="ok">PSP approves</button>
+<button type="button" class="tb" data-a="no">PSP declines</button>
+<button type="button" class="tb" data-a="timeout">Response times out</button>
+<button type="button" class="tb" data-a="retry">Retry the charge</button>
+<button type="button" class="tb" data-a="query">Query PSP status</button>
+<button type="button" class="tb" data-a="hook">Webhook arrives (again)</button>
+<span class="gap"></span>
+<button type="button" class="tb" data-a="reset">Reset</button>
+</div>
+<div class="kv" id="sm-kv"></div>
+<div class="log" id="sm-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="data"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Data model</p>
+<h2 id="data-model" data-toc="Data model">Data model</h2>
+<div class="cols">
+<div>
+<h4 style="margin-top:0">payment_event</h4>
+<div class="tw"><table class="stack"><thead><tr><th>Column</th><th>Type</th><th>Why</th></tr></thead><tbody>
+<tr><td>checkout_id</td><td><code>string</code> PK</td><td>One row per checkout; doubles as idempotency key</td></tr>
+<tr><td>buyer_info</td><td><code>string</code></td><td>Who pays</td></tr>
+<tr><td>credit_card_info</td><td><code>token</code></td><td>A PSP token, never the card number</td></tr>
+<tr><td>is_payment_done</td><td><code>boolean</code></td><td>True when every order has finished</td></tr>
+</tbody></table></div>
+</div>
+<div>
+<h4 style="margin-top:0">payment_order</h4>
+<div class="tw"><table class="stack"><thead><tr><th>Column</th><th>Type</th><th>Why</th></tr></thead><tbody>
+<tr><td>payment_order_id</td><td><code>string</code> PK</td><td>Sent to the PSP as the idempotency key</td></tr>
+<tr><td>seller_account</td><td><code>string</code></td><td>Who receives</td></tr>
+<tr><td>amount</td><td><code>string</code></td><td>Exact decimal, never a float</td></tr>
+<tr><td>currency</td><td><code>char(3)</code></td><td>ISO 4217: USD, EUR</td></tr>
+<tr><td>status</td><td><code>enum</code></td><td>NOT_STARTED, EXECUTING, SUCCESS, FAILED</td></tr>
+<tr><td>ledger_updated, wallet_updated</td><td><code>boolean</code></td><td>Lets a crashed worker resume where it stopped</td></tr>
+</tbody></table></div>
+</div>
+</div>
+<h3>Why amounts are never floats</h3>
+<p class="prose">Binary floating point can't represent 0.1 exactly, so sums drift by fractions of a cent, and across millions of rows that becomes real money and failed reconciliations. Store amounts as decimal strings or integers in minor units (cents), and convert to a display format only at the edge.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Float vs. integer cents</span></div>
+<div class="sim-b">
+<label class="rng" for="fl-in">Amounts to add (comma separated)<input type="text" id="fl-in" value="0.10, 0.20, 0.30, 19.99, 0.01"></label>
+<div class="kv" id="fl-out"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="example"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Worked example</p>
+<h2 id="worked" data-toc="Worked example">Worked example</h2>
+<div class="cols">
+<div>
+<p>Dana buys a $60 lamp from Seller A and a $40 rug from Seller B in one checkout. The marketplace takes 10% commission, and the PSP charges 2.9% + $0.30 per card transaction.</p>
+<ol class="steps">
+<li><p><b>One payment event, two payment orders.</b> PO-A for $60 and PO-B for $40, both under checkout C-77.</p></li>
+<li><p><b>One card charge of $100.</b> PSP fee: 2.9% × 100 + 0.30 = <b>$3.20</b>.</p></li>
+<li><p><b>Commission:</b> $6 from A, $4 from B. Seller A's wallet gets <b>$54</b>, Seller B's gets <b>$36</b>.</p></li>
+<li><p><b>Marketplace keeps</b> $10 commission − $3.20 fee = <b>$6.80</b>.</p></li>
+<li><p><b>Two days later</b> the PSP deposits $96.80 (100 − 3.20) and the settlement file lists the charge and the fee. Reconciliation matches both.</p></li>
+</ol>
+</div>
+<div>
+<h4 style="margin-top:0">Ledger entries</h4>
+<div class="tw"><table class="stack"><thead><tr><th>Account</th><th>Debit</th><th>Credit</th></tr></thead><tbody>
+<tr><td>Cash held at PSP</td><td>100.00</td><td></td></tr>
+<tr><td>Seller A payable</td><td></td><td>54.00</td></tr>
+<tr><td>Seller B payable</td><td></td><td>36.00</td></tr>
+<tr><td>Commission revenue</td><td></td><td>10.00</td></tr>
+<tr><td>PSP fees expense</td><td>3.20</td><td></td></tr>
+<tr><td>Cash held at PSP</td><td></td><td>3.20</td></tr>
+<tr><td><b>Totals</b></td><td><b>103.20</b></td><td><b>103.20</b></td></tr>
+</tbody></table></div>
+<p class="muted">Debits always equal credits. When the totals differ, there is a bug somewhere. The <a href="reconciliation.html">reconciliation post</a> goes deeper.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="failures"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Failure modes</p>
+<h2 id="failure-modes" data-toc="Failure modes">Failure modes</h2>
+<div class="tw"><table class="stack"><thead><tr><th>What happens</th><th>Risk</th><th>Fix</th></tr></thead><tbody>
+<tr><td>PSP call times out</td><td>Unknown outcome: charged or not?</td><td>Query the PSP by idempotency key; retry only with the same key</td></tr>
+<tr><td>Executor crashes after PSP success</td><td>Money taken, order still EXECUTING</td><td>Persist before calling; a recovery job re-queries EXECUTING orders</td></tr>
+<tr><td>Wallet updated, ledger not</td><td>Balances disagree with books</td><td>Per-step flags (wallet_updated, ledger_updated) or the transactional outbox pattern</td></tr>
+<tr><td>Webhook delivered twice</td><td>Seller credited twice</td><td>Idempotent handler keyed by PSP event ID</td></tr>
+<tr><td>Retryable error (network, 5xx)</td><td>Hammering a sick PSP</td><td>Retry queue with exponential backoff and jitter</td></tr>
+<tr><td>Non-retryable error (invalid card)</td><td>Infinite retries</td><td>Dead-letter queue for inspection; tell the buyer</td></tr>
+<tr><td>PSP outage</td><td>No sales at all</td><td>Route to a secondary PSP</td></tr>
+</tbody></table></div>
+<div class="callout"><span class="label">The pattern behind every fix</span><p>A network can't guarantee exactly-once delivery. You get the same effect by combining <b>at-least-once delivery</b> (retry until you get an answer) with <b>idempotent receivers</b> (repeating a request has no extra effect). The <a href="double-payment.html">double-payment post</a> walks through this in detail.</p></div>
+</div></section>
+
+<section class="sec" id="consistency"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Consistency</p>
+<h2 id="across-services" data-toc="Consistency across services">Consistency across services</h2>
+<p>A payment touches several databases that can't share one transaction. Three tools keep them consistent:</p>
+<ul>
+<li><b>Transactional outbox.</b> Write the state change and the "message to send" in the same local transaction; a relay publishes the message afterwards. Nothing is sent that wasn't committed.</li>
+<li><b>Sagas.</b> A sequence of local transactions with a compensating action for each one (refund the charge, reverse the wallet credit) if a later step fails.</li>
+<li><b>Reconciliation.</b> Some records will still drift, so compare every system against an outside source (PSP file, bank statement) every day.</li>
+</ul>
+</div>
+<div>
+<div class="callout"><span class="label">Avoid</span><p><b>Two-phase commit across services.</b> It needs every participant to support it, blocks while the coordinator is down, and PSPs won't take part anyway.</p></div>
+<div class="callout go"><span class="label">Prefer</span><p>Asynchronous messaging between services (Kafka or a queue), idempotent consumers, and status fields that let any worker resume a half-finished payment.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The design in the post doesn't depend on any particular cloud. Below is one way to deploy it with managed services, on AWS and on Azure. The example is Dana's $100 checkout from the worked example above, followed through the same ten steps. The table under the diagram lists which service runs each part.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Queue between payment service and executor.</b> The post has a direct call. A queue (SQS FIFO or Service Bus) lets the executor retry a PSP call without keeping the buyer's request open, and its de-duplication drops a payment order that gets enqueued twice.</li>
+<li><b>Card data stays with the PSP.</b> With a hosted payment page none of these services ever sees a card number, so the PCI DSS scope stays small (usually SAQ A).</li>
+<li><b>Ledger as its own database.</b> On Azure, SQL Database ledger tables make the rows tamper-evident. On AWS, an Aurora table with UPDATE and DELETE revoked for the application role gives you append-only.</li>
+<li><b>Stuck orders.</b> Alarm on payment orders that stay in EXECUTING for more than a few minutes, and on messages in the dead-letter queue.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div>
+<p class="eyebrow"><span class="tri"></span>Interview</p>
+<h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2>
+<p class="lead">Interviewers want to hear about correctness under failure. Spend little time on scale and most on the failure table above.</p>
+</div>
+<ol class="steps">
+<li><p>Clarify pay-in vs. pay-out, PSP vs. direct card integration, currencies.</p></li>
+<li><p>Estimate: about 12 TPS, so focus on reliability rather than sharding.</p></li>
+<li><p>Draw the pay-in flow: payment service, executor, PSP, wallet, ledger.</p></li>
+<li><p>Explain the hosted payment page and why it keeps you out of PCI scope.</p></li>
+<li><p>Walk the state machine and the timeout case: idempotency keys and status queries.</p></li>
+<li><p>Close with retries, dead-letter queues and daily reconciliation.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>The executor's call to the PSP times out. What should it do?</summary><div><p>Treat the outcome as unknown. Leave the order in EXECUTING, then ask the PSP for the status of that payment order ID. If the PSP has no record, retry with the <em>same</em> idempotency key, so even if the first request did land, the PSP returns the original result instead of charging again.</p></div></details>
+<details class="qa"><summary>Why does the executor write to its database before calling the PSP?</summary><div><p>So a crash between "PSP charged the card" and "we recorded it" is recoverable. A recovery job finds orders stuck in EXECUTING and queries the PSP. If the write came after the call, a crash would leave no trace of a real charge.</p></div></details>
+<details class="qa"><summary>What does a hosted payment page buy you?</summary><div><p>Card numbers go from the buyer's browser straight to the PSP, so your servers never see them. That shrinks PCI DSS scope from your whole platform to a short self-assessment, and the PSP handles 3-D Secure and card storage.</p></div></details>
+<details class="qa"><summary>If every service is correct, why do you still need reconciliation?</summary><div><p>Because "correct" services still disagree: a webhook lost in transit, a manual refund issued in the PSP dashboard, a currency rounding rule, a bug deployed for an hour. Reconciliation compares your ledger with the PSP's settlement file and the bank statement, an external truth, and surfaces every gap.</p></div></details>
+<details class="qa"><summary>Why are amounts stored as strings or integer cents?</summary><div><p>Floats are binary approximations: 0.1 + 0.2 = 0.30000000000000004. Over millions of rows those errors add up and break reconciliation. Integers in minor units (or decimal types) are exact. Watch out for currencies with zero or three decimal places (JPY, KWD).</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/payment-system">“Payment system”</a> (Nov 29, 2021) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:600,minw:780,label:'Pay-in flow of a payment system',
+regions:[{x:16,y:110,w:700,h:476,t:'Inside · your payment system'},{x:732,y:110,w:252,h:476,t:'Outside · partners'}],
+nodes:{buyer:{x:330,y:40,k:'user',t:'Buyer'},pay:{x:330,y:200,w:170,h:56,k:'svc',t:'Payment service'},pdb:{x:110,y:200,w:120,k:'db',t:'Payment DB'},
+exec:{x:590,y:200,w:170,h:56,k:'svc',t:'Payment executor'},edb:{x:590,y:330,w:120,k:'db',t:'Orders DB'},
+psp:{x:858,y:200,w:200,h:64,k:'ext',t:'PSP',s:'Stripe, Adyen, PayPal'},card:{x:858,y:360,w:200,h:60,k:'ext',t:'Card schemes',s:'Visa, Mastercard'},
+ledger:{x:170,y:350,w:140,t:'Ledger'},wallet:{x:390,y:350,w:140,t:'Wallet'},ldb:{x:170,y:500,w:120,k:'db',t:'Ledger DB'},wdb:{x:390,y:500,w:120,k:'db',t:'Wallet DB'},
+recon:{x:600,y:500,w:170,h:56,k:'pink',t:'Reconciliation'},file:{x:858,y:505,w:150,h:56,k:'doc',t:'Settlement file'}},
+edges:{e1:{a:'buyer',b:'pay',t:'payment event'},e2:{a:'pay',b:'pdb',t:'store'},e3:{a:'pay',b:'exec',t:'order'},e4:{a:'exec',b:'edb',t:'store'},
+e5:{a:'exec',b:'psp',t:'charge'},e6:{a:'psp',b:'card',t:'authorize'},e7:{a:'pay',b:'ledger',t:'entries'},e8:{a:'pay',b:'wallet',t:'balance'},
+e9:{a:'ledger',b:'ldb'},e10:{a:'wallet',b:'wdb'},e11:{a:'psp',b:'file',via:[[966,232],[966,505]],t:'daily',lx:-30,ly:212},e12:{a:'file',b:'recon',t:'compare'},
+e13:{a:'ldb',b:'recon',c:110,t:'ledger rows'}},
+steps:[
+{e:['e1'],t:'1. Buy click creates a payment event',d:'When the buyer clicks <b>Buy</b>, a <b>payment event</b> is generated and sent to the payment service.',p:'$100'},
+{e:['e2'],t:'2. Store the payment event',d:'The payment service stores the payment event in its database.',p:'event'},
+{e:['e3'],t:'3. One call per payment order',d:'A single payment event may contain several <b>payment orders</b>, for example items from two sellers. The payment service calls the payment executor once for each order.',p:'order ×2'},
+{e:['e4'],t:'4. The executor stores the order',d:'The payment executor stores the payment order in its own database.',p:'order'},
+{e:['e5','e6','-e6','-e5'],t:'5. Charge the card through the PSP',d:'The payment executor calls an external payment service provider (PSP) to process the credit card payment. The PSP goes through the card scheme to the buyer\'s bank and returns the result.',p:'charge'},
+{e:['e8'],t:'6. Update the wallet',d:'After the payment executor has processed the payment, the payment service updates the wallet with how much money each seller now has.',p:'+$54'},
+{e:['e10'],t:'7. Store the new balance',d:'The wallet server stores the updated balance in the wallet database.',p:'balance'},
+{e:['e7'],t:'8. Call the ledger',d:'After the wallet has been updated, the payment service calls the ledger to record the money movement.',p:'entries'},
+{e:['e9'],t:'9. Append to the ledger database',d:'The ledger service appends the new ledger information to its database. Rows are only added, never changed.',p:'append'},
+{e:['e11','e12','e13'],t:'10. Nightly settlement file',d:'Every night the PSP or the banks send a settlement file to their clients. It holds the account balance and every transaction that happened that day. Reconciliation compares it with the ledger.',p:'file'}],
+cap:'Steps 1 to 9 run when the buyer clicks Buy. Step 10 runs every night.'});
+
+Flow($('#f-payout'),{w:960,h:380,minw:720,label:'Pay-out flow',
+regions:[{x:640,y:20,w:310,h:340,t:'Outside'}],
+nodes:{seller:{x:80,y:70,k:'user',t:'Seller'},pay:{x:320,y:80,w:170,h:56,k:'svc',t:'Payment service'},wallet:{x:320,y:270,w:150,t:'Wallet',s:'balance $90'},
+exec:{x:540,y:80,w:150,h:56,k:'svc',t:'Executor'},ledger:{x:540,y:270,w:150,t:'Ledger'},payout:{x:800,y:80,w:200,h:60,k:'ext',t:'Payout provider',s:'e.g. Tipalti'},bank:{x:800,y:270,w:200,h:56,k:'ext',t:'Seller\'s bank'}},
+edges:{a:{a:'seller',b:'pay',t:'withdraw $90'},b:{a:'pay',b:'wallet',t:'check balance',o:10,lx:-50},b2:{a:'wallet',b:'pay',o:10,t:'ok',lx:30},c:{a:'pay',b:'exec',t:'payout order'},d:{a:'exec',b:'payout',t:'send'},e:{a:'payout',b:'bank',t:'ACH / wire'},
+f:{a:'payout',b:'exec',c:60,t:'confirmed'},g:{a:'exec',b:'ledger',t:'entries'},h:{a:'ledger',b:'wallet',t:'−$90'}},
+steps:[{e:['a'],t:'The seller requests a withdrawal',d:'Or a scheduler triggers it: many marketplaces pay out weekly.',p:'$90'},
+{e:['b','b2'],t:'Check the available balance',d:'Funds still inside the return window or under review aren\'t withdrawable yet.',p:'$90?'},
+{e:['c','d'],t:'Create and send a payout order',d:'Same rules as pay-in: persist first, include an idempotency key, then call the provider.',p:'payout'},
+{e:['e'],t:'The provider moves the money',d:'ACH, SEPA or a wire, depending on country. This can take one to three business days.',p:'$90'},
+{e:['f','g','h'],t:'Confirm, then debit the wallet',d:'Only a confirmed payout debits the wallet and writes ledger entries. A bounced transfer is reversed with new entries.',p:'done'}]});
+
+Flow($('#f-hosted'),{w:1000,h:420,minw:760,label:'Hosted payment page flow',
+nodes:{client:{x:130,y:90,w:170,h:60,k:'app',t:'Your checkout'},pay:{x:500,y:90,w:170,h:56,k:'svc',t:'Payment service'},psp:{x:860,y:90,w:170,h:60,k:'ext',t:'PSP'},
+page:{x:130,y:330,w:190,h:64,k:'app',t:'PSP hosted page',s:'iframe or redirect'}},
+edges:{c1:{a:'client',b:'pay',o:10,ly:14,t:'checkout'},c4:{a:'pay',b:'client',o:10,ly:-14,t:'token'},c2:{a:'pay',b:'psp',o:10,ly:14,t:'register(amount, nonce)'},c3:{a:'psp',b:'pay',o:10,ly:-14,t:'token'},
+c5:{a:'client',b:'page',t:'render with token',lx:-70},c6:{a:'page',b:'psp',c:50,t:'card number goes straight to PSP'},c7:{a:'psp',b:'page',c:50,t:'result + redirect'},c8:{a:'psp',b:'pay',c:70,t:'webhook: succeeded'}},
+steps:[{e:['c1'],t:'The buyer checks out',d:'Your checkout page asks the payment service to start a payment.',p:'cart'},
+{e:['c2'],t:'Register the payment with the PSP',d:'Amount, currency, and a nonce (the checkout ID) that makes registration idempotent.',p:'nonce'},
+{e:['c3','c4'],t:'The PSP returns a token',d:'The token identifies this payment at the PSP. Your page receives it, never any card data.',p:'token'},
+{e:['c5'],t:'Show the PSP\'s card form',d:'Rendered from the PSP\'s domain, in an iframe or after a redirect.',p:''},
+{e:['c6'],t:'Card details go straight to the PSP',d:'Card number, expiry and CVV bypass your servers entirely. The PSP runs 3-D Secure if needed.',p:'•••• 4242'},
+{e:['c7'],t:'The buyer sees the result',d:'The PSP redirects back to your page with a status. This redirect is a convenience, not proof.',p:'ok'},
+{e:['c8'],t:'The webhook confirms it',d:'Server to server, retried until acknowledged. This is the event the payment service trusts.',p:'event'}]});
+
+/* state machine simulator */
+const S0=()=>({st:'NOT_STARTED',charged:0,landed:false,wallet:0,ledger:0,log:[]});
+let s=S0();
+const STATES=['NOT_STARTED','EXECUTING','SUCCESS','FAILED'];
+const log=(m,c)=>{s.log.unshift(`<span class="${c||''}">${esc(m)}</span>`)};
+const credit=()=>{s.wallet+=54;s.ledger+=4;log('Wallet +$54 for Seller A, 4 ledger rows appended','g')};
+function draw(){
+  $('#sm-states').innerHTML=STATES.map(x=>`<div class="cell ${x===s.st?(x==='FAILED'?'bad':'on'):''}">${x}</div>`).join('');
+  $('#sm-kv').innerHTML=[[s.charged?'$'+(60*s.charged).toFixed(2):'$0.00','Charged to buyer',s.charged>1],['$'+s.wallet.toFixed(2),'Seller A wallet',s.wallet>54],[s.ledger,'Ledger rows'],[s.charged>1?'Double charge':'OK','Outcome',s.charged>1]].map(([b,l,bad])=>`<div><b style="${bad?'color:var(--red)':''}">${b}</b><span>${l}</span></div>`).join('');
+  $('#sm-log').innerHTML=s.log.join('\n')||'<span class="d">Press "Submit to PSP" to start.</span>';
+}
+$('#sm-ctl').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a,idem=$('#sm-idem').checked;
+  if(a==='reset'){s=S0();draw();return}
+  if(a==='submit'){if(s.st!=='NOT_STARTED'){log('Already submitted. Status is '+s.st,'d')}else{s.st='EXECUTING';log('Order persisted as EXECUTING with key PO-1042, then sent to PSP','b')}}
+  else if(s.st==='NOT_STARTED'){log('Submit the order first.','d')}
+  else if(a==='ok'){if(s.st!=='EXECUTING'){log('PSP answered for a finished order: ignored.','d')}else{s.charged=Math.max(s.charged,1);s.landed=true;s.st='SUCCESS';log('PSP: approved. Card charged $60.00','g');credit()}}
+  else if(a==='no'){if(s.st!=='EXECUTING'){log('Nothing in flight.','d')}else{s.st='FAILED';log('PSP: declined (insufficient funds). Tell the buyer; no retry.','r')}}
+  else if(a==='timeout'){if(s.st!=='EXECUTING'){log('Nothing in flight.','d')}else{s.landed=Math.random()<.6;if(s.landed)s.charged=Math.max(s.charged,1);log('Timeout after 30 s. Did the charge land? We do not know. (Hidden truth: '+(s.landed?'it did':'it did not')+')','y')}}
+  else if(a==='retry'){if(s.st==='FAILED'){log('Order failed with a non-retryable decline.','d')}else if(idem){if(s.landed){log('Retry with key PO-1042: PSP recognizes the key and returns the original result. No new charge.','g');if(s.st!=='SUCCESS'){s.st='SUCCESS';credit()}}else{s.charged=1;s.landed=true;s.st='SUCCESS';log('Retry with key PO-1042: first attempt never arrived, so PSP charges now. Card charged once.','g');credit()}}else{if(s.landed){s.charged++;log('Retry without a key: PSP sees a brand-new payment and charges again!','r');if(s.st!=='SUCCESS'){s.st='SUCCESS';credit()}}else{s.charged=1;s.landed=true;s.st='SUCCESS';log('Retry without a key: lucky, the first attempt never arrived.','y');credit()}}}
+  else if(a==='query'){if(s.landed){if(s.st!=='SUCCESS'){s.st='SUCCESS';log('Status query for PO-1042: PSP says SUCCEEDED. Mark success, no new charge.','g');credit()}else log('Status query: SUCCEEDED, already recorded.','d')}else{log('Status query for PO-1042: PSP has no record. Safe to retry with the same key.','b')}}
+  else if(a==='hook'){if(s.st==='SUCCESS'&&s.landed){if(idem)log('Webhook evt_77 for PO-1042 already processed: acknowledged and ignored.','g');else{s.wallet+=54;s.ledger+=4;log('Handler is not idempotent: wallet credited again! Seller A now over-credited.','r')}}else log('Webhook for an unknown or unfinished order: store it and process once the order resolves.','d')}
+  draw();
+});
+draw();
+
+/* float vs cents */
+const fl=$('#fl-in');
+function fsum(){const xs=fl.value.split(',').map(x=>x.trim()).filter(Boolean);const ok=xs.every(x=>/^\d+(\.\d{1,2})?$/.test(x));
+  if(!ok){$('#fl-out').innerHTML='<div><b>—</b><span>Use numbers like 19.99</span></div>';return}
+  let f=0;xs.forEach(x=>f+=parseFloat(x));const c=xs.reduce((a,x)=>{const [w,d='']=x.split('.');return a+parseInt(w,10)*100+parseInt((d+'00').slice(0,2),10)},0);
+  $('#fl-out').innerHTML=`<div><b>${esc(String(f))}</b><span>Float sum</span></div><div><b>$${Math.floor(c/100)}.${String(c%100).padStart(2,'0')}</b><span>Integer cents (${c})</span></div><div><b style="color:${String(f)===(c/100).toString()?'var(--green-deep)':'var(--red)'}">${String(f)===(c/100).toString()?'Match':'Drift'}</b><span>Result</span></div>`}
+fl.addEventListener('input',fsum);fsum();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:600,minw:900,label:{aws:'Payment system on AWS',az:'Payment system on Azure'},
+regions:[{x:165,y:20,w:745,h:570,t:{aws:'AWS region · VPC across 3 availability zones',az:'Azure region · VNet, zone-redundant services'}},{x:918,y:150,w:176,h:290,t:'Partners'}],
+nodes:{buyer:{x:75,y:90,k:'user',any:['Dana','buyer']},
+gw:{x:320,y:90,w:180,k:'svc',aws:['API Gateway','behind CloudFront + WAF','Amazon API Gateway (behind CloudFront and AWS WAF)'],az:['API Management','behind Front Door + WAF','Azure API Management (behind Front Door with WAF)'],r:'Entry point',n:'TLS, auth, request validation and throttling before anything reaches the payment service.'},
+pay:{x:320,y:220,w:170,k:'svc',aws:['ECS on Fargate','payment service','Amazon ECS on AWS Fargate'],az:['Container Apps','payment service','Azure Container Apps'],r:'Payment service',n:'Stateless containers that scale with request count.'},
+pdb:{x:590,y:370,w:140,k:'db',aws:['Aurora','payment events','Amazon Aurora PostgreSQL'],az:['PostgreSQL','payment events','Azure Database for PostgreSQL flexible server'],r:'Payment database',n:'One row per payment event; checkout ID is the primary key.'},
+q:{x:560,y:220,w:140,k:'queue',aws:['SQS FIFO','payment orders','Amazon SQS FIFO queue'],az:['Service Bus','payment orders','Azure Service Bus queue with duplicate detection'],r:'Payment service → executor',n:'De-duplication ID = payment_order_id, so an order enqueued twice runs once.'},
+exec:{x:780,y:220,w:140,k:'svc',aws:['Lambda','payment executor','AWS Lambda'],az:['Functions','payment executor','Azure Functions'],r:'Payment executor',n:'Triggered by the queue; the only code that calls the PSP.'},
+edb:{x:780,y:360,w:140,k:'db',aws:['Aurora','payment orders','Amazon Aurora PostgreSQL'],az:['PostgreSQL','payment orders','Azure Database for PostgreSQL flexible server'],r:'Executor database',n:'Order status: NOT_STARTED, EXECUTING, SUCCESS, FAILED.'},
+psp:{x:1006,y:220,w:170,k:'ext',any:['Stripe / Adyen','PSP','Stripe or Adyen'],r:'PSP',n:'Same on both clouds. Called over HTTPS with an Idempotency-Key header.'},
+card:{x:1006,y:370,w:170,k:'ext',any:['Visa / Mastercard','card schemes','Visa and Mastercard networks'],r:'Card schemes',n:'Reached only through the PSP.'},
+wallet:{x:230,y:370,w:140,k:'svc',aws:['ECS on Fargate','wallet service','Amazon ECS on AWS Fargate'],az:['Container Apps','wallet service','Azure Container Apps'],r:'Wallet',n:'Applies balance changes for each seller.'},
+wdb:{x:230,y:520,w:120,k:'db',aws:['DynamoDB','balances','Amazon DynamoDB'],az:['Cosmos DB','balances','Azure Cosmos DB for NoSQL'],r:'Wallet database',n:'Conditional writes on a version number, so two updates never overwrite each other.'},
+ledger:{x:440,y:370,w:140,k:'svc',aws:['Lambda','ledger service','AWS Lambda'],az:['Functions','ledger service','Azure Functions'],r:'Ledger',n:'Writes double-entry rows for every movement.'},
+ldb:{x:430,y:520,w:110,k:'db',aws:['Aurora','ledger','Amazon Aurora PostgreSQL (append-only table)'],az:['SQL Database','ledger tables','Azure SQL Database ledger tables'],r:'Ledger database',n:'Append-only; Azure ledger tables add tamper evidence.'},
+file:{x:820,y:520,w:160,k:'doc',aws:['Transfer Family','SFTP into S3','AWS Transfer Family (SFTP) into Amazon S3'],az:['Blob SFTP','settlement files','Azure Blob Storage with SFTP'],r:'Settlement file',n:'PSPs and banks upload nightly files over SFTP.'},
+recon:{x:610,y:520,w:140,k:'pink',aws:['Glue job','reconciliation','AWS Glue job run by EventBridge Scheduler'],az:['Data Factory','reconciliation','Azure Data Factory pipeline on a schedule trigger'],r:'Reconciliation',n:'Matches the file against the ledger; differences go to finance.'}},
+edges:{c1:{a:'buyer',b:'gw',t:'POST /payments',ly:-12},c2:{a:'gw',b:'pay'},c3:{a:'pay',b:'pdb',t:'event',lx:22,ly:-8},c4:{a:'pay',b:'q',t:'orders',ly:-12},c5:{a:'q',b:'exec'},c6:{a:'exec',b:'edb',t:'store',lx:26},
+c7:{a:'exec',b:'psp',t:'charge',ly:-12},c8:{a:'psp',b:'card',t:'authorize',lx:42},c9:{a:'pay',b:'wallet',t:'balance',lx:-38},c10:{a:'wallet',b:'wdb'},c11:{a:'pay',b:'ledger',t:'record',lx:30,ly:-4},c12:{a:'ledger',b:'ldb'},
+c13:{a:'psp',b:'file',t:'nightly file',lx:-30,ly:70},c14:{a:'file',b:'recon'},c15:{a:'ldb',b:'recon'}},
+steps:[{e:['c1','c2'],t:'1. Dana clicks Buy',d:'The browser sends <code>POST /payments</code> for checkout C-77 ($100) with an <code>Idempotency-Key</code> header. {gw} checks the login token and passes the payment event to the payment service on {pay}.',p:'$100'},
+{e:['c3'],t:'2. Store the payment event',d:'The payment service writes the event (checkout C-77, $100, card token from the PSP) to {pdb}.',p:'event'},
+{e:['c4','c5'],t:'3. One message per payment order',d:{aws:'The checkout has two payment orders: $60 for seller A and $40 for seller B. The payment service sends one message per order to {q} with <code>MessageDeduplicationId</code> set to the payment order ID. {exec} is triggered by the queue.',az:'The checkout has two payment orders: $60 for seller A and $40 for seller B. The payment service sends one message per order to {q}, with the message ID set to the payment order ID so duplicate detection drops repeats. {exec} is triggered by the queue.'},p:'PO-A, PO-B'},
+{e:['c6'],t:'4. The executor stores each order',d:'{exec} inserts each order into {edb} with status EXECUTING before it calls anyone.',p:'EXECUTING'},
+{e:['c7','c8','-c8','-c7'],t:'5. Charge through the PSP',d:{aws:'{exec} calls {psp} with <code>Idempotency-Key: PO-A</code> (and PO-B). The PSP key is read from AWS Secrets Manager. The PSP authorizes through the card scheme and returns success.',az:'{exec} calls {psp} with <code>Idempotency-Key: PO-A</code> (and PO-B). The PSP key is read from Azure Key Vault through a managed identity. The PSP authorizes through the card scheme and returns success.'},p:'charge'},
+{e:['c9'],t:'6. Update the seller wallets',d:'With both orders marked SUCCESS, the payment service asks the wallet service on {wallet} to add $54 to seller A and $36 to seller B (after the 10% commission).',p:'+$54 +$36'},
+{e:['c10'],t:'7. Store the balances',d:'The wallet service writes the new balances to {wdb} with a condition on the row version. If another update got there first, it re-reads and tries again.',p:'balance'},
+{e:['c11'],t:'8. Call the ledger',d:'Once the wallet update has succeeded, the payment service calls the ledger service on {ledger}.',p:'entries'},
+{e:['c12'],t:'9. Append the ledger entries',d:'Six double-entry rows go into {ldb}, the same ones as in the worked example. Debits and credits both total $103.20.',p:'append'},
+{e:['c13','c14','c15'],t:'10. Settlement file at night',d:'The PSP uploads its daily settlement file through {file}. At 02:00 {recon} loads it, matches each line with the ledger, and sends any differences to the finance team.',p:'file'}],
+cap:'Steps 1 to 9 take a few seconds. Step 10 runs at night.',
+extra:[['Secrets and keys','AWS Secrets Manager, AWS KMS','Azure Key Vault','PSP API keys, database credentials and encryption keys.'],['Failed orders','SQS dead-letter queue','Service Bus dead-letter queue','Orders that fail after several attempts wait here for a person.'],['Monitoring','Amazon CloudWatch, AWS X-Ray','Azure Monitor, Application Insights','Alarm on orders stuck in EXECUTING and on dead-letter queue depth.']]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to avoid crawling duplicate URLs at Google scale</title>
+<meta name="description" content="Set, database or Bloom filter: the post's example animated, how to size a filter and pick the number of hash functions, and a crawler on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#b-svg .ax{font:500 11px var(--fm);fill:var(--muted)}
+</style>
+</head>
+<body data-root="../" data-post="crawl-dedup">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>41</span></nav>
+<h1>How to avoid crawling duplicate URLs at Google scale</h1>
+<p class="lead">A web crawler finds the same links over and over. Before fetching a URL it has to ask "have I seen this one?" billions of times, and the answer has to be fast and cheap. The original post compares three ways to keep track: a set, a database, and a Bloom filter, which it recommends. This page animates the post's Bloom filter example, works out how big the filter must be and how many hash functions to use, runs a real filter to check the math, and builds a crawler around one on AWS and Azure.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Sizing lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-avoid-crawling-duplicate-urls">Original post · Apr 9, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="options"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Three options</p>
+<h2 id="three" data-toc="Three options">Set, database or Bloom filter</h2>
+<div class="cols3">
+<div class="card"><h3>1. A set</h3><p>Check whether the URL is already in an in-memory set. The post: "Set is fast, but it is not space-efficient." If URLs average 80 bytes, a billion of them is 80 GB of text before any per-entry overhead.</p></div>
+<div class="card"><h3>2. A database</h3><p>Store URLs in a database and look each new one up. The post: "This can work but the load to the database will be very high." Every link on every page becomes a query.</p></div>
+<div class="card"><h3>3. A Bloom filter</h3><p>The preferred option. Proposed by Burton Howard Bloom in 1970, it is a probabilistic structure that answers membership with a bit vector: "definitely not in the set" or "probably in the set."</p></div>
+</div>
+<p>A Bloom filter can return false positives but never false negatives. For a crawler that trade is acceptable: a false positive means one new page is skipped, and a duplicate is never fetched twice.</p>
+</div></section>
+
+<section class="sec soft" id="how"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The two operations</p>
+<h2 id="ops" data-toc="Add and test">Add and test</h2>
+<p><b>Step 1, add.</b> Feed the URL to several hash functions (the post uses three: A, B and C) and set the bits at the resulting positions. In the post's example, both www.myweb1.com and www.myweb2.com set the bit at index 5. That sharing is why false positives happen: a bit may have been set by another element.</p>
+<p><b>Step 2, test.</b> Apply the same hash functions to the URL being checked. If all the bits are 1, the URL may exist in the dataset. If any bit is 0, it definitely does not.</p>
+<p>The post adds that hash function choices matter: they must be uniformly distributed and fast. RedisBloom and Apache Spark use MurmurHash, and InfluxDB uses xxHash. In practice, implementations compute two hashes and derive the rest as <code>h1 + i·h2</code>. Kirsch and Mitzenmacher showed in 2006 that this performs about as well as independent hash functions.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="k" data-toc="How many hash functions?">How many hash functions?</h2>
+<p>For <i>n</i> URLs, <i>m</i> bits and <i>k</i> hash functions, the false positive rate is about</p>
+<pre class="code">p ≈ (1 − e^(−k·n/m))^k</pre>
+<p>Too few hash functions and each URL is identified by too few bits. Too many and the vector fills up with 1s. The best <i>k</i> sits in between:</p>
+<pre class="code">k = (m / n) · ln 2
+m = −n · ln p / (ln 2)²</pre>
+<p>For a billion URLs and a 1% false positive rate: 9.6 bits per URL, about 1.2 GB in total, and 7 hash functions. For 0.1%: 14.4 bits per URL, about 1.8 GB, and 10 hash functions. The trade-off is memory and CPU per lookup against wasted skips.</p>
+</div>
+</div></section>
+
+<section class="sec" id="beyond"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Before the filter</p>
+<h2 id="norm" data-toc="Normalize first">Normalize URLs first</h2>
+<p>A Bloom filter only catches byte-identical strings. <code>HTTP://Example.com:80/a?b=1&amp;c=2#top</code> and <code>http://example.com/a?c=2&amp;b=1</code> are the same page. Crawlers canonicalize before hashing: lowercase the scheme and host, drop default ports and fragments, decode unreserved characters, and often sort query parameters or strip known tracking parameters.</p>
+<p>Different URLs can also serve the same content: mirrors, session IDs in paths, print versions. That needs a second check on the fetched content itself, with a hash of the page for exact copies, or fingerprints such as simhash for near-duplicates, which Google researchers described for web crawling in 2007.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Limits</p>
+<h2 id="limits" data-toc="What a Bloom filter can't do">What a Bloom filter can't do</h2>
+<ul>
+<li><b>Delete.</b> Clearing a bit might erase other URLs too. Counting Bloom filters or cuckoo filters support deletion.</li>
+<li><b>List its contents.</b> It stores bits, not URLs. Keep the URLs elsewhere if you need them.</li>
+<li><b>Grow.</b> Past its planned size, the false positive rate climbs fast. Scalable Bloom filters add new layers; crawlers also rotate filters and split them by host.</li>
+<li><b>Recrawl.</b> "Seen" isn't the same as "fresh". Recrawl scheduling uses timestamps per URL in a store, not the filter.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="sizer" data-toc="Sizing lab">Sizing lab</h2>
+<p class="lead">Choose how many URLs to track and the false positive rate you can accept. The lab sizes the filter, compares it with a set, plots the false positive rate against the number of hash functions, then builds a real filter with the same bits per URL and measures it.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Bloom filter</span><span id="b-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<div><label class="rng" for="b-n">URLs to track <b id="b-nv"></b><input type="range" id="b-n" min="6" max="11" step="0.1" value="9"></label></div>
+<div><label class="rng" for="b-p">Target false positive rate <b id="b-pv"></b><input type="range" id="b-p" min="-5" max="-1" step="0.1" value="-2"></label></div>
+<div><label class="rng" for="b-k">Hash functions <b id="b-kval"></b><input type="range" id="b-k" min="1" max="20" value="7"></label></div>
+</div>
+<div id="b-svg" style="overflow-x:auto"></div>
+<div class="kv" id="b-kv"></div>
+<div class="ctl"><button type="button" class="tb pri" id="b-run">Build a test filter</button><span class="muted" id="b-res" style="margin-left:10px"></span></div>
+<p class="muted" id="b-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Pablo runs a price-comparison crawler that fetches about 50 million product pages a day from a few thousand shops. Every fetched page yields dozens of links, most of them already seen. A Bloom filter in an in-memory store answers "seen it?" for every link before anything reaches the queue.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Sized for the year, not the day.</b> The filter is planned for 2 billion URLs at 0.1%: about 3.6 GB and 10 hash functions. One Redis string holds at most 512 MB, so the bits are split across eight bitmap keys. Plain bitmaps mean the same SETBIT and GETBIT calls work on both clouds.</li>
+<li><b>One round trip per link batch.</b> The parser pipelines the ten GETBIT calls for every link on a page, so checking 80 links is one network round trip, not 800.</li>
+<li><b>Two kinds of duplicate.</b> The filter catches repeated URLs. A content hash catches the same page under different URLs, such as a product reached from two category paths.</li>
+<li><b>Rebuild on schedule.</b> A filter that has seen too many URLs grows inaccurate. A monthly job builds a fresh filter from the URL store and swaps it in.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For the "seen URL" part of a crawler design.</p></div>
+<ol class="steps">
+<li><p>Set: fast, too much memory. Database: too much load. Bloom filter: compact.</p></li>
+<li><p>False positives possible, false negatives never; a skip beats a duplicate fetch.</p></li>
+<li><p>Size it: m = −n·ln p / (ln 2)², k = (m/n)·ln 2.</p></li>
+<li><p>Fast, uniform hashes (MurmurHash, xxHash), derived with double hashing.</p></li>
+<li><p>Normalize URLs before hashing; dedupe content separately.</p></li>
+<li><p>No deletes or growth: rotate, split by host, or use a scalable variant.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A Bloom filter says a URL is present. What do you know?</summary><div><p>It is probably present. All its bits are 1, but other URLs may have set some of them.</p></div></details>
+<details class="qa"><summary>A Bloom filter says a URL is absent. Can it be wrong?</summary><div><p>No. Adding a URL sets all of its bits, so if any bit is 0 the URL was never added.</p></div></details>
+<details class="qa"><summary>In the post's example, why do myweb1 and myweb2 both touch index 5?</summary><div><p>Different elements can hash to the same position. Shared bits are what make false positives possible.</p></div></details>
+<details class="qa"><summary>How much memory does a filter for one billion URLs at a 1% false positive rate need?</summary><div><p>About 9.6 bits per URL, so roughly 1.2 GB, with 7 hash functions.</p></div></details>
+<details class="qa"><summary>Why not use 30 hash functions to be safe?</summary><div><p>Each URL would set 30 bits, the vector would fill with 1s, and the false positive rate would go up, not down, while every lookup does more work.</p></div></details>
+<details class="qa"><summary>Two URLs differ only in the order of their query parameters. Will the filter treat them as duplicates?</summary><div><p>Not unless the crawler normalizes URLs first, for example by sorting query parameters, before hashing.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-avoid-crawling-duplicate-urls">“How to avoid crawling duplicate URLs at Google scale”</a> (Apr 9, 2022) by Alex Xu, ByteByteGo newsletter, also the lead item of <a href="https://blog.bytebytego.com/p/large-scale-deduplication-system">Episode 2</a> (Apr 9, 2022). Sizing figures are computed from the standard Bloom filter formulas. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's example, add two URLs then test two */
+{
+const N={u1:{x:260,y:70,k:'doc',w:170,t:'www.myweb1.com'},u2:{x:540,y:70,k:'doc',w:170,t:'www.myweb2.com'},u3:{x:830,y:70,k:'doc',w:170,t:'www.myweb3.com'}};
+for(let i=0;i<10;i++)N['b'+i]={x:200+i*66,y:270,w:56,h:46,t:String(i)};
+const E={},link=(u,i,h,lx)=>{E[u+h]={a:u,b:'b'+i,t:h,lx:lx||-9,ly:-6}};
+link('u1',0,'A');link('u1',2,'B');link('u1',5,'C',8);link('u2',5,'A');link('u2',6,'B',8);link('u2',9,'C');link('u3',6,'A',-12);link('u3',7,'B');link('u3',9,'C',10);
+Flow($('#f-main'),{w:1000,h:430,minw:780,label:'A Bloom filter with ten bits and three hash functions: adding www.myweb1.com and www.myweb2.com, then testing www.myweb1.com and www.myweb3.com',
+nodes:N,edges:E,
+notes:[{x:497,y:316,t:'↑ bit positions in the vector',c:'m'},{x:497,y:360,t:'after both adds:  1  0  1  0  0  1  1  0  0  1',c:'b'},
+{x:270,y:400,t:'myweb1: bits 0, 2, 5 all 1 → may exist',c:'m'},{x:740,y:400,t:'myweb3: bit 7 is 0 → definitely not',c:'m'}],
+steps:[{e:['u1A','u1B','u1C'],n:['b0','b2','b5'],t:'1. Add www.myweb1.com',d:'Hash functions A, B and C map the URL to positions 0, 2 and 5. Those bits are set to 1.',p:'1'},
+{e:['u2A','u2B','u2C'],n:['b5','b6','b9'],t:'1. Add www.myweb2.com',d:'This URL maps to 5, 6 and 9. Bit 5 is already 1 from myweb1: the two URLs share it. That sharing is why false positives are possible.',p:'1'},
+{e:['u1A','u1B','u1C'],n:['b0','b2','b5'],t:'2. Test www.myweb1.com',d:'The same three hash functions give 0, 2 and 5. All three bits are 1, so myweb1 may exist. Only "may": bit 5 could have been set by myweb2 alone.',p:'?'},
+{e:['u3A','u3B','u3C'],n:['b7'],t:'2. Test www.myweb3.com',d:'It maps to 6, 7 and 9. Bits 6 and 9 are 1, but bit 7 is 0, so myweb3 definitely does not exist. A crawler can fetch it without any further check.',p:'?'}],
+cap:'Redrawn from the post\'s example: a bit vector of 10 and three hash functions, A, B and C.'});
+}
+
+/* sizing lab */
+{
+const L2=Math.LN2,NT=50000;
+const fmtN=n=>n>=1e9?(n/1e9).toFixed(n>=1e10?0:1).replace(/\.0$/,'')+' billion':n>=1e6?(n/1e6).toFixed(n>=1e7?0:1).replace(/\.0$/,'')+' million':Math.round(n).toLocaleString('en-US');
+const fmtB=b=>b>=1e12?(b/1e12).toFixed(1)+' TB':b>=1e9?(b/1e9).toFixed(b>=1e10?0:1)+' GB':b>=1e6?(b/1e6).toFixed(b>=1e7?0:1)+' MB':Math.round(b/1e3)+' KB';
+const fmtP=p=>p>=0.01?(p*100).toFixed(1).replace(/\.0$/,'')+'%':p>=1e-4?(p*100).toFixed(2)+'%':(p*100).toPrecision(2)+'%';
+const fp=(k,bpe)=>Math.pow(1-Math.exp(-k/bpe),k);
+function mm3(s,seed){let h=seed>>>0;const n=s.length,c1=0xcc9e2d51,c2=0x1b873593;let i=0,k;
+  for(;i+4<=n;i+=4){k=(s.charCodeAt(i)&255)|((s.charCodeAt(i+1)&255)<<8)|((s.charCodeAt(i+2)&255)<<16)|((s.charCodeAt(i+3)&255)<<24);k=Math.imul(k,c1);k=(k<<15)|(k>>>17);k=Math.imul(k,c2);h^=k;h=(h<<13)|(h>>>19);h=(Math.imul(h,5)+0xe6546b64)|0}
+  k=0;switch(n&3){case 3:k^=(s.charCodeAt(i+2)&255)<<16;case 2:k^=(s.charCodeAt(i+1)&255)<<8;case 1:k^=s.charCodeAt(i)&255;k=Math.imul(k,c1);k=(k<<15)|(k>>>17);k=Math.imul(k,c2);h^=k}
+  h^=n;h^=h>>>16;h=Math.imul(h,0x85ebca6b);h^=h>>>13;h=Math.imul(h,0xc2b2ae35);h^=h>>>16;return h>>>0}
+let cur;
+function test(){const {bpe,k,p}=cur,m=Math.ceil(bpe*NT),bits=new Uint8Array(Math.ceil(m/8));
+  const pos=(s,i,h1,h2)=>(h1+i*h2)%m;
+  const add=s=>{const h1=mm3(s,1),h2=(mm3(s,2)|1)>>>0;for(let i=0;i<k;i++){const b=pos(s,i,h1,h2);bits[b>>3]|=1<<(b&7)}};
+  const has=s=>{const h1=mm3(s,1),h2=(mm3(s,2)|1)>>>0;for(let i=0;i<k;i++){const b=pos(s,i,h1,h2);if(!(bits[b>>3]&(1<<(b&7))))return false}return true};
+  for(let i=0;i<NT;i++)add(`https://shop${i%997}.example/p/${i}`);
+  let f=0;for(let i=0;i<NT;i++)if(has(`https://shop${i%991}.example/item/${i+NT}`))f++;
+  const exp=fp(k,bpe)*NT;
+  $('#b-res').textContent=`Inserted ${NT.toLocaleString('en-US')} URLs into ${m.toLocaleString('en-US')} bits with ${k} hashes, then tested ${NT.toLocaleString('en-US')} new ones: ${f} false positive${f===1?"":"s"} (${fmtP(f/NT)}). Formula: about ${exp<10?exp.toFixed(1):Math.round(exp)} (${fmtP(fp(k,bpe))}).`}
+function run(){
+  const n=10**+$('#b-n').value,p=10**+$('#b-p').value,k=+$('#b-k').value,bpe=-Math.log(p)/(L2*L2),ko=bpe*L2,m=bpe*n,pk=fp(k,bpe);
+  $('#b-nv').textContent=fmtN(n);$('#b-pv').textContent=fmtP(p);$('#b-kval').textContent=k+(Math.round(ko)===k?' (best)':'');
+  cur={bpe,k,p};
+  $('#b-kv').innerHTML=[[bpe.toFixed(1),'Bits per URL'],[fmtB(m/8),'Filter size'],[Math.max(1,Math.round(ko)),'Best number of hashes'],[fmtP(pk),'False positives with '+k],[fmtB(n*80),'Set of 80-byte URLs'],[Math.round(n*80/(m/8))+'×','Smaller than the set']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const W=900,H=240,P=56,ys=v=>Math.log10(v),lo=Math.floor(Math.min(ys(pk),ys(fp(Math.max(1,Math.round(ko)),bpe)))-1),hi=0;
+  const X=kk=>P+(kk-1)/19*(W-P-20),Y=v=>12+(H-56)*(hi-ys(v))/(hi-lo);
+  let s=`<svg viewBox="0 0 ${W} ${H}" style="min-width:600px;width:100%;display:block" role="img" aria-label="False positive rate against number of hash functions">`;
+  for(let e=lo;e<=hi;e++)s+=`<line x1="${P}" x2="${W-20}" y1="${Y(10**e)}" y2="${Y(10**e)}" stroke="var(--rule)"/><text x="${P-6}" y="${Y(10**e)+4}" text-anchor="end" class="ax">${fmtP(10**e)}</text>`;
+  s+=`<line x1="${P}" x2="${W-20}" y1="${Y(p)}" y2="${Y(p)}" stroke="var(--green-deep)" stroke-dasharray="5 4"/><text x="${W-22}" y="${Y(p)-5}" text-anchor="end" class="ax">target ${fmtP(p)}</text>`;
+  let d='';for(let kk=1;kk<=20;kk++)d+=(kk>1?'L':'M')+X(kk).toFixed(1)+' '+Y(fp(kk,bpe)).toFixed(1);
+  s+=`<path d="${d}" fill="none" stroke="var(--blue)" stroke-width="2.5"/>`;
+  for(let kk=1;kk<=20;kk++)s+=`<text x="${X(kk)}" y="${H-26}" text-anchor="middle" class="ax">${kk}</text>`;
+  s+=`<circle cx="${X(k)}" cy="${Y(pk)}" r="6" fill="${pk<=p*1.05?'var(--green-deep)':'var(--red)'}"/>`;
+  s+=`<text x="${(W+P)/2}" y="${H-6}" text-anchor="middle" class="ax">number of hash functions</text></svg>`;$('#b-svg').innerHTML=s;
+  const st=$('#b-st');st.className='st '+(pk<=p*1.05?'ok':pk<=p*3?'wait':'bad');st.textContent=`${fmtP(pk)} with ${k} hash${k>1?'es':''}`;
+  $('#b-note').textContent=`A target of ${fmtP(p)} needs ${bpe.toFixed(1)} bits per URL, ${fmtB(m/8)} for ${fmtN(n)} URLs, whatever the URLs look like. With those bits, ${Math.max(1,Math.round(ko))} hash functions is best. `+(k<ko-0.5?`With only ${k}, each URL sets too few bits to tell it apart.`:k>ko+0.5?`With ${k}, each URL sets so many bits that the vector fills with 1s.`:'')+' The test filter keeps the same bits per URL with 50,000 URLs, so it should measure close to the formula.';
+  $('#b-res').textContent='';
+}
+['#b-n','#b-p','#b-k'].forEach(s=>$(s).addEventListener('input',run));$('#b-run').addEventListener('click',test);run();test();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:450,minw:880,label:{aws:'A price-comparison crawler on AWS with a Bloom filter in ElastiCache',az:'A price-comparison crawler on Azure with a Bloom filter in Azure Managed Redis'},
+nodes:{seeds:{x:80,y:100,w:130,k:'doc',any:['Sitemaps','seed URLs','shop sitemaps']},
+front:{x:310,y:100,w:170,k:'queue',aws:['SQS','URL frontier','Amazon SQS'],az:['Service Bus','URL frontier','an Azure Service Bus queue'],r:'URL frontier'},
+fetch:{x:560,y:100,w:170,k:'svc',aws:['ECS on Fargate','fetchers','fetcher tasks on Amazon ECS'],az:['Container Apps','fetchers','fetcher apps on Azure Container Apps'],r:'Fetchers'},
+pages:{x:830,y:100,w:160,k:'db',aws:['S3','raw HTML','Amazon S3'],az:['Blob Storage','raw HTML','Azure Blob Storage'],r:'Page store'},
+parse:{x:830,y:300,w:170,k:'svc',aws:['Lambda','parse · normalize','the Lambda parser'],az:['Functions','parse · normalize','the Azure Functions parser'],r:'Parser'},
+bloom:{x:560,y:300,w:190,k:'db',aws:['ElastiCache','8 bitmap keys','Amazon ElastiCache for Valkey'],az:['Azure Managed Redis','8 bitmap keys','Azure Managed Redis'],r:'Bloom filter',n:'2 billion URLs at 0.1%: about 3.6 GB, 10 hashes.'},
+urls:{x:300,y:300,w:170,k:'db',aws:['DynamoDB','URLs · content hash','Amazon DynamoDB'],az:['Cosmos DB','URLs · content hash','Azure Cosmos DB'],r:'URL store'}},
+edges:{s1:{a:'seeds',b:'front',ly:-12},f1:{a:'front',b:'fetch',t:'next URL',ly:-12},f2:{a:'fetch',b:'pages',t:'HTML',ly:-12},
+p1:{a:'pages',b:'parse',t:'new object',lx:46},p2:{a:'parse',b:'bloom',t:'seen?',ly:-12},
+p3:{a:'parse',b:'front',ap:[760,274],via:[[760,200],[330,200]],bp:[330,128],t:'new URLs only',lx:-215,ly:-8},
+p4:{a:'parse',b:'urls',ap:[830,326],via:[[830,395],[300,395]],bp:[300,334],t:'URL, content hash, crawl time',lx:-265,ly:-8}},
+steps:[{e:['s1'],t:'Seed the frontier',d:'Each shop\'s sitemap provides starting URLs, which go into {front}.',p:'seeds'},
+{e:['f1','f2'],t:'Fetch',d:'{fetch} take URLs from the queue, respect each shop\'s robots.txt and rate limit, and store the HTML in {pages}.',p:'GET'},
+{e:['p1'],t:'Parse and normalize',d:'Each stored page triggers {parse}. It extracts about 80 links and normalizes them: lowercase host, no fragment, sorted query parameters, tracking parameters removed.',p:'80 links'},
+{e:['p2','-p2'],t:'Ask the filter',d:'For each link, the first hash picks one of the eight bitmap keys and double hashing gives ten bit positions. The parser pipelines all the GETBIT calls for the page to {bloom} in one round trip. Most links come back as seen.',p:'GETBIT'},
+{e:['p3'],t:'Queue only new URLs',d:'A link with any 0 bit is new. The parser sets its ten bits and sends it to {front}. Roughly one new URL in a thousand is wrongly reported as seen and skipped: the cost of a 0.1% false positive rate.',p:'new'},
+{e:['p4'],t:'Catch duplicate content',d:'The parser stores each URL with a SHA-256 hash of the normalized page text in {urls}. If a new URL\'s page has a hash already on record, it is marked as a duplicate and its links are not followed again.',p:'hash'},
+{e:[],n:['bloom'],t:'Monthly rebuild',d:'A job scans {urls} and writes fresh bitmaps under new key names, then the parsers switch over. URLs from closed shops drop out, and the false positive rate is back at its planned value.',p:'swap'}],
+extra:[['Bloom commands as a module','Plain bitmaps with SETBIT and GETBIT','RedisBloom commands (BF.ADD, BF.EXISTS), or plain bitmaps','A module adds filters that grow; bitmaps work everywhere.'],
+['Politeness','Per-host rate limits in the fetchers','Per-host rate limits in the fetchers','Shops block crawlers that fetch too fast.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

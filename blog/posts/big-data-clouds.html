@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which cloud provider should be used when building a big data solution?</title>
+<meta name="description" content="The five parts every big data pipeline shares, the AWS, Azure and Google Cloud products for each, how fresh a dashboard can be, and a bike-share pipeline on two clouds.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.age{margin:16px 0 6px}
+.age .track{display:flex;height:30px;border:1px solid var(--rule-strong);background:#fff}
+.age .track span{display:block;height:100%;min-width:2px}
+.age .b,.age i.b{background:var(--blue)}.age .w,.age i.w{background:#9fb0ff}.age .r,.age i.r{background:var(--amber)}.age .f,.age i.f{background:var(--green-deep)}
+.age .keys{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font:500 12px var(--fm);color:var(--muted)}
+.age .keys i{display:inline-block;width:11px;height:11px;margin-right:6px;vertical-align:-1px}
+</style>
+</head>
+<body data-root="../" data-post="big-data-clouds">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>54</span></nav>
+<h1>Which cloud provider should be used when building a big data solution?</h1>
+<p class="lead">The original post shares a diagram comparing big data pipelines on AWS, Microsoft Azure and Google Cloud. Its point is that the three solutions have the same five parts: ingestion, raw storage, processing, a data warehouse and a presentation layer. Mostly only the product names differ. This page animates those five parts, maps each one to the products of all three clouds, simulates how buffering and batch schedules decide how fresh a dashboard is, and builds a bike-share pipeline on AWS and Azure.</p>
+<div class="meta"><span class="chip">14 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Freshness lab</span><a class="chip" href="https://blog.bytebytego.com/p/which-cloud-provider-should-be-used">Original post · Apr 7, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="parts"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The common parts</p>
+<h2 id="five" data-toc="Five parts">Five parts in every pipeline</h2>
+<p>The post lists what the three solutions share:</p>
+<ol>
+<li><b>Data ingestion</b> of structured or unstructured data.</li>
+<li><b>Raw data storage.</b></li>
+<li><b>Data processing</b>, including filtering, transformation and normalization.</li>
+<li><b>Data warehouse</b>, including key-value storage, relational databases and OLAP databases.</li>
+<li><b>Presentation layer</b> with dashboards and real-time notifications.</li>
+</ol>
+<p>It also notes that the first step and the last step both use the serverless product, which is called Lambda on AWS and Functions on Azure and Google Cloud.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Why the order matters</p>
+<h2 id="order" data-toc="Why raw storage comes second">Why raw storage comes second</h2>
+<p>Raw data is written to cheap object storage before anything transforms it. That one decision makes the rest of the pipeline safer to change:</p>
+<ul>
+<li>A bug in a transformation can be fixed and the job rerun over the untouched raw files.</li>
+<li>A new question can be answered from history that nobody thought to keep in the warehouse.</li>
+<li>Storage and compute scale separately, so a large backfill doesn't need a permanently larger database.</li>
+</ul>
+<p>Data then takes two paths. The batch path runs on a schedule and feeds the warehouse that dashboards query. The streaming path reads the same events as they arrive and feeds key-value lookups and notifications that can't wait for the next batch.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="names"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Different names, same parts</p>
+<h2 id="vendors" data-toc="Three vendors compared">Three vendors compared</h2>
+<p class="lead">The products in the post's diagram, grouped by stage. The diagram dates from 2020, so the last column notes the products that have since been renamed or retired.</p>
+<table class="stack">
+<thead><tr><th>Stage</th><th>AWS</th><th>Azure</th><th>Google Cloud</th><th>Changed since 2020</th></tr></thead>
+<tbody>
+<tr><td><b>Ingestion</b></td><td>AWS IoT, Lambda, Kinesis Data Streams and Firehose</td><td>IoT Hub, Azure Functions, Event Hubs</td><td>Cloud IoT, Cloud Functions, Pub/Sub</td><td>Kinesis Data Firehose is now Amazon Data Firehose. Google retired Cloud IoT Core in 2023, and Cloud Functions is now Cloud Run functions.</td></tr>
+<tr><td><b>Raw storage</b></td><td>S3, Glacier</td><td>Data Lake Store</td><td>Cloud Storage</td><td>Azure Data Lake Storage Gen1 was retired in 2024 in favor of ADLS Gen2.</td></tr>
+<tr><td><b>Processing</b></td><td>Glue ETL, EMR, Kinesis Data Analytics, SageMaker</td><td>Data Explorer, Databricks, Stream Analytics, Azure ML</td><td>Dataprep, Dataproc, Dataflow, AutoML</td><td>Kinesis Data Analytics is now Amazon Managed Service for Apache Flink. AutoML is part of Vertex AI.</td></tr>
+<tr><td><b>Data warehouse</b></td><td>Redshift, RDS, Elasticsearch, DynamoDB, Glue Catalog, Kinesis Streams</td><td>Cosmos DB, Azure SQL, Azure Cache for Redis, Data Catalog, Event Hubs</td><td>Datastore, Cloud SQL, Bigtable, Memorystore, BigQuery, Data Catalog, Pub/Sub</td><td>Amazon Elasticsearch Service is now OpenSearch Service. Azure Data Catalog's successor is Microsoft Purview. Datastore is now Firestore in Datastore mode.</td></tr>
+<tr><td><b>Presentation</b></td><td>QuickSight, Lambda, Athena for exploration</td><td>Power BI, Azure Functions, Azure ML Studio for exploration</td><td>Data Studio, Cloud Functions, Datalab and Colab for exploration</td><td>Data Studio is now Looker Studio.</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">So which provider?</span><p>The post's title asks the question and its diagram answers it indirectly: every provider covers every stage. The choice usually comes down to things outside the diagram: where the company's other systems and data already live, the team's skills, managed open-source options (Spark, Flink, Kafka) that make moving easier later, and pricing for the data volumes involved.</p></div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="fresh" data-toc="Freshness lab">Freshness lab</h2>
+<p class="lead">How old is the data on the dashboard? On the batch path, an event waits for the ingestion buffer to flush, then for the next processing job, then for the job to run, then for the dashboard to refresh. The buffer also decides how big the raw files are. Many small files make every later query slower.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Batch path timing</span><span id="f-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Cloud"><button type="button" class="tb" data-v="aws" aria-pressed="true">AWS: Firehose to S3</button><button type="button" class="tb" data-v="az">Azure: Event Hubs Capture to ADLS</button></div>
+<div class="cols3">
+<div><label class="rng" for="f-eps">Events per second <b id="f-epsv"></b><input type="range" id="f-eps" min="1" max="5" step="0.05" value="2.6"></label></div>
+<div><label class="rng" for="f-kb">Event size <b id="f-kbv"></b><input type="range" id="f-kb" min="0.2" max="5" step="0.1" value="0.5"></label></div>
+<div><label class="rng" for="f-bt">Buffer interval <b id="f-btv"></b><input type="range" id="f-bt" min="60" max="900" step="30" value="300"></label></div>
+<div><label class="rng" for="f-bs">Buffer size <b id="f-bsv"></b><input type="range" id="f-bs" min="1" max="128" step="1" value="64"></label></div>
+<div><label class="rng" for="f-etl">Processing job every <b id="f-etlv"></b><input type="range" id="f-etl" min="0" max="5" step="1" value="2"></label></div>
+<div><label class="rng" for="f-ref">Dashboard refresh every <b id="f-refv"></b><input type="range" id="f-ref" min="0" max="5" step="1" value="2"></label></div>
+</div>
+<div id="f-bar" class="age"></div>
+<div class="kv" id="f-kv"></div>
+<p class="muted" id="f-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A bike-share company has 4,000 docked bikes. Arjun, its analyst, wants hourly dashboards of rides and revenue, and the operations team wants to know right away when a bike's battery runs low. Each of the five parts appears once on each cloud.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>One stream, two readers.</b> The batch path and the streaming path read the same stream independently, so a slow hourly job never delays an alert.</li>
+<li><b>Functions at both ends.</b> As the post says, the serverless product appears at the start (a webhook that turns a payment into an event) and at the end (sending a notification).</li>
+<li><b>Open formats in the lake.</b> Parquet files and Spark jobs move between clouds far more easily than a proprietary warehouse schema does. That makes "which provider" a less permanent decision.</li>
+<li><b>Archive what nobody reads.</b> Raw files older than 90 days move to an archive tier with a lifecycle rule. They stay available for a rerun, at a much lower storage price.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For any "design a data pipeline" question.</p></div>
+<ol class="steps">
+<li><p>Name the five parts: ingest, raw storage, process, warehouse, present.</p></li>
+<li><p>Land raw data first, unchanged, in object storage.</p></li>
+<li><p>Separate batch and streaming paths reading the same stream.</p></li>
+<li><p>Pick stores by access: key-value for lookups, OLAP for aggregates.</p></li>
+<li><p>State freshness: buffer, job schedule, job runtime, dashboard refresh.</p></li>
+<li><p>Map each part to products on whichever cloud the interviewer names.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What are the five common parts of the pipelines in the post?</summary><div><p>Data ingestion, raw data storage, data processing, a data warehouse, and a presentation layer with dashboards and real-time notifications.</p></div></details>
+<details class="qa"><summary>Which serverless product appears at both ends, and what is it called on each cloud?</summary><div><p>The functions service: Lambda on AWS, Functions on Azure and Google Cloud (now Cloud Run functions).</p></div></details>
+<details class="qa"><summary>Why keep raw data unchanged before processing it?</summary><div><p>So any processing can be fixed and rerun, new questions can be answered from full history, and storage grows independently of compute.</p></div></details>
+<details class="qa"><summary>A dashboard must show low-battery bikes within seconds. Which path serves it?</summary><div><p>The streaming path: a stream processor reads events as they arrive and writes to a key-value store or triggers a notification. The hourly batch path can't.</p></div></details>
+<details class="qa"><summary>Why are thousands of tiny files in the raw zone a problem?</summary><div><p>Each file has fixed overhead to list, open and read, so query engines spend their time on overhead instead of data. Larger buffers, or a compaction job, fix it.</p></div></details>
+<details class="qa"><summary>What is the Azure counterpart of Kinesis Data Streams in the diagram? Of QuickSight?</summary><div><p>Event Hubs, and Power BI.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/which-cloud-provider-should-be-used">“Which cloud provider should be used when building a big data solution?”</a> (Apr 7, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/large-scale-deduplication-system">Episode 2</a> (Apr 9, 2022). The comparison diagram in that post is Satish Chandra Gupta’s “Big Data Pipelines on AWS, Microsoft Azure, and GCP” (2020). Diagrams, examples and the simulator on this page are drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the five common parts */
+Flow($('#f-main'),{w:1000,h:520,minw:820,label:'A big data pipeline in five parts: ingestion, raw storage, processing, data warehouse and presentation',
+regions:[{x:130,y:30,w:180,h:470,t:'Ingestion'},{x:310,y:30,w:190,h:470,t:'Raw storage'},{x:500,y:30,w:205,h:470,t:'Processing'},{x:705,y:30,w:180,h:470,t:'Warehouse'},{x:885,y:30,w:113,h:470,t:'Presentation'}],
+nodes:{dev:{x:60,y:140,k:'ext',w:96,t:'Devices'},app:{x:60,y:380,k:'ext',w:96,t:'Webhooks'},
+gw:{x:220,y:140,w:150,t:'IoT gateway'},fn:{x:220,y:380,w:150,t:'Function',s:'Lambda · Functions'},st:{x:220,y:260,k:'queue',w:150,t:'Event stream'},
+lake:{x:405,y:260,k:'db',w:150,t:'Object storage',s:'raw, unchanged'},
+bat:{x:603,y:340,w:170,t:'Batch processing',s:'filter · transform'},strm:{x:603,y:150,w:170,t:'Stream processing'},
+kv:{x:795,y:150,k:'db',w:150,t:'Key-value store'},dw:{x:795,y:340,k:'db',w:150,t:'Warehouse',s:'OLAP · SQL'},cat:{x:795,y:450,w:150,t:'Catalog',s:'table schemas'},
+dash:{x:942,y:340,w:104,t:'Dashboards'},fn2:{x:942,y:150,w:104,t:'Function',s:'notify'}},
+edges:{e1:{a:'dev',b:'gw'},e2:{a:'app',b:'fn'},e3:{a:'gw',b:'st'},e4:{a:'fn',b:'st'},e5:{a:'st',b:'lake'},
+e6:{a:'lake',b:'bat',t:'hourly',lx:-6,ly:16},e7:{a:'bat',b:'dw'},e8:{a:'bat',b:'cat'},
+e9:{a:'st',b:'strm',t:'as it arrives',lx:-30,ly:-6},e10:{a:'strm',b:'kv'},
+e11:{a:'strm',b:'fn2',ap:[603,124],via:[[603,72],[942,72]],bp:[942,124],t:'low battery',lx:190,ly:-8},
+e12:{a:'dw',b:'dash'},e13:{a:'kv',b:'fn2'}},
+steps:[{e:['e1','e3'],t:'1. Ingestion',d:'Devices and applications send structured or unstructured data. A gateway accepts device messages and puts them on an event stream.',p:'event'},
+{e:['e2','e4'],t:'Serverless at the start',d:'A function turns a webhook into an event on the same stream. The post points out that this product is called Lambda on AWS and Functions on Azure and Google Cloud.',p:'webhook'},
+{e:['e5'],t:'2. Raw data storage',d:'Events are written unchanged to object storage, in files. Every later step can be rerun from here.',p:'files'},
+{e:['e6','e7','e8'],t:'3. Processing, in batches',d:'A scheduled job filters, transforms and normalizes the raw files, loads the result into the warehouse and records the table schemas in a catalog.',p:'Parquet'},
+{e:['e9','e10'],t:'3. Processing, as a stream',d:'A stream processor reads the same events as they arrive and keeps the latest state per key in a key-value store.',p:'live'},
+{e:['e12'],t:'4 and 5. Warehouse to dashboards',d:'The warehouse holds relational and OLAP data, and the presentation layer\'s dashboards query it.',p:'SQL'},
+{e:['e11'],t:'5. Real-time notifications',d:'When the stream processor spots something urgent, a function sends a notification. The serverless product appears again at the last step.',p:'alert'}],
+cap:'A vendor-neutral redrawing of the five stages that the post\'s diagram compares across AWS, Azure and Google Cloud.'});
+
+/* freshness lab */
+{
+const ETL=[900,1800,3600,10800,21600,86400],REF=[60,900,3600,10800,21600,86400],RUN=600;
+let V='aws';
+const dur=s=>s>=86400?(s/86400).toFixed(s%86400?1:0)+' d':s>=3600?(s/3600).toFixed(s%3600?1:0)+' h':s>=60?Math.round(s/60)+' min':Math.round(s)+' s';
+const n0=n=>Math.round(n).toLocaleString('en-US');
+function setV(v){V=v;$$('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v));const s=$('#f-bs');
+  if(v==='aws'){s.min=1;s.max=128;s.step=1;if(+s.value>128)s.value=128}else{s.min=10;s.max=500;s.step=10;if(+s.value<10)s.value=10}run()}
+function run(){
+  const eps=10**+$('#f-eps').value,kb=+$('#f-kb').value,bt=+$('#f-bt').value,bs=+$('#f-bs').value,E=ETL[+$('#f-etl').value],F=REF[+$('#f-ref').value];
+  $('#f-epsv').textContent=n0(eps);$('#f-kbv').textContent=kb.toFixed(1)+' KB';$('#f-btv').textContent=dur(bt);$('#f-bsv').textContent=bs+' MB';$('#f-etlv').textContent=dur(E);$('#f-refv').textContent=dur(F);
+  const parts=V==='az'?4:1,rate=eps*kb/1024,per=rate/parts,tf=Math.min(bt,bs/per),file=per*tf,files=86400/tf*parts,gb=rate*86400/1024;
+  const seg=[['Buffer',tf,'b'],['Waiting for the job',E,'w'],['Job runs',RUN,'r'],['Waiting for refresh',F,'f']],worst=seg.reduce((a,s)=>a+s[1],0),avg=tf/2+E/2+RUN+F/2;
+  $('#f-bar').innerHTML=`<div class="track">${seg.map(s=>`<span class="${s[2]}" style="width:${s[1]/worst*100}%" title="${s[0]}: ${dur(s[1])}"></span>`).join('')}</div><div class="keys">${seg.map(s=>`<span><i class="${s[2]}"></i>${s[0]} ${dur(s[1])}</span>`).join('')}</div>`;
+  $('#f-kv').innerHTML=[[file>=1?file.toFixed(file<10?1:0)+' MB':Math.round(file*1024)+' KB','Raw file size'],[n0(files),'Files per day'],[gb>=1?gb.toFixed(gb<10?1:0)+' GB':Math.round(gb*1024)+' MB','Data per day'],[dur(avg),'Average age on dashboard'],[dur(worst),'Worst-case age'],['seconds','Streaming path']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#f-st');st.className='st '+(file<8?'bad':file<64?'wait':'ok');st.textContent=file<8?'many tiny files':file<64?'small files':'healthy file size';
+  const what=V==='aws'?'Firehose writes a file when either the size or the interval is reached':'Capture writes one file per partition (4 here) when either window is reached';
+  let note=`${what}. At ${rate>=1?rate.toFixed(1)+' MB':Math.round(rate*1024)+' KB'} a second that is every ${dur(tf)}, so ${n0(files)} files a day of about ${file>=1?file.toFixed(1)+' MB':Math.round(file*1024)+' KB'} each.`;
+  if(file<64)note+=' Query engines handle a few big files much better than many small ones; AWS\'s Athena tuning tips advise against lots of files under 128 MB. A longer interval, or a compaction step in the processing job, fixes it.';
+  note+=` A dashboard number is on average ${dur(avg)} old and at worst ${dur(worst)}, assuming each job takes ${dur(RUN)}. For anything that needs to be fresher, use the streaming path.`;
+  if(V==='az'&&F<10800)note+=' On Power BI Pro, scheduled refresh is limited to 8 times a day (every 3 hours); more frequent refresh needs Premium capacity, which allows 48.';
+  $('#f-note').textContent=note}
+['#f-eps','#f-kb','#f-bt','#f-bs','#f-etl','#f-ref'].forEach(s=>$(s).addEventListener('input',run));
+$$('[data-v]').forEach(b=>b.addEventListener('click',()=>setV(b.dataset.v)));run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'A bike-share data pipeline on AWS in five stages',az:'A bike-share data pipeline on Azure in five stages'},
+regions:[{x:130,y:20,w:200,h:490,t:'Ingestion'},{x:330,y:20,w:190,h:490,t:'Raw storage'},{x:520,y:20,w:200,h:490,t:'Processing'},{x:720,y:20,w:190,h:490,t:'Warehouse'},{x:910,y:20,w:185,h:490,t:'Presentation'}],
+nodes:{bikes:{x:62,y:140,w:96,k:'ext',any:['Bikes','4,000 docks','the 4,000 docked bikes']},
+pay:{x:62,y:390,w:96,k:'ext',any:['Payments','webhook','the payment provider']},
+iot:{x:230,y:140,w:160,k:'svc',aws:['IoT Core','MQTT','AWS IoT Core'],az:['IoT Hub','MQTT','Azure IoT Hub'],r:'Device gateway'},
+fn1:{x:230,y:390,w:160,k:'svc',aws:['Lambda','webhook','a Lambda function'],az:['Functions','webhook','an Azure Functions app'],r:'Serverless (first step)'},
+stream:{x:230,y:265,w:140,k:'queue',aws:['Kinesis','Data Streams','Amazon Kinesis Data Streams'],az:['Event Hubs','stream','Azure Event Hubs'],r:'Event stream'},
+raw:{x:440,y:265,w:150,k:'db',aws:['S3','raw zone','Amazon S3'],az:['ADLS Gen2','raw zone','Azure Data Lake Storage Gen2'],r:'Raw storage'},
+rt:{x:620,y:140,w:160,k:'svc',aws:['Managed Flink','streaming','Amazon Managed Service for Apache Flink'],az:['Stream Analytics','streaming','Azure Stream Analytics'],r:'Stream processing'},
+etl:{x:620,y:340,w:150,k:'svc',aws:['Glue ETL','Spark, hourly','an AWS Glue job'],az:['Databricks','Spark, hourly','an Azure Databricks job'],r:'Batch processing'},
+kv:{x:815,y:140,w:150,k:'db',aws:['DynamoDB','bike status','Amazon DynamoDB'],az:['Cosmos DB','bike status','Azure Cosmos DB'],r:'Key-value store'},
+dw:{x:815,y:340,w:140,k:'db',aws:['Redshift','warehouse','Amazon Redshift'],az:['Synapse','warehouse','Azure Synapse Analytics'],r:'Data warehouse',n:'Microsoft Fabric\'s warehouse is the newer Azure option.'},
+cat:{x:815,y:455,w:160,k:'svc',aws:['Glue Catalog','schemas','the AWS Glue Data Catalog'],az:['Purview','catalog','Microsoft Purview'],r:'Catalog'},
+dash:{x:1002,y:340,w:150,k:'svc',aws:['QuickSight','dashboards','Amazon QuickSight'],az:['Power BI','dashboards','Power BI'],r:'Dashboards'},
+fn2:{x:1002,y:140,w:150,k:'svc',aws:['Lambda','alerts','a second Lambda function'],az:['Functions','alerts','a second Azure Functions app'],r:'Serverless (last step)'}},
+edges:{b1:{a:'bikes',b:'iot'},p1:{a:'pay',b:'fn1'},i1:{a:'iot',b:'stream'},f1:{a:'fn1',b:'stream'},
+s1:{a:'stream',b:'raw',t:{aws:'Firehose',az:'Capture'},ly:-12},
+s2:{a:'stream',b:'rt',t:'same events',lx:-40,ly:-4},
+r1:{a:'rt',b:'kv'},r2:{a:'rt',b:'fn2',ap:[620,113],via:[[620,62],[1002,62]],bp:[1002,113],t:'battery under 15%',lx:190,ly:-8},
+e1:{a:'raw',b:'etl',t:'hourly',lx:-8,ly:16},e2:{a:'etl',b:'dw'},e3:{a:'etl',b:'cat',t:'tables',lx:-34,ly:6},d1:{a:'dw',b:'dash',t:'SQL',ly:-12}},
+steps:[{e:['b1','i1'],t:'Bikes report in',d:'Each of the 4,000 bikes sends its GPS position, battery level and lock state every 10 seconds over MQTT to {iot}, which routes the messages into {stream}. That is 400 messages a second.',p:'GPS'},
+{e:['p1','f1'],t:'A payment becomes an event',d:'When a ride is paid, the payment provider calls a webhook. {fn1} checks the signature and puts a ride-paid event on the same stream. This is the serverless first step from the post.',p:'paid'},
+{e:['s1'],t:'Keep the raw data',d:{aws:'Amazon Data Firehose reads the stream, buffers it and writes compressed files to {raw} every 5 minutes. Nothing edits these files, so any job can be rerun from them.',az:'Event Hubs Capture writes the stream to {raw} as Avro files every 5 minutes. Nothing edits these files, so any job can be rerun from them.'},p:'files'},
+{e:['e1','e2','e3'],t:'Process in batches',d:'Every hour {etl} filters out test bikes, converts timestamps to UTC, joins rides with payments and writes Parquet. It loads {dw} and registers the tables in {cat}.',p:'Parquet'},
+{e:['s2','r1'],t:'Process as a stream',d:'{rt} reads the same events as they arrive and keeps the latest status of every bike in {kv}, which also answers the rider app\'s "bikes near me" lookups.',p:'status'},
+{e:['r2'],t:'Alert right away',d:'When a bike reports a battery under 15%, {rt} triggers {fn2}, which sends a push notification to the operations team. This is the serverless last step.',p:'alert'},
+{e:['d1'],t:'Arjun\'s dashboards',d:'{dash} shows rides per station and revenue per hour from {dw}. The numbers can lag the bikes by more than an hour: up to 5 minutes in the buffer, up to an hour waiting for the next job, then the job\'s own run time. The freshness lab shows how each setting changes that.',p:'SQL'}],
+extra:[['Archive','S3 lifecycle rule to a Glacier storage class','Lifecycle rule to the archive tier','Raw files older than 90 days are rarely read.'],
+['Ad hoc exploration','Athena queries over S3','Serverless SQL pool in Synapse over ADLS','Query the raw zone without loading it anywhere first.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

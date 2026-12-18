@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why is Kafka fast?</title>
+<meta name="description" content="Sequential I/O and zero copy: how Kafka writes to the page cache, reads with sendfile, and why TLS turns zero copy off.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="kafka-fast">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>28</span></nav>
+<h1>Why is Kafka fast?</h1>
+<p class="lead">The original post gives two reasons Kafka delivers messages with low latency: sequential I/O and the zero-copy principle, both common in other messaging and streaming platforms too. Its diagram traces the data from producer to consumer twice. In the first trace, a read copies the bytes four times between the kernel and the application. In the second, a single <code>sendfile()</code> call moves them from the OS cache to the network card, and the post says this cuts the time by about 65%. This page animates both paths, counts the copies in a simulator, explains why an append-only log suits disks, and runs a streaming pipeline on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Broker CPU lab</span><a class="chip" href="https://blog.bytebytego.com/p/why-is-kafka-fast">Original post · Mar 23, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="write"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Steps 1.1 to 1.3</p>
+<h2 id="write-path" data-toc="The write path">The write path</h2>
+<p>The producer writes data to the Kafka broker (1.1). The broker appends it to the end of a partition's log file. The <code>write()</code> call returns once the bytes are in the operating system's buffer, the page cache in RAM (1.2). The kernel syncs dirty pages to disk periodically (1.3).</p>
+<p>So a write is a memory copy, not a disk seek. Kafka doesn't wait for the disk by default; durability comes from replication instead. A message counts as committed once the in-sync replicas on other brokers have it, so a broker that crashes before flushing loses nothing that was acknowledged with <code>acks=all</code>.</p>
+<p>Kafka also leaves caching to the operating system rather than keeping messages on the JVM heap. Page cache survives a broker restart, has no garbage-collection cost, and is shared by every reader of the same file.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Reason 1</p>
+<h2 id="sequential" data-toc="Sequential I/O">Sequential I/O</h2>
+<p>A partition is an append-only log. Writes go to the end of the newest segment file, and consumers read forward from an offset. Neither ever jumps around the disk.</p>
+<p>That matters because disks are fast in a straight line and slow at random. A hard disk spends milliseconds moving its head for each random access, but streams hundreds of megabytes a second once the head is in place. Kafka's design documentation gives an example of six 7200 rpm SATA drives in RAID-5: about 600 MB/s for linear writes and about 100 KB/s for random writes, a gap of more than 6,000 times.</p>
+<div class="bars" id="seq-bars"></div>
+<p class="muted">Bars use a log scale. SSDs narrow the gap but don't close it: sequential access still lets the drive and the OS read ahead and batch.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="zero"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Reason 2</p>
+<h2 id="zero-copy" data-toc="Zero copy">Zero copy</h2>
+<p>A consumer asks for messages starting at some offset. Without zero copy, the broker reads the file and writes it to the socket, and the bytes travel the long way (steps 2.1 to 2.5 in the diagram):</p>
+<ol>
+<li>2.1 Loaded from disk into the OS cache, if not already there.</li>
+<li>2.2 Copied from the OS cache into Kafka's application buffer.</li>
+<li>2.3 Copied from the application buffer into the socket buffer.</li>
+<li>2.4 Copied from the socket buffer to the network card's buffer.</li>
+<li>2.5 Sent to the consumer.</li>
+</ol>
+<p>Kafka never needs to look at those bytes. Messages are stored on disk in the same format they are sent on the wire, so steps 2.2 and 2.3 copy data across the kernel boundary and straight back for nothing.</p>
+<p>With zero copy (steps 3.1 to 3.3), Kafka calls <code>sendfile()</code>, which in Java is <code>FileChannel.transferTo()</code>. The kernel moves the data from the OS cache to the network card itself. Zero copy is a shortcut that saves the copies between application context and kernel context, and the post puts the saving at about 65% of the time.</p>
+</div>
+<div>
+<pre class="code"><span class="c">// without zero copy: two system calls, data passes through the JVM</span>
+byte[] buf = new byte[64 * 1024];
+int n = file.read(buf);         <span class="c">// kernel → user copy</span>
+socket.getOutputStream()
+      .write(buf, 0, n);        <span class="c">// user → kernel copy</span>
+
+<span class="c">// with zero copy: one call, data stays in the kernel</span>
+fileChannel.transferTo(position, count, socketChannel);
+<span class="c">// on Linux this is sendfile(socket_fd, file_fd, &amp;offset, count)</span></pre>
+<table class="stack">
+<thead><tr><th>Per chunk</th><th>read + write</th><th>sendfile</th></tr></thead>
+<tbody>
+<tr><td><b>System calls</b></td><td>2</td><td>1</td></tr>
+<tr><td><b>Context switches</b></td><td>4</td><td>2</td></tr>
+<tr><td><b>CPU copies</b></td><td>2</td><td>0 with gather DMA, else 1</td></tr>
+<tr><td><b>DMA copies</b></td><td>2 (1 if cached)</td><td>2 (1 if cached)</td></tr>
+</tbody>
+</table>
+<div class="callout warn"><span class="label">TLS turns it off</span><p>Encryption has to happen somewhere, and Kafka does it in the JVM. With TLS between clients and brokers, the broker must read the bytes into its own memory to encrypt them, so the zero-copy path is not used. Many teams accept that cost for security; it is worth knowing it is there.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="more"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Beyond the post</p>
+<h2 id="other" data-toc="The rest of Kafka's speed">The rest of Kafka's speed</h2>
+<p class="lead">The post focuses on two techniques. A few more design choices work with them.</p>
+<div class="cols3">
+<div class="card"><span class="label">Batching</span><h3 style="margin-top:0">Batches, not messages</h3><p>Producers group messages per partition (<code>batch.size</code>, <code>linger.ms</code>) and send one request per batch. The broker writes the batch as one append, and consumers fetch many batches per request.</p></div>
+<div class="card"><span class="label">Compression</span><h3 style="margin-top:0">Compressed end to end</h3><p>A batch is compressed by the producer, stored compressed, and sent compressed to consumers, who decompress it. The broker doesn't touch it, which is what lets <code>sendfile()</code> work.</p></div>
+<div class="card"><span class="label">Partitions</span><h3 style="margin-top:0">Parallel logs</h3><p>A topic is split into partitions spread over brokers. Each is its own sequential log, so throughput grows with partitions, and a consumer group reads them in parallel.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="cpu-lab" data-toc="Broker CPU lab">Broker CPU lab</h2>
+<p class="lead">One broker serves the same recent data to several consumer groups, each reading 100 MB/s from the page cache. Compare the CPU and memory traffic it takes with the copy path and with <code>sendfile()</code>, and see what TLS does. Costs are illustrative round numbers: a copy runs at 5 GB/s per core, a context switch costs a microsecond, and AES-GCM encrypts 3 GB/s per core.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One broker, 64 KB chunks</span><span id="k-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="k-mode"><span class="label">Read path</span><button type="button" class="tb" data-m="copy" aria-pressed="false">read + write (2.1–2.5)</button><button type="button" class="tb" data-m="zero" aria-pressed="true">sendfile (3.1–3.3)</button></div>
+<div class="ctl" id="k-tls"><span class="label">Client connections</span><button type="button" class="tb" data-t="0" aria-pressed="true">Plaintext inside the network</button><button type="button" class="tb" data-t="1" aria-pressed="false">TLS</button></div>
+<label class="rng" for="k-n">Consumer groups reading <b id="k-nv"></b><input type="range" id="k-n" min="1" max="40" value="10"></label>
+<div class="kv" id="k-kv"></div>
+<div class="bars" id="k-bars"></div>
+<p class="muted" id="k-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A video streaming service collects a heartbeat from every player every 10 seconds: what is playing, the position, the bitrate. Several consumers read the same stream: a live dashboard, an archive, and a recommendation job that sometimes replays a week of history. Ines starts watching a show and the event travels through each. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Azure's option speaks Kafka but isn't Kafka.</b> Amazon MSK runs Apache Kafka brokers, so the page cache and <code>sendfile()</code> story applies directly. Azure Event Hubs offers a Kafka-compatible endpoint on its own engine: the producer and consumer code is the same, but the internals are Microsoft's. For real Kafka brokers on Azure, run them on AKS or use a partner service.</li>
+<li><b>Many readers, one copy in memory.</b> The dashboard and the archive read the newest data, which is still in the brokers' page cache. Each extra consumer group costs network bandwidth but almost no disk reads.</li>
+<li><b>Replays read sequentially.</b> The recommendation job reads a week of segments from the start. Large sequential reads are what disks do well, and tiered storage keeps old segments in object storage so the brokers' disks hold only recent data.</li>
+<li><b>Encryption in transit.</b> MSK can use TLS or plaintext between clients and brokers. TLS costs the zero-copy path, as the lab shows; inside a private network some teams choose plaintext for the highest-volume topics and TLS everywhere else.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Two reasons from the post, then what they depend on.</p></div>
+<ol class="steps">
+<li><p>Append-only logs: sequential writes and reads, no seeks.</p></li>
+<li><p>Writes land in the page cache; replication, not fsync, gives durability.</p></li>
+<li><p>Zero copy: sendfile moves data from page cache to the NIC without user-space copies.</p></li>
+<li><p>It works because messages are stored in their wire format and not modified by the broker.</p></li>
+<li><p>TLS in the JVM disables zero copy.</p></li>
+<li><p>Batching, end-to-end compression and partitions multiply the effect.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Which two copies does zero copy remove, and why are they unnecessary for Kafka?</summary><div><p>The copy from the OS cache into the application buffer and the copy from the application buffer into the socket buffer. Kafka doesn't need to read or change the bytes, because they are stored in the same format they are sent in.</p></div></details>
+<details class="qa"><summary>Kafka's write returns when the data is in the page cache, not on disk. Why isn't that unsafe?</summary><div><p>Acknowledged messages are also on the in-sync replicas of other brokers. Losing one broker's unflushed page cache doesn't lose them; all replicas would have to fail before flushing.</p></div></details>
+<details class="qa"><summary>Ten consumer groups read the latest messages of a topic. How many times does the broker read them from disk?</summary><div><p>Usually zero: the producer's writes are still in the page cache. Every group is served from the same cached pages.</p></div></details>
+<details class="qa"><summary>Why does enabling TLS reduce Kafka's throughput per broker?</summary><div><p>The broker must read the data into user space to encrypt it in the JVM, so it can't use sendfile. That adds the copies back and adds encryption work on the CPU.</p></div></details>
+<details class="qa"><summary>Why are sequential writes so much faster than random ones on a hard disk?</summary><div><p>A random write pays for a head seek and rotational delay, several milliseconds each. Sequential writes keep the head in place and stream at the disk's full transfer rate.</p></div></details>
+<details class="qa"><summary>What is the Java API behind Kafka's zero copy?</summary><div><p>FileChannel.transferTo(), which uses sendfile() on Linux.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/why-is-kafka-fast">“Why is Kafka fast?”</a> (Mar 23, 2022) by Alex Xu, ByteByteGo newsletter. The disk figures are from the Apache Kafka design documentation. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: write path, read with copies, read with sendfile */
+Flow($('#f-main'),{w:1060,h:560,minw:820,label:'Kafka data path from producer to consumer, with and without zero copy',
+regions:[{x:220,y:30,w:560,h:170,t:'Application context'},{x:220,y:220,w:560,h:310,t:'Kernel context',fill:1}],
+nodes:{producer:{x:95,y:120,w:140,t:'Producer'},
+app:{x:500,y:120,w:210,t:'Application buffer',s:'Kafka broker'},
+os:{x:360,y:310,w:170,t:'OS buffer',s:'page cache'},
+sock:{x:650,y:310,w:170,t:'Socket buffer'},
+disk:{x:360,y:460,w:170,k:'db',t:'Disk',s:'segment files'},
+nic:{x:650,y:460,w:170,t:'NIC buffer'},
+consumer:{x:955,y:460,w:150,t:'Consumer'}},
+edges:{w1:{a:'producer',b:'app',t:'1.1 produce',ly:-14},
+w2:{a:'app',b:'os',o:9,t:'1.2 write to RAM',lx:-70,ly:36},c2:{a:'os',b:'app',o:9,t:'2.2 copy',lx:50,ly:34},
+w3:{a:'os',b:'disk',o:9,t:'1.3 sync periodically',lx:-82},l1:{a:'disk',b:'os',o:9,t:'2.1 / 3.1 load',lx:58},
+c3:{a:'app',b:'sock',t:'2.3 copy',lx:50,ly:32},c4:{a:'sock',b:'nic',t:'2.4 copy',lx:40},
+z:{a:'os',b:'nic',t:'3.2 sendfile()',lx:14,ly:-16},s:{a:'nic',b:'consumer',t:'2.5 / 3.3 send',ly:-14}},
+steps:[{e:['w1'],t:'1.1 The producer writes',d:'A producer sends a batch of messages to the broker that leads the partition.',p:'batch'},
+{e:['w2'],t:'1.2 Write to RAM',d:'Kafka appends the batch to the partition\'s log file. write() returns once the bytes are in the OS buffer, the page cache.',p:'append'},
+{e:['w3'],t:'1.3 Sync to disk periodically',d:'The kernel flushes dirty pages to the end of the segment file in the background: sequential writes, no seeks.',p:'flush'},
+{e:['l1'],t:'2.1 A read loads from disk',d:'A consumer asks for messages from an offset. If they aren\'t already cached, the kernel loads them from disk into the OS cache.',p:'load'},
+{e:['c2'],t:'2.2 Copy into Kafka',d:'Without zero copy, read() copies the data from the OS cache into Kafka\'s application buffer: kernel to user.',p:'copy'},
+{e:['c3','c4'],t:'2.3 and 2.4 Copy back out',d:'write() copies the same bytes from Kafka\'s buffer into the socket buffer, user to kernel, and then to the network card\'s buffer.',p:'copy'},
+{e:['s'],t:'2.5 Send',d:'The network card sends the data to the consumer: four copies and four context switches for bytes Kafka never looked at.',p:'send'},
+{e:['l1','z'],t:'3.1 and 3.2 Zero copy',d:'With zero copy, Kafka calls sendfile(). The data is loaded into the OS cache if needed, and the kernel moves it directly to the network card. It never enters Kafka\'s memory.',p:'sendfile'},
+{e:['s'],t:'3.3 Send',d:'The network card sends it to the consumer. The post puts the time saved at about 65%.',p:'send'}],
+cap:'Redrawn from the post\'s two panels: the write flow, the read flow without zero copy (2.x) and with it (3.x).'});
+
+/* sequential vs random */
+{
+const L=[['Linear writes, 6-disk RAID-5',600,'g'],['Random writes, same array',0.1,'r'],['One 7200 rpm disk, sequential (typical)',180,''],['One 7200 rpm disk, random 4 KB (typical)',0.6,'']];
+const lg=v=>Math.log10(v*100),mx=lg(600);
+$('#seq-bars').innerHTML=L.map(([n,v,c])=>`<div class="row"><span>${n}</span><span class="tr"><span class="fill ${c}" style="width:${Math.max(2,lg(v)/mx*100)}%"></span></span><span class="v">${v>=1?v+' MB/s':v*1000+' KB/s'}</span></div>`).join('');
+}
+
+/* broker CPU lab */
+{
+let mode='zero',tls=0;const COPY=5,SW=1e-6,ENC=3,CH=65536;
+function cost(n,m,t){const R=n*0.1,ch=R*1e9/CH;
+  if(t){return{R,cp:2*R,sw:4*ch,mem:2*R*2+2*R+R,cores:2*R/COPY+4*ch*SW+R/ENC}}
+  if(m==='copy')return{R,cp:2*R,sw:4*ch,mem:2*R*2+R,cores:2*R/COPY+4*ch*SW};
+  return{R,cp:0,sw:2*ch,mem:R,cores:2*ch*SW}}
+function run(){const n=+$('#k-n').value;$('#k-nv').textContent=`${n} × 100 MB/s`;
+  const c=cost(n,mode,tls),a=cost(n,'copy',0),z=cost(n,'zero',0),t=cost(n,'copy',1);
+  $('#k-kv').innerHTML=[[c.R.toFixed(1)+' GB/s','Data served'],[c.cores.toFixed(2),'CPU cores busy'],[c.mem.toFixed(1)+' GB/s','Memory traffic'],[Math.round(c.sw/1000).toLocaleString('en-US')+'k','Context switches /s']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const mx=Math.max(a.cores,z.cores,t.cores)*1.05,cur=tls?'t':mode==='copy'?'a':'z';
+  $('#k-bars').innerHTML=[['read + write','a',a],['sendfile','z',z],['TLS (copy + encrypt)','t',t]].map(([l,k,x])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${k===cur?(k==='z'?'g':''):'s'}" style="width:${Math.max(.6,x.cores/mx*100)}%"></span></span><span class="v">${x.cores.toFixed(2)} cores</span></div>`).join('');
+  const st=$('#k-st');st.className='st '+(c.cores>2?'bad':c.cores>1?'wait':'ok');st.textContent=`${c.cores.toFixed(2)} cores on data movement`;
+  $('#k-tls').querySelectorAll('.tb').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.t===tls)));
+  $('#k-note').textContent=tls?`With TLS the broker can't use sendfile(): it reads the data into the JVM, encrypts it and writes it out, so the copies come back and encryption adds ${(c.R/ENC).toFixed(2)} cores.`:mode==='copy'?`Each byte is copied twice by the CPU and crosses the kernel boundary twice. That is ${(2*c.R).toFixed(1)} GB/s of copying the broker does for nothing.`:`sendfile() saves ${Math.round((1-z.cores/a.cores)*100)}% of the CPU time here, about ${(a.cores-z.cores).toFixed(2)} cores, and ${(a.mem-z.mem).toFixed(1)} GB/s of memory traffic. The network card reads straight from the page cache.`}
+$('#k-mode').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;$$('#k-mode .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));mode=b.dataset.m;if(tls&&mode==='zero')tls=0;run()});
+$('#k-tls').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;tls=+b.dataset.t;if(tls){mode='copy';$$('#k-mode .tb').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.m==='copy')))}run()});
+$('#k-n').addEventListener('input',run);run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1160,h:520,minw:920,label:{aws:'Playback event pipeline on AWS with Amazon MSK',az:'Playback event pipeline on Azure with Event Hubs and its Kafka endpoint'},
+nodes:{ines:{x:70,y:240,k:'user',any:['Ines','watching']},
+ingest:{x:270,y:240,w:160,k:'svc',aws:['Ingest API','ALB + ECS','Application Load Balancer and Amazon ECS'],az:['Ingest API','Container Apps','Azure Container Apps'],r:'Producers',n:'Batches events per partition before sending.'},
+broker:{x:540,y:240,w:200,h:66,k:'db',aws:['Kafka cluster','3 brokers, 3 zones','Amazon MSK'],az:['Event Hubs','Kafka endpoint','Azure Event Hubs (Kafka endpoint)'],r:'Event log',n:'Topic playback, 48 partitions, 7 days retained.'},
+dash:{x:850,y:90,w:180,k:'svc',aws:['Live dashboard','Managed Flink','Amazon Managed Service for Apache Flink'],az:['Live dashboard','Stream Analytics','Azure Stream Analytics'],r:'Real-time consumer',n:'Concurrent viewers per show, by the second.'},
+arch:{x:850,y:240,w:180,k:'svc',aws:['Archive','Data Firehose','Amazon Data Firehose'],az:['Archive','Capture','Event Hubs Capture'],r:'Archive consumer'},
+lake:{x:1070,y:240,w:150,k:'db',aws:['Data lake','S3, Parquet','Amazon S3'],az:['Data lake','ADLS, Avro','Azure Data Lake Storage Gen2'],r:'Archive storage'},
+reco:{x:850,y:410,w:180,k:'svc',aws:['Recommendations','replays 7 days','recommendation job on Amazon EKS'],az:['Recommendations','replays 7 days','recommendation job on Azure Kubernetes Service'],r:'Replay consumer',n:'Resets its offsets to a week ago and reads forward.'},
+mon:{x:540,y:430,w:170,k:'svc',aws:['CloudWatch','consumer lag','Amazon CloudWatch'],az:['Azure Monitor','throughput','Azure Monitor'],r:'Monitoring'}},
+edges:{i1:{a:'ines',b:'ingest',t:'heartbeat',ly:-14},p1:{a:'ingest',b:'broker',t:'produce',ly:-14},
+d1:{a:'broker',b:'dash',t:'tail',lx:-10,ly:-12},a1:{a:'broker',b:'arch',t:'tail',ly:-12},a2:{a:'arch',b:'lake',t:'files',ly:-12},
+r1:{a:'broker',b:'reco',t:'from 7 days ago',lx:-20,ly:18},m1:{a:'broker',b:'mon',t:'metrics',lx:34}},
+steps:[{e:['i1'],t:'Ines presses play',d:'Her player sends a heartbeat every 10 seconds to the {ingest}: show, position and bitrate.',p:'beat'},
+{e:['p1'],t:'Append to a partition',d:{aws:'The API produces the event to topic playback on {broker}, keyed by Ines\'s user ID so her events stay in order in one partition. The leader appends it to its page cache, and followers in two other zones copy it before the write is acknowledged.',az:'The API produces the event over the Kafka protocol to {broker}, keyed by Ines\'s user ID so her events stay in order in one partition. Event Hubs stores it durably before acknowledging.'},p:'append'},
+{e:['d1'],t:'The dashboard reads the tail',d:{aws:'The {dash} job is a few milliseconds behind. Its fetch is served from the page cache with sendfile(): no disk read and no copy through the JVM.',az:'The {dash} job reads the newest events within seconds and updates the concurrent-viewers chart.'},p:'tail'},
+{e:['a1','a2'],t:'The archive batches it up',d:{aws:'{arch} reads the same events, converts them to Parquet and writes a file to {lake} every few minutes.',az:'{arch} writes the stream to {lake} as Avro files every few minutes, with no consumer code to run.'},p:'file'},
+{e:['r1'],t:'A model replays a week',d:{aws:'The recommendation job resets its consumer group to seven days ago and reads forward: long sequential reads, mostly from tiered storage, while the tail readers keep using the page cache.',az:'The recommendation job resets its consumer group to seven days ago and reads forward through the retained events.'},p:'replay'},
+{e:['m1'],t:'Watch the lag',d:'{mon} tracks how far behind each reader is. The dashboard should be seconds behind; the replay job can be hours behind without harm.',p:'lag'}],
+extra:[['Old segments','MSK tiered storage','Event Hubs retention (up to 7 days on Standard)','Keeps broker disks for recent data.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

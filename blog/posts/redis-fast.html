@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why is Redis so fast?</title>
+<meta name="description" content="The post's three reasons: RAM, IO multiplexing with a single-threaded loop, and efficient data structures, with a skip list explorer and a rate limiter on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.skl{display:grid;gap:3px;margin:6px 0 14px;font:500 13px var(--fm)}
+.skl span{height:34px;display:grid;place-items:center;border:1px solid var(--blue);background:var(--tint);color:var(--blue-deep)}
+.skl span.no{border-color:transparent;background:transparent;position:relative}
+.skl span.no::after{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dashed var(--rule-strong)}
+.skl span.hd{border:0;background:transparent;color:var(--muted)}
+.skl span.path{background:#E9FFEA;border-color:var(--green-deep)}
+.skl span.hit{background:var(--blue);color:#fff}
+</style>
+</head>
+<body data-root="../" data-post="redis-fast">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>39</span></nav>
+<h1>Why is Redis so fast?</h1>
+<p class="lead">The original post's diagram labels Redis with "100k QPS" and gives three main reasons for its speed. Redis is a RAM-based database, and RAM is at least 1,000 times faster than random disk access. It uses IO multiplexing with a single-threaded execution loop. And it stores data in several efficient low-level data structures. This page animates the event loop, puts numbers on the memory hierarchy, lets you search the post's skip list, and builds a rate limiter on AWS and Azure that depends on all three.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Skip list explorer</span><a class="chip" href="https://blog.bytebytego.com/p/why-is-redis-so-fast">Original post · Mar 1, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="ram"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Reason 1</p>
+<h2 id="ram-based" data-toc="RAM-based">RAM-based</h2>
+<p>Redis keeps the whole dataset in memory and reads it from there. Disk is used only for persistence (snapshots and the append-only file), in the background or with buffered writes, never on the path of a read.</p>
+<p>The post's diagram shows the memory hierarchy with typical access times. RAM sits at about 120 nanoseconds; an SSD at 50 to 150 microseconds; a hard disk at 1 to 10 milliseconds. Even the fastest SSD access is hundreds of times slower than RAM, and a disk seek is tens of thousands of times slower.</p>
+<p>The cost of this choice is capacity: the dataset must fit in memory (or be sharded across many machines), and memory costs far more per GB than disk.</p>
+</div>
+<div>
+<h3 style="margin-top:0">The post's latency ladder</h3>
+<div class="bars" id="lat-bars"></div>
+<p class="muted">Bars are on a log scale. Each step down the ladder is roughly 3 to 100 times slower than the one above.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="loop"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Reason 2</p>
+<h2 id="multiplexing" data-toc="IO multiplexing and one thread">IO multiplexing and a single-threaded loop</h2>
+<p>Thousands of clients can be connected at once. Instead of a thread per connection, Redis asks the operating system which sockets are ready, using epoll on Linux or kqueue on BSD and macOS. This is IO multiplexing: one call watches every socket.</p>
+<p>The ready events go to a single-threaded event loop, which puts them in a task queue; an event dispatcher hands each one to its processor (accept, read a command, write a reply). Each command runs to completion before the next starts.</p>
+<p>One thread means no locks, no context switches between threads, and no race conditions: every command is atomic by default. A command that takes 120 ns of memory work can be served far faster than any lock could be taken.</p>
+<p>The trade-off: one slow command blocks everyone. <code>KEYS *</code> on a million keys or a huge <code>SMEMBERS</code> stalls every other client for its duration. Use <code>SCAN</code> and keep values small.</p>
+</div>
+<div>
+<pre class="code"><span class="c"># the shape of Redis's main loop (simplified C-like pseudocode)</span>
+while (!stop) {
+    n = epoll_wait(epfd, events, MAX, timeout);  <span class="c"># which sockets are ready?</span>
+    for (i = 0; i &lt; n; i++) {
+        fd = events[i].fd;
+        if (fd == listen_fd) accept_client();
+        else if (events[i].mask &amp; READABLE)
+            read_and_run_commands(fd);           <span class="c"># run to completion</span>
+        else if (events[i].mask &amp; WRITABLE)
+            write_replies(fd);
+    }
+    run_timers();                                <span class="c"># expiry, cron jobs</span>
+}</pre>
+<div class="callout"><span class="label">"Single-threaded" since Redis 6</span><p>The diagram marks the IO multiplexing side as multi-threaded and the event loop as single-threaded. Since Redis 6, optional I/O threads can read from and write to sockets in parallel, but commands are still executed by one thread. Persistence, freeing large keys and some cleanup also run on background threads.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="structures"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Reason 3</p>
+<h2 id="data-structures" data-toc="Efficient data structures">Efficient low-level data structures</h2>
+<p class="lead">Each Redis type is stored with an encoding chosen for its size. Small values use compact, cache-friendly encodings; larger ones switch to structures with better complexity.</p>
+<table class="stack">
+<thead><tr><th>Type</th><th>Encodings in the post</th><th>Encodings in Redis 7</th><th>Why it is fast</th></tr></thead>
+<tbody>
+<tr><td><b>String</b></td><td>SDS</td><td>int, embstr, raw (all SDS)</td><td>Length stored in the header: O(1) length, binary safe</td></tr>
+<tr><td><b>List</b></td><td>LinkedList, ZipList</td><td>quicklist of listpacks</td><td>O(1) push and pop at both ends; compact nodes</td></tr>
+<tr><td><b>Hash</b></td><td>ZipList, HashTable</td><td>listpack, hashtable</td><td>Small hashes packed in one block; big ones O(1) lookups</td></tr>
+<tr><td><b>Set</b></td><td>IntSet, HashTable</td><td>intset, listpack, hashtable</td><td>Sets of integers stored as a sorted array</td></tr>
+<tr><td><b>Sorted set</b></td><td>ZipList, SkipList</td><td>listpack, or skiplist + hashtable</td><td>O(log n) rank and range queries; O(1) score lookup</td></tr>
+</tbody>
+</table>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3 style="margin-top:0">SDS: simple dynamic strings</h3>
+<p>The diagram shows an SDS holding "Redis": a header with <code>free 0</code> and <code>length 5</code>, then the bytes and a trailing <code>\0</code>. Its three notes:</p>
+<ol>
+<li>O(1) length queries: the length is stored, not counted as in a C string.</li>
+<li>Pre-allocated space: growing a string reserves extra room, so repeated appends don't reallocate every time.</li>
+<li>The <code>free</code> field records that spare space for future use.</li>
+</ol>
+</div>
+<div class="prose">
+<h3 style="margin-top:0">Skip list: layered indices</h3>
+<p>The sorted set's skip list in the diagram has a bottom level with every element (1, 2, 4, 6, 9, 13, 18, 25, 31) and index levels above it (1, 4, 9, 18, 31 and then 1, 9, 31). A search starts at the top, moves right while the next value is not too big, then drops a level. That gives O(log n) search with simple code, and range queries just walk the bottom level.</p>
+<p>The explorer below lets you try it.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="skiplist" data-toc="Skip list explorer">Skip list explorer</h2>
+<p class="lead">Start with the post's skip list. Search for a value and count the comparisons against a plain linked list. Insert random values: each new node is promoted to the next level with probability 1/2, as in Redis (which uses 1/4).</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Sorted set as a skip list</span><span id="k-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl"><label for="k-q" class="label">Find</label><input type="number" id="k-q" value="18" min="1" max="999" style="width:110px"><button type="button" class="tb pri" id="k-find">Search</button><button type="button" class="tb" id="k-ins">Insert 10 random</button><button type="button" class="tb" id="k-reset">Back to the post's list</button></div>
+<div id="k-grid" style="overflow-x:auto"></div>
+<div class="kv" id="k-kv"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A public API limits each key to 100 requests a minute, and checks the limit on every request: about 100,000 checks a second at peak. That only works because the check is one in-memory, single-threaded, atomic Redis operation. Kenji's app calls the API until it hits the limit. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Atomic without locks.</b> The token bucket is a short Lua script. Because commands run on one thread, the script runs as a unit, and two API servers can't both spend the last token.</li>
+<li><b>Sharded by key.</b> In cluster mode each key hashes to one of 16,384 slots (CRC16 of the key, mod 16384), and each shard owns a range of slots. One API key always lands on one shard, so its bucket never needs cross-shard coordination.</li>
+<li><b>Valkey or Redis.</b> After Redis changed its license in 2024, AWS and others backed Valkey, an open-source fork. ElastiCache offers both; the commands here are the same on either.</li>
+<li><b>Fail open or closed.</b> If the cache is unreachable, the API decides whether to let requests through or reject them. For a rate limiter, failing open for a few seconds is usually better than an outage.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Give the post's three reasons, then the limits each one brings.</p></div>
+<ol class="steps">
+<li><p>Memory: about 120 ns per access against 50–150 µs for SSD; data must fit in RAM.</p></li>
+<li><p>IO multiplexing: epoll watches thousands of sockets from one thread.</p></li>
+<li><p>Single-threaded execution: no locks, atomic commands, but slow commands block everyone.</p></li>
+<li><p>Encodings: SDS, listpack, intset, hashtable, skiplist chosen by size.</p></li>
+<li><p>Scaling out: cluster mode with 16,384 hash slots; replicas for reads and failover.</p></li>
+<li><p>Durability: RDB snapshots and AOF are optional and off the read path.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why doesn't a single thread make Redis slow?</summary><div><p>Each command is a few hundred nanoseconds of memory work, and the thread never waits on disk or locks. IO multiplexing keeps it fed with ready sockets, so one core can serve around 100,000 or more simple commands a second.</p></div></details>
+<details class="qa"><summary>A developer runs KEYS * on a production Redis with 50 million keys. What happens?</summary><div><p>The single thread walks all 50 million keys before doing anything else, so every other client waits. Use SCAN, which returns keys in small batches.</p></div></details>
+<details class="qa"><summary>What does SDS store that a C string doesn't, and why does it matter?</summary><div><p>The length and the free space. Length queries are O(1), strings can contain zero bytes, and appends reuse pre-allocated space instead of reallocating each time.</p></div></details>
+<details class="qa"><summary>Why does a sorted set use both a skip list and a hash table?</summary><div><p>The skip list keeps members ordered by score for O(log n) rank and range queries; the hash table maps a member to its score in O(1).</p></div></details>
+<details class="qa"><summary>Redis 6 added I/O threads. Is Redis multi-threaded now?</summary><div><p>Partly. Extra threads can read and write sockets, but commands still execute on one thread, so the atomicity of each command is unchanged.</p></div></details>
+<details class="qa"><summary>Two API servers check the same rate limit at once. Why can't both get the last token?</summary><div><p>The check and the decrement run inside one Lua script, and Redis runs scripts on its single command thread without interleaving. One request takes the token; the other sees zero.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/why-is-redis-so-fast">“Why is redis so fast?”</a> (Mar 1, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the explorer drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the event loop and the data it touches */
+Flow($('#f-main'),{w:1040,h:500,minw:800,label:'Why Redis is fast: IO multiplexing, a single-threaded event loop, and in-memory data structures',
+regions:[{x:20,y:30,w:500,h:330,t:'IO multiplexing'},{x:540,y:30,w:480,h:330,t:'Single thread'},{x:540,y:380,w:480,h:100,t:'RAM',fill:1}],
+nodes:{s1:{x:110,y:110,w:130,t:'Socket 1',s:'client A'},s2:{x:110,y:200,w:130,t:'Socket 2',s:'client B'},s3:{x:110,y:290,w:130,t:'Socket 3',s:'client C'},
+mux:{x:360,y:200,w:190,h:90,t:'IO multiplexer',s:'epoll: 2, 3, 1 ready'},
+loop:{x:640,y:110,w:150,t:'Event loop',s:'one thread'},tq:{x:640,y:280,w:150,k:'queue',t:'Task queue',s:''},
+disp:{x:890,y:110,w:170,t:'Event dispatcher',s:''},proc:{x:890,y:280,w:170,k:'svc',t:'Event processors',s:'run command'},
+ram:{x:780,y:430,w:300,h:56,k:'db',t:'Data in RAM',s:'SDS · listpack · hashtable · skiplist'}},
+edges:{i1:{a:'s1',b:'mux'},i2:{a:'s2',b:'mux',t:'commands',ly:-12},i3:{a:'s3',b:'mux'},m1:{a:'mux',b:'loop',t:'ready events',ly:-14},
+l1:{a:'loop',b:'tq',lx:-30},t1:{a:'tq',b:'disp',t:'next task',lx:-40,ly:-12},d1:{a:'disp',b:'proc'},p1:{a:'proc',b:'ram',t:'~120 ns',lx:44},
+r1:{a:'proc',b:'mux',via:[[890,345],[360,345]],bp:[360,246],t:'reply',lx:0,ly:-10}},
+steps:[{e:['i1','i2','i3'],t:'Thousands of clients, three shown',d:'Three clients send commands on three sockets. Redis doesn\'t start a thread for each connection.',p:'SET'},
+{e:['m1'],t:'IO multiplexing',d:'One epoll call returns every socket that has data ready: here 2, 3 and 1. Sockets with nothing to say cost nothing.',p:'ready'},
+{e:['l1'],t:'One thread, one queue',d:'The event loop, a single thread, turns ready sockets into tasks in order.',p:'task'},
+{e:['t1','d1'],t:'Dispatch',d:'The dispatcher picks the handler for each task: accept a connection, read and run a command, or write a reply.',p:'GET'},
+{e:['p1'],t:'Run against RAM',d:'The command reads or changes data in memory, about 120 ns per access in the post\'s ladder, through an encoding chosen for the value\'s size.',p:'120 ns'},
+{e:['r1'],t:'Reply, then the next command',d:'The reply is written back and the loop moves on. With no locks and no waits on disk, one thread handles around 100,000 commands a second.',p:'+OK'}],
+cap:'The post\'s second panel, connected to the first and third: memory and data structures.'});
+
+/* latency ladder */
+{
+const L=[['Register',0.3],['L1 cache',0.9],['L2 cache',2.8],['L3 cache',12.9],['RAM',120],['SSD',100000],['HDD',5000000]];
+const f=ns=>ns<1000?ns+' ns':ns<1e6?(ns/1000)+' µs':(ns/1e6)+' ms';
+const lg=v=>Math.log10(v*10);const mx=lg(5000000);
+$('#lat-bars').innerHTML=L.map(([n,v])=>`<div class="row"><span>${n}</span><span class="tr"><span class="fill ${n==='RAM'?'g':''}" style="width:${Math.max(3,lg(v)/mx*100)}%"></span></span><span class="v">${n==='SSD'?'50–150 µs':n==='HDD'?'1–10 ms':f(v)}</span></div>`).join('');
+}
+
+/* skip list explorer */
+{
+const POST=[[1,3],[2,1],[4,2],[6,1],[9,3],[13,1],[18,2],[25,1],[31,3]];
+let list=POST.map(([v,l])=>({v,l})),seed=5;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
+function search(t){const L=Math.max(...list.map(n=>n.l));let pos=-1,cmp=0;const path=[];
+  for(let lv=L;lv>=1;lv--){while(true){let nx=pos+1;while(nx<list.length&&list[nx].l<lv)nx++;
+      if(nx<list.length){cmp++;path.push([nx,lv]);if(list[nx].v<t){pos=nx;continue}}break}}
+  const idx=list.findIndex(n=>n.v===t);return{found:idx>=0,idx,cmp,path,lin:idx>=0?idx+1:list.filter(n=>n.v<t).length+1}}
+function draw(res){const L=Math.max(...list.map(n=>n.l)),on=new Set((res?res.path:[]).map(([i,l])=>i+':'+l));
+  let h=`<div class="skl" style="grid-template-columns:44px repeat(${list.length},40px)">`;
+  for(let lv=L;lv>=1;lv--){h+=`<span class="hd">L${lv}</span>`;list.forEach((n,i)=>{const has=n.l>=lv,cls=!has?'no':(res&&res.found&&i===res.idx?'hit':on.has(i+':'+lv)?'path':'');h+=`<span class="${cls}">${has?n.v:''}</span>`})}
+  $('#k-grid').innerHTML=h+'</div>';
+  if(res){$('#k-kv').innerHTML=[[res.found?'found':'not found','Result'],[res.cmp,'Skip list comparisons'],[res.lin,'Linked list comparisons'],[list.length,'Elements']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+    const st=$('#k-st');st.className='st '+(res.found?'ok':'wait');st.textContent=res.found?`Found in ${res.cmp} comparisons`:'Not in the set'}}
+const go=()=>draw(search(+$('#k-q').value));
+$('#k-find').addEventListener('click',go);$('#k-q').addEventListener('change',go);
+$('#k-ins').addEventListener('click',()=>{for(let k=0;k<10;k++){let v;do{v=1+Math.floor(rnd()*400)}while(list.some(n=>n.v===v));let l=1;while(rnd()<0.5&&l<6)l++;list.push({v,l})}list.sort((a,b)=>a.v-b.v);go()});
+$('#k-reset').addEventListener('click',()=>{list=POST.map(([v,l])=>({v,l}));$('#k-q').value=18;go()});
+go();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:480,minw:900,label:{aws:'API rate limiter on AWS backed by ElastiCache',az:'API rate limiter on Azure backed by Azure Managed Redis'},
+nodes:{kenji:{x:70,y:200,k:'user',any:['Kenji\'s app','API client']},
+lb:{x:300,y:200,w:170,k:'svc',aws:['ALB','HTTPS','Application Load Balancer'],az:['Application Gateway','HTTPS','Azure Application Gateway'],r:'Entry',n:'Terminates TLS.'},
+api:{x:530,y:200,w:170,k:'svc',aws:['API pods','EKS','Amazon EKS'],az:['API pods','AKS','Azure Kubernetes Service'],r:'API',n:'Calls the limiter before any other work.'},
+c1:{x:800,y:90,w:170,k:'db',aws:['Shard 1','slots 0-5460','ElastiCache for Valkey, cluster mode (shard 1 of 3)'],az:['Shard 1','slots 0-5460','Azure Managed Redis, clustered (shard 1 of 3)'],r:'Cache shards',n:'Each shard has a replica in another zone.'},
+c2:{x:800,y:200,w:170,k:'db',aws:['Shard 2','slots 5461-10922','ElastiCache shard 2'],az:['Shard 2','slots 5461-10922','Azure Managed Redis shard 2']},
+c3:{x:800,y:310,w:170,k:'db',aws:['Shard 3','slots 10923-16383','ElastiCache shard 3'],az:['Shard 3','slots 10923-16383','Azure Managed Redis shard 3']},
+svc:{x:530,y:400,w:180,k:'svc',aws:['Backend','Aurora · S3','Backend services (Aurora, S3)'],az:['Backend','SQL · Blob','Backend services (Azure SQL, Blob Storage)'],r:'Backend',n:'Only reached if the limiter says yes.'},
+mon:{x:1015,y:200,w:150,k:'svc',aws:['CloudWatch','latency, 429s','Amazon CloudWatch'],az:['Azure Monitor','latency, 429s','Azure Monitor'],r:'Monitoring',n:'Alerts if p99 of the check passes 2 ms.'}},
+edges:{k1:{a:'kenji',b:'lb',t:'GET /v1/quotes',ly:-14},l1:{a:'lb',b:'api'},q2:{a:'api',b:'c2',t:'EVALSHA bucket',ly:-12},q1:{a:'api',b:'c1'},q3:{a:'api',b:'c3'},
+s1:{a:'api',b:'svc',t:'allowed',lx:40},m1:{a:'c2',b:'mon',t:'metrics',ly:-12}},
+steps:[{e:['k1','l1'],t:'A request arrives',d:'Kenji\'s app calls GET /v1/quotes with its API key. {lb} passes the request to the {api}.',p:'GET'},
+{e:['q2'],t:'Find the shard',d:'The limiter key is rl:{key_kenji}. The client library hashes the part in braces with CRC16, mod 16,384, gets slot 10,770, and sends the command to shard 2, which owns that slot.',p:'slot 10770'},
+{e:['q2','-q2'],t:'One atomic check',d:'A Lua token-bucket script reads the bucket, refills it for the time passed, takes a token and saves it, all in one step on the shard\'s single command thread. It returns in well under a millisecond.',p:'tokens: 41'},
+{e:['s1','-s1','-l1','-k1'],t:'Allowed: do the real work',d:'With tokens left, the request reaches the {svc}. The limiter added less than a millisecond.',p:'200'},
+{e:['k1','l1','q2','-q2','-l1','-k1'],t:'The 101st request in a minute',d:'The bucket is empty, so the API answers 429 Too Many Requests with a Retry-After header. The backend never sees the request.',p:'429'},
+{e:['m1'],t:'Watch the limiter',d:'{mon} tracks the check\'s latency and the rate of 429s per key, so a misbehaving client or a slow shard shows up quickly.',p:'p99'}],
+extra:[['Persistence','Off for the limiter; buckets rebuild themselves within a minute','Off for the limiter','Speed comes from never waiting on disk.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

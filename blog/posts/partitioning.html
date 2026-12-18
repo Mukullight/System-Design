@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vertical and horizontal partitioning</title>
+<meta name="description" content="The post's User table split by columns and by rows: range and hash routing, benefits and drawbacks, adding shards, a sharding lab, and an AWS and Azure build.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="partitioning">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>46</span></nav>
+<h1>Vertical and horizontal partitioning</h1>
+<p class="lead">Large applications divide data into partitions that can be reached separately. The original post compares the two typical strategies. Vertical partitioning moves some columns to new tables: the same rows, fewer columns. Horizontal partitioning, usually called sharding, splits a table into smaller tables in separate data stores: the same columns, fewer rows. The post then looks closer at sharding: the routing algorithm, its benefits and its drawbacks. This page follows it with the post's four-user example, then adds resharding, a lab, and a build on AWS and Azure.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Sharding lab</span><a class="chip" href="https://blog.bytebytego.com/p/vertical-partitioning-vs-horizontal">Original post · Feb 23, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="two"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Two strategies</p>
+<h2 id="vertical-horizontal" data-toc="Columns or rows">Split by columns, or split by rows</h2>
+<p class="lead">The post's example is a User table with five columns and four users: Bob (1), Alice (2), Ted (3) and Lisa (4).</p>
+<div class="cols">
+<div class="card"><span class="label">Vertical · fewer columns</span><h3 style="margin-top:0">Vertical partitioning</h3>
+<p>Some columns move to a new table. Each table keeps all four rows but fewer columns. In the post, User Table keeps UserID, Name and Status; User Extension Table gets UserID, Desc and Photo.</p>
+<table class="stack"><thead><tr><th>User Table</th><th>User Extension Table</th></tr></thead><tbody>
+<tr><td>UserID, Name, Status</td><td>UserID, Desc, Photo</td></tr>
+<tr><td>1 Bob · 2 Alice · 3 Ted · 4 Lisa</td><td>1 · 2 · 3 · 4</td></tr></tbody></table>
+<p>Why do it: the columns most queries need stay in a small, hot table, while large or rarely used columns (long descriptions, photos) live elsewhere. Splitting a database by feature, such as moving all billing tables to their own database, is the same idea at a larger scale.</p></div>
+<div class="card"><span class="label">Horizontal · fewer rows</span><h3 style="margin-top:0">Horizontal partitioning (sharding)</h3>
+<p>The table is divided into smaller tables, each in a separate data store, with the same columns and fewer rows. The post shows two routing algorithms on the same four users:</p>
+<table class="stack"><thead><tr><th>Algorithm</th><th>Shard 1</th><th>Shard 2</th></tr></thead><tbody>
+<tr><td><b>Range</b> on UserID</td><td>1 Bob, 2 Alice</td><td>3 Ted, 4 Lisa</td></tr>
+<tr><td><b>Hash</b>: UserID mod 2</td><td>1 Bob, 3 Ted</td><td>2 Alice, 4 Lisa</td></tr></tbody></table>
+<p>The post notes that horizontal partitioning is the widely used one, so the rest of the page is mostly about it.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="routing"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Routing</p>
+<h2 id="routing-h" data-toc="The routing algorithm">The routing algorithm</h2>
+<p>The routing algorithm decides which shard stores each row, and so which shard a query must go to.</p>
+<p><b>Range-based sharding</b> uses an ordered column, such as an integer, a long or a timestamp, and gives each shard a range. Range queries ("users 1 to 100", "orders from March") go to one shard. But if new rows always get the highest IDs or the newest timestamps, all new writes land on the last shard.</p>
+<p><b>Hash-based sharding</b> applies a hash function to one or more columns. The post uses UserID mod 2. Rows spread evenly, and a lookup by user ID still goes to one shard. A range query has to ask every shard.</p>
+<p>A third option, a <b>directory</b>, keeps a lookup table from key (or key range) to shard. It is the most flexible, since any key can move, at the cost of one more lookup and one more thing to keep available.</p>
+</div>
+<div>
+<h3 style="margin-top:0">Benefits and drawbacks from the post</h3>
+<table class="stack">
+<thead><tr><th></th><th>What the post says</th><th>In practice</th></tr></thead>
+<tbody>
+<tr><td><b>Benefit</b></td><td>Facilitates horizontal scaling: add machines to spread the load</td><td>Writes scale too, not only reads as with replicas.</td></tr>
+<tr><td><b>Benefit</b></td><td>Shorter response time: queries go over fewer rows</td><td>Smaller indexes fit in memory on each shard.</td></tr>
+<tr><td><b>Drawback</b></td><td>ORDER BY is more complicated: fetch from shards and sort in application code</td><td>Same for joins, GROUP BY and pagination across shards.</td></tr>
+<tr><td><b>Drawback</b></td><td>Uneven distribution: some shards hold more data than others (a hotspot)</td><td>Load skew matters as much as size skew: one celebrity user can overload a shard.</td></tr>
+</tbody>
+</table>
+<pre class="code"><span class="c"># the post's hash routing, in code</span>
+SHARDS = ["users-1", "users-2"]
+def shard_for(user_id):
+    return SHARDS[(user_id - 1) % 2]   <span class="c"># 1, 3 -&gt; users-1</span>
+                                       <span class="c"># 2, 4 -&gt; users-2</span></pre>
+<p class="muted">The post writes UserID mod 2; shifting by one keeps its numbering, with users 1 and 3 on shard 1.</p>
+</div>
+</div></section>
+
+<section class="sec" id="reshard"><div class="in">
+<p class="eyebrow"><span class="tri"></span>What the post leaves out</p>
+<h2 id="resharding" data-toc="Adding a shard">Adding a shard</h2>
+<p class="lead">Sooner or later two shards aren't enough. How many rows have to move depends on the routing algorithm.</p>
+<div class="cols3">
+<div class="card"><span class="label">Range</span><h4>Split one range</h4><p>Split the busiest range in two and move half of its rows to the new shard. Only that shard's rows move. Systems such as HBase, Bigtable and CockroachDB split ranges automatically.</p></div>
+<div class="card"><span class="label">Hash mod N</span><h4>Almost everything moves</h4><p>Going from mod 2 to mod 3 changes the shard of most rows: with N shards becoming N + 1, about N/(N + 1) of rows move. That is why plain mod N is rarely used for data that grows.</p></div>
+<div class="card"><span class="label">Consistent hashing</span><h4>About 1/(N + 1) moves</h4><p>Keys and shards are placed on a hash ring; each key belongs to the next shard on the ring. A new shard takes over only the keys next to it. DynamoDB and Cassandra are built on this idea.</p></div>
+</div>
+<div class="callout"><span class="label">Pick the shard key carefully</span><p>The shard key decides everything above. A good one appears in most queries, has many distinct values, and spreads load evenly. User ID is a common choice for user data; tenant ID for a SaaS product, with very large tenants given their own shard.</p></div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Sharding lab">Sharding lab</h2>
+<p class="lead">10,000 users, numbered in signup order, where newer users are more active. Pick a routing algorithm and a number of shards, then add a shard and see how many rows move and where the load ends up.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">10,000 users · load grows with UserID</span><span id="h-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="h-alg"><span class="label">Routing</span><button type="button" class="tb" data-a="range" aria-pressed="false">Range on UserID</button><button type="button" class="tb" data-a="mod" aria-pressed="true">Hash mod N</button><button type="button" class="tb" data-a="ring" aria-pressed="false">Consistent hashing</button></div>
+<label class="rng" for="h-n">Shards <b id="h-nv"></b><input type="range" id="h-n" min="2" max="8" value="2"></label>
+<div class="ctl"><button type="button" class="tb pri" id="h-add">Add a shard</button><button type="button" class="tb" id="h-q1">Query: WHERE user_id = 3</button><button type="button" class="tb" id="h-q2">Query: ORDER BY signup LIMIT 10</button></div>
+<div class="kv" id="h-kv"></div>
+<div class="bars" id="h-bars"></div>
+<div class="log" id="h-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A social app uses both strategies from the post. The user table is split vertically: core columns stay in the database, photos move to object storage. The orders table is sharded horizontally by user ID across four databases. Omar signs up, uploads a photo and places an order; an admin then lists the newest users. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The router is a small library.</b> It reads the shard map from configuration and hashes the user ID. Every service uses the same library, so all of them agree on where a row lives.</li>
+<li><b>Managed sharding exists.</b> Aurora PostgreSQL Limitless Database on AWS, and Cosmos DB with a partition key on Azure, do the routing and rebalancing for you. DynamoDB partitions by the hash of the partition key automatically.</li>
+<li><b>Reports don't fan out.</b> Change data capture copies every shard into a warehouse, where cross-shard ORDER BY and joins are cheap. The admin page's fan-out query is fine only because it reads ten rows.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Say which kind of partitioning, then the shard key, then what happens when you add a shard.</p></div>
+<ol class="steps">
+<li><p>Vertical: move columns out; same rows, fewer columns.</p></li>
+<li><p>Horizontal: move rows out; same columns, fewer rows, separate stores.</p></li>
+<li><p>Routing: range, hash or directory, and the queries each makes cheap.</p></li>
+<li><p>Shard key: in most queries, many distinct values, even load.</p></li>
+<li><p>Cross-shard work: ORDER BY, joins and transactions need extra code.</p></li>
+<li><p>Growth: consistent hashing or range splits, not hash mod N.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>In the post's example, which shard holds Ted with range sharding, and which with hash sharding?</summary><div><p>Range: shard 2, which holds user IDs 3 and 4. Hash with UserID mod 2: shard 1, with user IDs 1 and 3.</p></div></details>
+<details class="qa"><summary>Your users table has a large "bio" column that only the profile page reads. Which strategy helps, and how?</summary><div><p>Vertical partitioning: move bio (and other large, rarely used columns) to an extension table keyed by user ID. The main table gets smaller and faster for every other query.</p></div></details>
+<details class="qa"><summary>Orders are range-sharded by order ID, which grows over time. What goes wrong?</summary><div><p>Every new order goes to the shard with the highest range, so one shard takes all the writes: the hotspot the post warns about. Hash on the order ID or user ID instead, or shard by a key that isn't time-ordered.</p></div></details>
+<details class="qa"><summary>How do you return the 10 newest users across 4 hash shards?</summary><div><p>Ask each shard for its 10 newest, then merge and sort the 40 rows in the application and keep the top 10. This is the extra ORDER BY work the post mentions.</p></div></details>
+<details class="qa"><summary>Going from 4 to 5 shards with hash mod N, about how many rows move? With consistent hashing?</summary><div><p>About 4/5, or 80%, with mod N. About 1/5, or 20%, with consistent hashing.</p></div></details>
+<details class="qa"><summary>How is sharding different from read replicas?</summary><div><p>Replicas copy all the data to more servers and scale reads only. Sharding splits the data, so each server holds part of it and writes scale too.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/vertical-partitioning-vs-horizontal">“Vertical partitioning vs horizontal partitioning”</a> (Feb 23, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the lab drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's four-user example */
+Flow($('#f-main'),{w:1000,h:500,minw:760,label:'The post\'s User table, split vertically and horizontally',
+regions:[{x:470,y:18,w:510,h:130,t:'Vertical partition'},{x:470,y:178,w:510,h:130,t:'Horizontal partition: hash (UserID mod 2)'},{x:470,y:338,w:510,h:130,t:'Horizontal partition: range'}],
+nodes:{app:{x:80,y:250,w:120,k:'app',t:'App',s:'queries'},
+src:{x:310,y:250,w:220,h:72,k:'db',t:'User table',s:'1 Bob · 2 Alice · 3 Ted · 4 Lisa'},
+v1:{x:600,y:90,w:220,t:'User table',s:'UserID, Name, Status'},v2:{x:850,y:90,w:220,t:'User extension table',s:'UserID, Desc, Photo'},
+h1:{x:600,y:254,w:220,h:56,k:'db',t:'Shard 1',s:'1 Bob · 3 Ted'},h2:{x:850,y:254,w:220,h:56,k:'db',t:'Shard 2',s:'2 Alice · 4 Lisa'},
+r1:{x:600,y:414,w:220,h:56,k:'db',t:'Shard 1',s:'1 Bob · 2 Alice'},r2:{x:850,y:414,w:220,h:56,k:'db',t:'Shard 2',s:'3 Ted · 4 Lisa'}},
+edges:{q:{a:'app',b:'src',t:'SQL',ly:-12},ev1:{a:'src',b:'v1'},ev2:{a:'src',b:'v2',via:[[470,50],[850,50]],bp:[850,66]},eh1:{a:'src',b:'h1'},eh2:{a:'src',b:'h2',via:[[470,210],[850,210]],bp:[850,225]},er1:{a:'src',b:'r1'},er2:{a:'src',b:'r2',via:[[470,370],[850,370]],bp:[850,385]}},
+steps:[{e:['q'],t:'One table',d:'The post\'s User table has five columns (UserID, Name, Status, Desc, Photo) and four users. Every query reads the same table on one server.',p:'SELECT'},
+{e:['ev1','ev2'],t:'Vertical: move columns',d:'Desc and Photo move to a User Extension Table. Both tables keep all four rows; each has fewer columns. The main table becomes small and hot.',p:'columns'},
+{e:['eh1','eh2'],t:'Horizontal, hash based',d:'UserID mod 2 decides the shard: users 1 and 3 go to shard 1, users 2 and 4 to shard 2. Same columns, fewer rows, separate data stores.',p:'mod 2'},
+{e:['er1','er2'],t:'Horizontal, range based',d:'Ranges of UserID decide the shard: users 1 and 2 go to shard 1, users 3 and 4 to shard 2.',p:'1-2 | 3-4'},
+{e:['q','eh1'],t:'Lookup by key: one shard',d:'WHERE UserID = 3 goes only to shard 1 under hash routing (3 mod 2), and to shard 2 under range routing. Each shard has fewer rows to search.',p:'id = 3'},
+{e:['q','eh1','eh2'],t:'ORDER BY: every shard',d:'ORDER BY Name has to read from both shards and sort in application code, the first drawback the post lists. The second is uneven distribution: a hotspot.',p:'sort'}],
+cap:'Vertical: same rows, fewer columns. Horizontal: same columns, fewer rows.'});
+
+/* sharding lab */
+{
+const U=10000,w=id=>1+6*Math.pow(id/U,6);
+let alg='mod',n=2,ranges=[],assign=new Int8Array(U+1),lastMoved=null;
+const mix=x=>{x=Math.imul(x^x>>>16,0x45d9f3b);x=Math.imul(x^x>>>16,0x45d9f3b);return (x^x>>>16)>>>0};
+let ring=[];
+function buildRing(){ring=[];for(let s=0;s<n;s++)for(let v=0;v<64;v++)ring.push([mix(s*1000+v+7),s]);ring.sort((a,b)=>a[0]-b[0])}
+function ringOwner(id){const h=mix(id*2654435761>>>0);let lo=0,hi=ring.length;while(lo<hi){const m=(lo+hi)>>1;if(ring[m][0]<h)lo=m+1;else hi=m}return ring[lo%ring.length][1]}
+function equalRanges(){ranges=[];for(let s=0;s<n;s++)ranges.push({lo:Math.floor(s*U/n)+1,hi:Math.floor((s+1)*U/n),s})}
+function compute(){const a=new Int8Array(U+1);if(alg==='ring')buildRing();
+  for(let id=1;id<=U;id++){a[id]=alg==='mod'?(id-1)%n:alg==='ring'?ringOwner(id):ranges.find(r=>id>=r.lo&&id<=r.hi).s}return a}
+function stats(){const rows=new Array(n).fill(0),load=new Array(n).fill(0);for(let id=1;id<=U;id++){rows[assign[id]]++;load[assign[id]]+=w(id)}return{rows,load}}
+const log=h=>{const l=$('#h-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+function draw(){const {rows,load}=stats(),tl=load.reduce((a,b)=>a+b,0),avg=tl/n,mx=Math.max(...load),hot=load.indexOf(mx);
+  $('#h-nv').textContent=n;
+  $('#h-kv').innerHTML=[[n,'Shards'],[lastMoved==null?'·':lastMoved.toLocaleString('en-US')+' ('+(lastMoved/U*100).toFixed(0)+'%)','Rows moved by the last added shard'],[(mx/avg).toFixed(2)+'×','Busiest shard load vs average'],['Shard '+(hot+1),'Hottest shard']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#h-bars').innerHTML=rows.map((r,i)=>`<div class="row"><span>Shard ${i+1} · ${r.toLocaleString('en-US')} rows</span><span class="tr"><span class="fill ${i===hot&&mx/avg>1.3?'':'g'}" style="width:${load[i]/mx*100}%"></span></span><span class="v">${(load[i]/tl*100).toFixed(0)}% load</span></div>`).join('');
+  const st=$('#h-st');if(mx/avg>1.5){st.className='st bad';st.textContent='Hotspot on shard '+(hot+1)}else if(mx/avg>1.15){st.className='st wait';st.textContent='Uneven load'}else{st.className='st ok';st.textContent='Load is even'}}
+function reset(){n=+$('#h-n').value;equalRanges();assign=compute();lastMoved=null;draw()}
+$('#h-alg').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;alg=b.dataset.a;$$('#h-alg [data-a]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));reset();$('#h-log').innerHTML='';log(`<span class="b">${b.textContent}</span>, ${n} shards`)});
+$('#h-n').addEventListener('input',()=>{reset();log(`<span class="d">reset to ${n} equal shards</span>`)});
+$('#h-add').addEventListener('click',()=>{if(n>=8){log('<span class="y">8 shards is the limit of this lab</span>');return}
+  const old=assign,{load}=stats();
+  if(alg==='range'){const hot=load.indexOf(Math.max(...load)),r=ranges.find(x=>x.s===hot),mid=Math.floor((r.lo+r.hi)/2);ranges.push({lo:mid+1,hi:r.hi,s:n});r.hi=mid}
+  n++;$('#h-n').value=n;assign=compute();let m=0;for(let id=1;id<=U;id++)if(old[id]!==assign[id])m++;lastMoved=m;
+  log(`added shard ${n}: <span class="${m/U>0.5?'r':'g'}">${m.toLocaleString('en-US')} rows moved</span> (${(m/U*100).toFixed(0)}%)`+(alg==='range'?', the hottest range was split':''));draw()});
+$('#h-q1').addEventListener('click',()=>log(`WHERE user_id = 3 -&gt; shard ${assign[3]+1}. <span class="g">One shard asked.</span>`));
+$('#h-q2').addEventListener('click',()=>{if(alg==='range'){const s=assign[U];log(`ORDER BY signup DESC LIMIT 10 -&gt; newest IDs are all in shard ${s+1}. <span class="g">One shard asked</span>, but it is also the busiest.`)}
+  else log(`ORDER BY signup DESC LIMIT 10 -&gt; <span class="y">all ${n} shards asked</span>, ${n*10} rows merged and sorted in the app.`)});
+reset();log('<span class="b">Hash mod N</span>, 2 shards. Users 1, 3, 5 ... on shard 1; 2, 4, 6 ... on shard 2.');
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'Social app on AWS with vertical and horizontal partitioning',az:'Social app on Azure with vertical and horizontal partitioning'},
+nodes:{omar:{x:70,y:110,k:'user',any:['Omar','user']},admin:{x:70,y:430,k:'user',any:['Admin','support team']},
+api:{x:280,y:270,w:190,k:'svc',aws:['App API','ECS on Fargate','Amazon ECS on AWS Fargate'],az:['App API','Container Apps','Azure Container Apps'],r:'Application',n:'Uses the shard router library.'},
+cfg:{x:280,y:450,w:190,k:'doc',aws:['AppConfig','shard map','AWS AppConfig'],az:['App Configuration','shard map','Azure App Configuration'],r:'Shard map',n:'user_id hash -> shard, versioned.'},
+users:{x:650,y:90,w:220,k:'db',aws:['Aurora PostgreSQL','users (core columns)','Amazon Aurora PostgreSQL (users database)'],az:['PostgreSQL flexible','users (core columns)','Azure Database for PostgreSQL flexible server (users database)'],r:'Vertical: core columns',n:'id, name, status, photo_key.'},
+photo:{x:930,y:90,w:200,k:'db',aws:['S3','profile-photos','Amazon S3 (profile-photos bucket)'],az:['Blob Storage','profile-photos','Azure Blob Storage (profile-photos container)'],r:'Vertical: large columns',n:'Photos moved out of the table.'},
+s1:{x:650,y:220,w:200,h:56,k:'db',aws:['RDS PostgreSQL','orders-1','Amazon RDS for PostgreSQL (orders shard 1 of 4)'],az:['PostgreSQL','orders-1','Azure Database for PostgreSQL (orders shard 1 of 4)'],r:'Horizontal: order shards',n:'Same schema on all four.'},
+s2:{x:650,y:295,w:200,h:56,k:'db',aws:['RDS PostgreSQL','orders-2','RDS for PostgreSQL'],az:['PostgreSQL','orders-2','Azure Database for PostgreSQL']},
+s3:{x:650,y:370,w:200,h:56,k:'db',aws:['RDS PostgreSQL','orders-3','RDS for PostgreSQL'],az:['PostgreSQL','orders-3','Azure Database for PostgreSQL']},
+s4:{x:650,y:445,w:200,h:56,k:'db',aws:['RDS PostgreSQL','orders-4','RDS for PostgreSQL'],az:['PostgreSQL','orders-4','Azure Database for PostgreSQL']},
+wh:{x:950,y:370,w:220,k:'db',aws:['Redshift','all orders, via CDC','Amazon Redshift (zero-ETL or DMS CDC)'],az:['Fabric warehouse','all orders, via CDC','Microsoft Fabric (mirroring)'],r:'Analytics',n:'Cross-shard reports run here.'}},
+edges:{o1:{a:'omar',b:'api',t:'sign up · order',lx:-10,ly:-8},u1:{a:'api',b:'users',t:'INSERT user',lx:-20,ly:-8},p1:{a:'api',b:'photo',t:'PUT photo',lx:40,ly:-6},
+c1:{a:'api',b:'cfg',t:'load map',lx:44},q1:{a:'api',b:'s3',t:'hash -> 3',ly:10},q2:{a:'api',b:'s1'},q4:{a:'api',b:'s2'},ad:{a:'admin',b:'api',t:'newest users',ly:12},cd:{a:'s3',b:'wh',t:'CDC, all shards',ly:-12}},
+steps:[{e:['c1'],t:'Load the shard map',d:'At startup the {api} loads the shard map from {cfg}: four order shards, chosen by a hash of user_id.',p:'map'},
+{e:['o1','u1'],t:'Sign up: the core columns',d:'Omar signs up. His id, name and status go into the users table in {users}. That table holds only the small, frequently read columns.',p:'INSERT'},
+{e:['p1'],t:'Vertical split: the photo goes elsewhere',d:'His profile photo goes to {photo}, and the users row stores only its key. Large columns no longer slow down every query on users.',p:'PUT'},
+{e:['o1','q1'],t:'Horizontal split: route the order',d:'Omar places an order. The router hashes his user_id, gets shard 3, and writes the order there. All of Omar\'s orders live on one shard.',p:'INSERT'},
+{e:['q1','-q1'],t:'His order history: one shard',d:'"My orders" is a query by user_id, so it reads only shard 3, which holds a quarter of all orders.',p:'id = 412'},
+{e:['ad','q2','q4','q1'],t:'Admin: newest orders on all shards',d:'The support page asks each shard for its 10 newest orders and merges 40 rows in the API, the ORDER BY drawback from the post.',p:'LIMIT 10'},
+{e:['cd'],t:'Reports from the warehouse',d:'Change data capture copies every shard into {wh}, where joins and ORDER BY across all orders are ordinary queries.',p:'CDC'}],
+extra:[['Managed alternative','Aurora PostgreSQL Limitless Database; DynamoDB partitions by key automatically','Cosmos DB partitions by the partition key automatically','The service routes and rebalances; you still choose the key.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

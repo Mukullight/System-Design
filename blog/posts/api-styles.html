@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOAP vs REST vs GraphQL vs RPC</title>
+<meta name="description" content="Thirty years of API styles, the post's comparison of SOAP, REST, GraphQL and RPC, the same request in each, and when to use which.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="api-styles">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>27</span></nav>
+<h1>SOAP vs REST vs GraphQL vs RPC</h1>
+<p class="lead">Over time, different API architectural styles have been released, each with its own way of standardizing data exchange. The original post combines diagrams by AltexSoft into two parts: a timeline from CORBA in 1991 to gRPC in 2016, and a comparison of four styles by how they are organized, their formats, learning curve, community and use cases. This page asks one question of all four: how does a phone get a user's name and latest orders? It animates each style answering it, measures round trips and bytes in a simulator, and builds a bank's APIs on AWS and Azure that use all four styles, each in the place the post's use cases suggest.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Same screen, four APIs</span><a class="chip" href="https://blog.bytebytego.com/p/soap-vs-rest-vs-graphql-vs-rpc">Original post · Mar 22, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="timeline"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The timeline</p>
+<h2 id="history" data-toc="Thirty years of API styles">Thirty years of API styles</h2>
+<p class="lead">The post's timeline has nine entries. The four styles it compares are marked in blue; the others are their ancestors and relatives.</p>
+<div id="tl" style="overflow-x:auto"></div>
+<table class="stack" style="margin-top:18px">
+<thead><tr><th>Year</th><th>Name</th><th>What it was</th></tr></thead>
+<tbody>
+<tr><td><b>1991</b></td><td>CORBA</td><td>Common Object Request Broker Architecture: call methods on objects in other processes and languages, described in an interface definition language (IDL).</td></tr>
+<tr><td><b>1993</b></td><td>RDA</td><td>Remote Database Access, an ISO standard for running queries on a database across a network.</td></tr>
+<tr><td><b>1998</b></td><td>XML-RPC</td><td>A procedure call encoded as XML and sent over HTTP. Small and simple.</td></tr>
+<tr><td><b>1999</b></td><td>SOAP</td><td>Grew out of XML-RPC: XML messages in an envelope, contracts in WSDL, and WS-* standards for security and reliability.</td></tr>
+<tr><td><b>2000</b></td><td>REST</td><td>Described in Roy Fielding's doctoral dissertation: resources, a uniform interface and statelessness, built on how the web already worked.</td></tr>
+<tr><td><b>2005</b></td><td>JSON-RPC</td><td>XML-RPC's idea with JSON instead of XML.</td></tr>
+<tr><td><b>2007</b></td><td>OData</td><td>REST with a standard query language in the URL: <code>$filter</code>, <code>$select</code>, <code>$expand</code>.</td></tr>
+<tr><td><b>2015</b></td><td>GraphQL</td><td>Built at Facebook and released publicly in 2015: the client sends a query that names exactly the fields it needs.</td></tr>
+<tr><td><b>2016</b></td><td>gRPC</td><td>Google's open-source RPC framework: Protocol Buffers over HTTP/2, with code generated for many languages.</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="compare"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The comparison</p>
+<h2 id="table" data-toc="The four styles compared">The four styles compared</h2>
+<p class="lead">The post's table, with what each row means when you choose.</p>
+<table class="stack">
+<thead><tr><th></th><th>SOAP</th><th>REST</th><th>GraphQL</th><th>RPC</th></tr></thead>
+<tbody>
+<tr><td><b>Organized in terms of</b></td><td>An enveloped message structure</td><td>Compliance with six architectural constraints</td><td>A schema and type system</td><td>Local procedure calls</td></tr>
+<tr><td><b>Format</b></td><td>XML only</td><td>XML, JSON, HTML, plain text</td><td>JSON</td><td>JSON, XML, Protobuf, Thrift, FlatBuffers</td></tr>
+<tr><td><b>Learning curve</b></td><td>Difficult</td><td>Easy</td><td>Medium</td><td>Easy</td></tr>
+<tr><td><b>Community</b></td><td>Small</td><td>Large</td><td>Growing</td><td>Large</td></tr>
+<tr><td><b>Use cases</b></td><td>Payment gateways, identity management, CRM, financial and telecom services, legacy system support</td><td>Public APIs, simple resource-driven apps</td><td>Mobile APIs, complex systems, microservices</td><td>Command- and action-oriented APIs, high-performance communication in large microservice systems</td></tr>
+</tbody>
+</table>
+<p class="muted">The six REST constraints are client-server, stateless, cacheable, a uniform interface, a layered system, and optional code on demand.</p>
+</div></section>
+
+<section class="sec" id="styles"><div class="in">
+<p class="eyebrow"><span class="tri"></span>One request, four ways</p>
+<h2 id="examples" data-toc="The same request in each style">The same request in each style</h2>
+<p class="lead">A phone needs user 7's name and their last three orders. Here is what goes over the wire in each style.</p>
+<div class="cols">
+<div class="prose">
+<h3 style="margin-top:0">SOAP: an envelope and a contract</h3>
+<p>Every call is a POST of an XML envelope to one endpoint. The operation name is in the body, the contract is a WSDL document, and headers carry standards such as WS-Security. Heavy, but strict: both sides can generate code from the WSDL, and banks and telecoms have decades of systems built this way.</p>
+<pre class="code">POST /OrderService HTTP/1.1
+Content-Type: text/xml; charset=utf-8
+SOAPAction: "urn:shop#ListOrders"
+
+&lt;soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"&gt;
+  &lt;soap:Header&gt;<span class="c">&lt;!-- WS-Security token --&gt;</span>&lt;/soap:Header&gt;
+  &lt;soap:Body&gt;
+    &lt;ListOrders xmlns="urn:shop"&gt;
+      &lt;userId&gt;7&lt;/userId&gt;&lt;limit&gt;3&lt;/limit&gt;
+    &lt;/ListOrders&gt;
+  &lt;/soap:Body&gt;
+&lt;/soap:Envelope&gt;</pre>
+<h3>REST: resources and HTTP</h3>
+<p>Each thing has a URL and HTTP's verbs act on it. Responses can be cached by browsers and CDNs, and anyone with <code>curl</code> can try the API. The server decides the shape of each resource, so a screen may need several calls, or receive more fields than it shows.</p>
+<pre class="code">GET /users/7                    <span class="c"># name, email, address, ...</span>
+GET /users/7/orders?limit=3     <span class="c"># three full order objects</span>
+
+HTTP/1.1 200 OK
+Cache-Control: private, max-age=30
+Content-Type: application/json</pre>
+</div>
+<div class="prose">
+<h3 style="margin-top:0">GraphQL: the client names the fields</h3>
+<p>One endpoint, one typed schema, and a query that says exactly which fields to return. A screen gets what it needs in one round trip. The costs move to the server: a query can ask for a lot, so servers limit query depth and cost, and since most queries are POSTs, HTTP caches don't help without extra work.</p>
+<pre class="code">POST /graphql
+{ "query": "query {
+    user(id: 7) {
+      name
+      orders(last: 3) { id total status }
+    }
+  }" }</pre>
+<h3>RPC (gRPC): call a function</h3>
+<p>The API is a set of procedures, defined in a <code>.proto</code> file. Code generated from it makes a remote call look like a local one. Messages are binary Protocol Buffers over HTTP/2, small and fast to parse, with streaming in both directions. Browsers can't call gRPC directly without a proxy, which is why it lives mostly between services.</p>
+<pre class="code">service OrderService {
+  rpc ListOrders (ListOrdersRequest) returns (ListOrdersResponse);
+}
+message ListOrdersRequest {
+  int64 user_id = 1;
+  int32 limit   = 2;
+}</pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="screen" data-toc="Same screen, four APIs">Same screen, four APIs</h2>
+<p class="lead">A phone on a mobile network shows a user's name and their latest orders, optionally with the item names in each. Change what the screen needs and see the round trips, requests and bytes each style takes. Sizes are illustrative, but the ratios follow from how each style works.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One screen over a 150 ms, 1 Mbit/s link</span><span id="g-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols">
+<div><label class="rng" for="g-n">Orders on the screen <b id="g-nv"></b><input type="range" id="g-n" min="1" max="20" value="3"></label></div>
+<div class="ctl" id="g-items" style="align-self:end"><span class="label">Item names</span><button type="button" class="tb" data-i="0" aria-pressed="true">Not shown</button><button type="button" class="tb" data-i="1" aria-pressed="false">Shown for each order</button></div>
+</div>
+<div class="bars" id="g-bars"></div>
+<table class="stack" id="g-tab"></table>
+<p class="muted" id="g-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A bank uses each style where the post's use-case row puts it. The mobile app talks GraphQL. Partners get a public REST API. Services talk to each other over gRPC. The core banking system, decades old, still speaks SOAP. Marco checks his balance on his phone, and a budgeting app he uses reads his transactions. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>No style wins everywhere.</b> GraphQL saves the phone round trips; REST is what partners expect and what CDNs can cache; gRPC is fast and strictly typed between services the bank controls; SOAP is what the core system offers, and rewriting it is a multi-year project.</li>
+<li><b>One owner for each contract.</b> The GraphQL schema, the OpenAPI document for REST, the <code>.proto</code> files and the core's WSDL are all versioned in source control and checked in CI, so a breaking change fails a build instead of a customer.</li>
+<li><b>A SOAP adapter, not SOAP everywhere.</b> Only the Accounts service speaks SOAP to the core. Everything else sees a clean gRPC interface, so the core can be replaced later behind it.</li>
+<li><b>The managed pieces.</b> AWS AppSync and Azure API Management can both host a GraphQL API with resolvers. API Gateway and API Management handle REST with keys, quotas and OAuth. Azure API Management can also import a WSDL and expose a SOAP service as REST, if the bank ever wants partners to reach the core directly.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Pick a style per boundary, and say why.</p></div>
+<ol class="steps">
+<li><p>SOAP: XML envelopes, WSDL contracts, WS-Security; legacy and regulated systems.</p></li>
+<li><p>REST: resources, HTTP verbs, caching; public APIs.</p></li>
+<li><p>GraphQL: client-chosen fields, one round trip; mobile and aggregation layers.</p></li>
+<li><p>gRPC: Protobuf over HTTP/2, generated stubs, streaming; service to service.</p></li>
+<li><p>Costs: REST over- and under-fetches; GraphQL needs query limits and has harder caching; gRPC needs a proxy for browsers.</p></li>
+<li><p>Mixing is normal: GraphQL at the edge, gRPC inside, REST for partners.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A mobile screen calls three REST endpoints and uses five fields out of the 60 they return. Which two problems is that, and which style addresses both?</summary><div><p>Under-fetching (several calls for one screen) and over-fetching (unused fields). GraphQL addresses both: one query, only the named fields.</p></div></details>
+<details class="qa"><summary>Why is gRPC common between services but rare in browsers?</summary><div><p>Browsers don't expose the HTTP/2 framing gRPC needs, so they need a proxy such as gRPC-Web. Between services there is no such limit, and binary Protobuf with generated stubs is fast and type-safe.</p></div></details>
+<details class="qa"><summary>Why are GraphQL responses harder to cache than REST responses?</summary><div><p>Most GraphQL queries are POSTs to one URL, so HTTP caches and CDNs can't key on the URL. REST GETs have a URL per resource and standard cache headers. GraphQL needs persisted queries sent as GETs, or caching inside the client or server.</p></div></details>
+<details class="qa"><summary>Name three of REST's six constraints.</summary><div><p>Any three of: client-server, stateless, cacheable, uniform interface, layered system, code on demand (optional).</p></div></details>
+<details class="qa"><summary>Why does SOAP still appear in payment gateways and banks?</summary><div><p>Those systems were built when SOAP was the standard, and its strict WSDL contracts and WS-Security fit regulated environments. Replacing them is costly, so new systems usually wrap them.</p></div></details>
+<details class="qa"><summary>A client can send any GraphQL query. How does a server protect itself?</summary><div><p>Limit query depth and complexity, cap list sizes, require persisted (allow-listed) queries for public clients, and batch database lookups so one query can't cause thousands of them.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/soap-vs-rest-vs-graphql-vs-rpc">“SOAP vs REST vs GraphQL vs RPC”</a> (Mar 22, 2022) by Alex Xu, ByteByteGo newsletter. The post’s timeline and comparison combine diagrams by AltexSoft, credited in the original. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: one screen's data fetched four ways */
+Flow($('#f-main'),{w:1000,h:540,minw:780,label:'A phone fetching a user and their latest orders over SOAP, REST, GraphQL and gRPC',
+nodes:{phone:{x:90,y:270,k:'user',t:'Phone app',s:'needs user 7'},
+soap:{x:600,y:80,w:190,t:'SOAP endpoint',s:'POST /OrderService'},
+rest:{x:600,y:210,w:190,t:'REST API',s:'/users · /orders'},
+gql:{x:600,y:340,w:190,t:'GraphQL server',s:'POST /graphql'},
+rpc:{x:600,y:470,w:190,t:'gRPC service',s:'OrderService'},
+data:{x:900,y:275,w:150,k:'db',t:'Users, orders'}},
+edges:{s1:{a:'phone',b:'soap',o:7},s2:{a:'soap',b:'phone',o:7},r1:{a:'phone',b:'rest',o:7},r2:{a:'rest',b:'phone',o:7},q1:{a:'phone',b:'gql',o:7},q2:{a:'gql',b:'phone',o:7},g1:{a:'phone',b:'rpc',o:7},g2:{a:'rpc',b:'phone',o:7},
+d1:{a:'soap',b:'data'},d2:{a:'rest',b:'data'},d3:{a:'gql',b:'data'},d4:{a:'rpc',b:'data'}},
+notes:[{x:585,y:130,t:'XML envelope, POST',c:'b'},{x:600,y:260,t:'GET, JSON back',c:'b'},{x:600,y:390,t:'one query, named fields',c:'b'},{x:600,y:520,t:'ListOrders(7, 3), protobuf',c:'b'}],
+steps:[{e:['s1','d1'],t:'SOAP: post an envelope',d:'The app POSTs an XML envelope to the one SOAP endpoint. The body names the ListOrders operation from the WSDL contract, with userId 7 and limit 3.',p:'XML'},
+{e:['-d1','s2'],t:'SOAP: an envelope back',d:'The answer is another envelope holding whatever the operation defines: full order records, in verbose XML.',p:'XML'},
+{e:['r1','d2','-d2','r2'],t:'REST: the user resource',d:'GET /users/7 returns the user resource with every field the server includes: name, email, address and more. The screen needs only the name.',p:'/users/7'},
+{e:['r1','d2','-d2','r2'],t:'REST: the orders resource',d:'A second call, GET /users/7/orders?limit=3, returns three full orders. Two requests, sent in parallel, and many fields the screen will not show.',p:'/orders'},
+{e:['q1','d3','-d3','q2'],t:'GraphQL: ask for exactly this',d:'One POST to /graphql with a query naming user(id: 7) { name orders(last: 3) { id total status } }. The server resolves it and returns only those fields.',p:'query'},
+{e:['g1','d4','-d4','g2'],t:'gRPC: call a function',d:'The generated client calls OrderService.ListOrders as if it were local. The request and reply are compact binary Protocol Buffers over HTTP/2. A browser or phone web view would need a gRPC-Web proxy in between.',p:'binary'},
+{e:[],n:['soap','rest','gql','rpc'],t:'Who decides the shape?',d:'In SOAP, REST and gRPC the server decides what each operation or resource returns. In GraphQL the client decides, within the schema. That one difference drives most of the trade-offs.'}],
+cap:'The post compares the four styles in a table. Here they answer the same request side by side.'});
+
+/* timeline */
+{
+const T=[[1991,'CORBA',0],[1993,'RDA',0],[1998,'XML-RPC',0],[1999,'SOAP',1],[2000,'REST',1],[2005,'JSON-RPC',0],[2007,'OData',0],[2015,'GraphQL',1],[2016,'gRPC',1]];
+const X=y=>50+(y-1990)/(2017-1990)*820;
+let s=`<svg viewBox="0 0 900 150" style="min-width:620px;width:100%;font:13px var(--fm)" role="img" aria-label="API timeline from CORBA in 1991 to gRPC in 2016"><line x1="30" y1="75" x2="890" y2="75" stroke="#0F0F0F"/>`;
+T.forEach(([y,n,b],i)=>{const up=i%2===0,x=X(y)+(y===1999?-5:y===2000?6:y===2016?6:0);
+  s+=`<line x1="${x}" y1="75" x2="${x}" y2="${up?40:110}" stroke="#0F0F0F"/><circle cx="${x}" cy="75" r="8" fill="${b?'#1018EB':'#5FD068'}" stroke="#0F0F0F"/><text x="${x}" y="${up?18:126}" text-anchor="middle" fill="#0F0F0F">${y}</text><text x="${x}" y="${up?34:142}" text-anchor="middle" fill="${b?'#1018EB':'#0F0F0F'}" font-weight="${b?600:400}">${n}</text>`});
+$('#tl').innerHTML=s+'</svg>';
+}
+
+/* same screen, four APIs */
+{
+const SZ={userFull:1.2,userName:0.05,orderFull:0.6,orderSum:0.08,itemsFull:1.2,itemsNames:0.1},RTT=150,MSKB=8;let items=0;
+function run(){const n=+$('#g-n').value;$('#g-nv').textContent=n;
+  const full=SZ.userFull+n*SZ.orderFull+(items?n*SZ.itemsFull:0),need=SZ.userName+n*(SZ.orderSum+(items?SZ.itemsNames:0));
+  const S=[
+    {k:'SOAP',rt:1+items,req:1+items,kb:2.2*full+0.6*(1+items)+0.25*(1+items),payload:full,who:'Server: operations in the WSDL'},
+    {k:'REST',rt:1+items,req:2+(items?n:0),kb:full+0.25*(2+(items?n:0)),payload:full,who:'Server: one shape per resource'},
+    {k:'GraphQL',rt:1,req:1,kb:need+0.35+0.25,payload:need,who:'Client: fields named in the query'},
+    {k:'gRPC',rt:1+items,req:1+items,kb:0.35*full+0.05*(1+items),payload:full,who:'Server: messages in the .proto'}];
+  S.forEach(x=>x.ms=x.rt*RTT+x.kb*MSKB);
+  const mx=Math.max(...S.map(x=>x.ms))*1.05,best=S.reduce((a,b)=>b.ms<a.ms?b:a);
+  $('#g-bars').innerHTML=S.map(x=>`<div class="row"><span>${x.k}</span><span class="tr"><span class="fill ${x===best?'g':''}" style="width:${x.ms/mx*100}%"></span></span><span class="v">${Math.round(x.ms)} ms</span></div>`).join('');
+  $('#g-tab').innerHTML=`<thead><tr><th>Style</th><th>Round trips</th><th>Requests</th><th>KB over the wire</th><th>Data not shown</th><th>Who picks the fields</th></tr></thead><tbody>`+S.map(x=>`<tr><td><b>${x.k}</b></td><td>${x.rt}</td><td>${x.req}</td><td>${x.kb.toFixed(1)}</td><td>${Math.round((1-need/x.payload)*100)}%</td><td>${x.who}</td></tr>`).join('')+'</tbody>';
+  B.stack();
+  const st=$('#g-st');st.className='st ok';st.textContent=`Fastest here: ${best.k}`;
+  $('#g-note').textContent=(items?`Item names need a second step for every style except GraphQL. REST fetches each order's items separately (${n} more requests, sent in parallel); SOAP and gRPC call a batch operation. `:'Without item names, every style needs one round trip, and the difference is bytes. ')+`gRPC's binary messages are about a third the size of the same JSON; SOAP's XML about twice. GraphQL sends only the ${(need).toFixed(2)} KB the screen shows. Times are round trips × 150 ms plus transfer at 1 Mbit/s.`}
+$('#g-items').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$('#g-items .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));items=+t.dataset.i;run()});
+$('#g-n').addEventListener('input',run);run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1160,h:500,minw:920,label:{aws:'A bank on AWS: AppSync for the app, API Gateway for partners, gRPC services on EKS, SOAP to the core',az:'A bank on Azure: API Management for GraphQL and REST, gRPC services on AKS, SOAP to the core'},
+nodes:{marco:{x:70,y:130,k:'user',any:['Marco','mobile app']},partner:{x:80,y:380,k:'app',w:140,any:['Budgeting app','partner']},
+gql:{x:320,y:130,w:170,k:'svc',aws:['GraphQL API','AppSync','AWS AppSync'],az:['GraphQL API','API Management','Azure API Management (GraphQL API)'],r:'GraphQL for the app',n:'Resolvers call services over gRPC.'},
+rest:{x:320,y:380,w:170,k:'svc',aws:['REST API','API Gateway','Amazon API Gateway (REST API)'],az:['REST API','API Management','Azure API Management (REST API)'],r:'REST for partners',n:'OAuth tokens, quotas, OpenAPI document.'},
+acct:{x:620,y:130,w:170,k:'svc',aws:['Accounts','gRPC, EKS','Accounts service on Amazon EKS'],az:['Accounts','gRPC, AKS','Accounts service on Azure Kubernetes Service'],r:'Accounts service',n:'The only service that speaks SOAP.'},
+txn:{x:620,y:380,w:170,k:'svc',aws:['Transactions','gRPC, EKS','Transactions service on Amazon EKS'],az:['Transactions','gRPC, AKS','Transactions service on Azure Kubernetes Service'],r:'Transactions service'},
+core:{x:930,y:130,w:190,k:'ext',aws:['Core banking','SOAP, on premises','core banking system (SOAP) over AWS Direct Connect'],az:['Core banking','SOAP, on premises','core banking system (SOAP) over Azure ExpressRoute'],r:'Core banking link',n:'Private connection to the bank\'s data center.'},
+tdb:{x:930,y:380,w:180,k:'db',aws:['Transactions DB','Aurora','Amazon Aurora PostgreSQL'],az:['Transactions DB','Azure SQL','Azure SQL Database'],r:'Transaction history'}},
+edges:{m1:{a:'marco',b:'gql',t:'one query',ly:-14},g1:{a:'gql',b:'acct',t:'gRPC',ly:-14},g2:{a:'gql',b:'txn',t:'gRPC',lx:-30,ly:-6},
+p1:{a:'partner',b:'rest',t:'GET',ly:-14},r1:{a:'rest',b:'txn',t:'gRPC',ly:-14},
+a1:{a:'acct',b:'core',o:8,t:'SOAP envelope',ly:16},a2:{a:'core',b:'acct',o:8,t:'XML',ly:-16},t1:{a:'txn',b:'tdb',t:'SQL',ly:-14}},
+steps:[{e:['m1'],t:'Marco opens the app',d:'The app sends one GraphQL query to the {gql}: his name, his account balances and his last three transactions, and no other fields.',p:'query'},
+{e:['g1','g2'],t:'Resolvers fan out over gRPC',d:'The GraphQL layer resolves the fields by calling the Accounts and Transactions services in parallel over gRPC: small binary messages on long-lived HTTP/2 connections.',p:'gRPC'},
+{e:['a1','a2'],t:'Accounts asks the core in SOAP',d:'For the balance, the Accounts service sends a SOAP envelope to the {core}, signed with WS-Security as the core\'s WSDL requires, and turns the XML reply into a protobuf message.',p:'XML'},
+{e:['t1','-t1'],t:'Transactions from the database',d:'The Transactions service reads the last three entries from the {tdb}.',p:'SQL'},
+{e:['-g1','-g2','-m1'],t:'One response to the phone',d:'The GraphQL layer assembles exactly the fields the query asked for. One round trip from the phone, however many services were involved.',p:'JSON'},
+{e:['p1','r1','t1'],t:'A partner calls the REST API',d:'Marco has connected a budgeting app. It calls GET /accounts/:id/transactions on the {rest} with an OAuth token he approved. The API checks the token and the partner\'s quota, then calls the Transactions service over gRPC.',p:'GET'},
+{e:['-t1','-r1','-p1'],t:'A documented, cacheable answer',d:'The partner gets JSON described by the bank\'s published OpenAPI document, with cache headers so a repeat request within a minute can be served without reaching the service.',p:'200'}],
+extra:[['Contracts in CI','AWS CodePipeline','Azure Pipelines','GraphQL schema, OpenAPI, .proto and WSDL checked for breaking changes.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

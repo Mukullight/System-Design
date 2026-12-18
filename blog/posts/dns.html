@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How DNS resolves a name</title>
+<meta name="description" content="Root, TLD and authoritative servers, recursive resolvers, caching and TTLs, record types and DNS security, with a resolver you can drive through cache hits and expiry.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="dns">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>21</span></nav>
+<h1>How DNS resolves a name</h1>
+<p class="lead">DNS works as the internet's address book. It turns a name people can read, <code>google.com</code>, into an address machines use, <code>142.251.46.238</code>. The post explains the three levels of name servers and follows one lookup in eight steps. This page does the same, then covers record types, how DNS is used in system design, and where it is weak.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Resolver and cache simulator</span><a class="chip" href="https://blog.bytebytego.com/p/how-does-the-domain-name-system-dns">Original post · Feb 9, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="tree"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The hierarchy</p>
+<h2 id="hierarchy" data-toc="The name hierarchy">The name hierarchy</h2>
+<p><code>shop.example.com.</code> has an invisible trailing dot: the <b>root</b>. Below it, <b>top-level domains</b> (<code>com</code>, <code>org</code>, <code>uk</code>). Below those, <b>second-level domains</b> (<code>example</code>), owned by whoever registered them, who can create any subdomains they like.</p>
+<p>Each level <b>delegates</b> to the next with NS records: the root knows who runs <code>.com</code>; <code>.com</code> knows who runs <code>example.com</code>; only <code>example.com</code>'s <b>authoritative</b> servers know the address of <code>shop</code>.</p>
+<p>The post names the three kinds of name server:</p>
+<ul>
+<li><b>Root name servers</b> store the IP addresses of the TLD name servers. There are 13 logical root name servers worldwide.</li>
+<li><b>TLD name servers</b> store the IP addresses of the authoritative name servers. There are generic TLDs (<code>.com</code>, <code>.org</code>), country code TLDs (<code>.us</code>) and test TLDs (<code>.test</code>).</li>
+<li><b>Authoritative name servers</b> give the actual answer. You register yours with a domain registrar such as GoDaddy or Namecheap.</li>
+</ul>
+</div>
+<div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>13</b><span>Root server names, a to m</span></div>
+<div class="stat"><b>1,900+</b><span>Root instances via anycast (about)</span></div>
+<div class="stat"><b>1,500+</b><span>Top-level domains (about)</span></div>
+<div class="stat"><b>20–120 ms</b><span>Average uncached lookup (YSlow, cited in the post)</span></div>
+</div>
+<p class="muted">Counts change over time; see root-servers.org and IANA for current figures.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="resolver"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="resolver-sim" data-toc="Drive a resolver">Drive a resolver</h2>
+<p class="lead">Resolve a few names, then move the clock forward. Records expire at different times: TLD delegations last days, A records minutes. Watch how much of the walk the cache saves.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Resolver clock: <span id="r-clock">0 s</span></span><span id="r-st" class="st wait">Cache empty</span></div>
+<div class="sim-b">
+<div class="ctl" id="r-names"></div>
+<div class="ctl"><span class="label">Advance time</span><button class="tb" type="button" data-t="60">+1 min</button><button class="tb" type="button" data-t="600">+10 min</button><button class="tb" type="button" data-t="3600">+1 h</button><button class="tb" type="button" data-t="90000">+25 h</button><button class="tb" type="button" data-t="180000">+2 days</button><span class="gap"></span><button class="tb" type="button" id="r-flush">Flush cache</button></div>
+<div class="cols">
+<div><span class="label">Query log</span><div class="log" id="r-log" style="min-height:240px"></div></div>
+<div><span class="label">Resolver cache</span><table class="stack"><thead><tr><th>Name</th><th>Type</th><th>Value</th><th>TTL left</th></tr></thead><tbody id="r-cache"></tbody></table><div class="kv" id="r-kv"></div></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="records"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Record types</p>
+<h2 id="record-types" data-toc="Record types">Record types</h2>
+<div class="cols">
+<table class="stack"><thead><tr><th>Type</th><th>Maps</th><th>Example</th></tr></thead><tbody>
+<tr><td><b>A</b></td><td>Name → IPv4</td><td><code>shop  300  A  203.0.113.10</code></td></tr>
+<tr><td><b>AAAA</b></td><td>Name → IPv6</td><td><code>shop  300  AAAA  2001:db8::10</code></td></tr>
+<tr><td><b>CNAME</b></td><td>Alias → canonical name</td><td><code>www  3600  CNAME  shop.example.com.</code></td></tr>
+<tr><td><b>NS</b></td><td>Zone → its name servers</td><td><code>example.com.  NS  ns1.dnshost.net.</code></td></tr>
+<tr><td><b>MX</b></td><td>Domain → mail servers, by priority</td><td><code>@  MX  10 mx1.mailhost.net.</code></td></tr>
+<tr><td><b>TXT</b></td><td>Free text: SPF, verification</td><td><code>@  TXT  "v=spf1 include:… -all"</code></td></tr>
+<tr><td><b>SOA</b></td><td>Zone metadata, negative-cache TTL</td><td><code>serial, refresh, retry, expire, minimum</code></td></tr>
+<tr><td><b>SRV</b></td><td>Service → host and port</td><td><code>_sip._tcp  SRV  10 5 5060 sip.example.com.</code></td></tr>
+<tr><td><b>CAA</b></td><td>Which CAs may issue certificates</td><td><code>@  CAA  0 issue "letsencrypt.org"</code></td></tr>
+<tr><td><b>PTR</b></td><td>IP → name (reverse DNS)</td><td><code>10.113.0.203.in-addr.arpa  PTR  shop…</code></td></tr>
+</tbody></table>
+<div>
+<span class="label">Try it</span>
+<div class="cmd"><code>dig shop.example.com A +short</code></div>
+<div class="cmd"><code>dig +trace shop.example.com</code></div>
+<div class="cmd"><code>dig example.com MX</code></div>
+<div class="cmd"><code>dig @1.1.1.1 example.com NS</code></div>
+<div class="cmd"><code>dig -x 203.0.113.10</code></div>
+<div class="callout"><span class="label">A CNAME can't sit at the zone apex</span><p><code>example.com</code> itself must have SOA and NS records, and a CNAME can't coexist with other records. Providers offer ALIAS or ANAME records, or "CNAME flattening", to point the apex at a CDN.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="design"><div class="in">
+<p class="eyebrow"><span class="tri"></span>DNS in system design</p>
+<h2 id="dns-design" data-toc="DNS as a design tool">DNS as a design tool</h2>
+<div class="cols3">
+<div class="card"><span class="label">Load balancing</span><h4>Several A records</h4><p>Return multiple IPs and let clients pick, or rotate the order (round-robin). Crude: clients cache, and DNS doesn't know which server is healthy.</p></div>
+<div class="card"><span class="label">GeoDNS</span><h4>Answer by location</h4><p>Return the IP of the nearest data center, based on the resolver's address or EDNS Client Subnet. CDNs depend on it.</p></div>
+<div class="card"><span class="label">Failover</span><h4>Health-checked records</h4><p>Remove a dead region's IP from answers. Clients follow within one TTL, so keep failover TTLs short (30–60 s).</p></div>
+<div class="card"><span class="label">TTL trade-off</span><h4>Speed vs. agility</h4><p>Long TTLs mean fewer lookups and less load on your servers. Short TTLs mean faster changes. Lower the TTL a day before a migration, then raise it again.</p></div>
+<div class="card"><span class="label">Negative caching</span><h4>NXDOMAIN is cached too</h4><p>"This name doesn't exist" is cached for the SOA minimum. Query a new name before creating it, and resolvers may keep saying it doesn't exist for a while.</p></div>
+<div class="card"><span class="label">Service discovery</span><h4>Internal DNS</h4><p>Kubernetes gives every service a name like <code>orders.prod.svc.cluster.local</code>. SRV records add ports.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="security"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Security</p>
+<h2 id="dns-security" data-toc="Attacks and defences">Attacks and defences</h2>
+<p>Classic DNS runs over UDP port 53, unencrypted and unauthenticated. That leaves several gaps:</p>
+<ul>
+<li><b>Cache poisoning:</b> forged responses that a resolver accepts and caches. Defended by random query ids and source ports, and by <b>DNSSEC</b>, which signs records so resolvers can verify them.</li>
+<li><b>Eavesdropping:</b> anyone on the path sees which names you look up. <b>DNS over HTTPS</b> (DoH) and <b>DNS over TLS</b> (DoT) encrypt the client-to-resolver hop.</li>
+<li><b>Hijacked registrar accounts:</b> an attacker changes your NS records. Use registry lock and multi-factor login.</li>
+<li><b>DDoS on authoritative servers:</b> use a provider with anycast and two independent DNS providers for critical domains.</li>
+</ul>
+</div>
+<div>
+<div class="callout warn"><span class="label">A real outage pattern</span><p>If every one of your name servers sits with one provider and that provider goes down, your domain disappears once resolvers' cached records expire, even though your servers are fine. Two providers, or long TTLs on NS records, reduce the risk.</p></div>
+<pre class="term"><span class="pr">$</span> dig +dnssec example.com A
+<span class="dim">;; flags: qr rd ra <span class="hot">ad</span>; …   (ad = authenticated data)</span>
+example.com.  300  IN  A      203.0.113.10
+example.com.  300  IN  RRSIG  A 13 2 300 …</pre>
+</div>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Now the other side of a lookup: running the authoritative servers for your own domain on a cloud. The example is <code>shop.example.com</code>, served from two regions. Alice resolves it through her ISP, and the cloud's DNS picks the region that answers her best.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Name servers come from the cloud.</b> A Route 53 hosted zone gets four name servers on different TLDs (for example <code>ns-123.awsdns-15.com</code>); an Azure DNS zone gets four such as <code>ns1-01.azure-dns.com</code>. You copy them into the registrar, which publishes them in the <code>.com</code> zone.</li>
+<li><b>Routing on Azure is a separate service.</b> Route 53 does latency, geolocation and failover routing in the hosted zone itself. On Azure, the zone holds a CNAME to a Traffic Manager profile, and Traffic Manager returns the region.</li>
+<li><b>Private names.</b> Inside the network, Route 53 Resolver with private hosted zones, or Azure Private DNS zones with the DNS Private Resolver, answer internal names such as <code>orders.internal</code>.</li>
+<li><b>TTL for failover.</b> Keep the regional record at 60 seconds so a failover reaches users within a minute or two; NS records can stay at days.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Walk the eight steps, then show you know how DNS is used and abused in real systems.</p></div>
+<ol class="steps">
+<li><p>Stub resolver → recursive resolver → root → TLD → authoritative.</p></li>
+<li><p>Recursive vs. iterative queries; caching at every layer by TTL.</p></li>
+<li><p>Record types: A, AAAA, CNAME, NS, MX, TXT.</p></li>
+<li><p>Anycast for scale and DDoS resistance.</p></li>
+<li><p>GeoDNS and failover; the TTL trade-off.</p></li>
+<li><p>DNSSEC, DoH and DoT.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What's the difference between a recursive and an iterative query?</summary><div><p>Your machine asks the resolver recursively: "give me the final answer". The resolver asks root, TLD and authoritative servers iteratively: each replies with a referral ("ask them") rather than doing the work.</p></div></details>
+<details class="qa"><summary>You changed an A record 5 minutes ago and some users still see the old IP. Why?</summary><div><p>Resolvers, operating systems and browsers cached the old record until its TTL runs out. Some resolvers also enforce a minimum TTL. Lower the TTL well before planned changes.</p></div></details>
+<details class="qa"><summary>Why don't root servers get overwhelmed?</summary><div><p>Resolvers cache TLD delegations for days, so they rarely ask the root. And each root "server" is hundreds of machines sharing one IP through anycast.</p></div></details>
+<details class="qa"><summary>Is DNS round-robin a good load balancer?</summary><div><p>Not on its own. It ignores server health and load, and clients cache answers. Use it to spread traffic across load balancers or regions, with health checks and short TTLs.</p></div></details>
+<details class="qa"><summary>What does DoH protect, and what doesn't it?</summary><div><p>It encrypts the query between you and your resolver, hiding names from your network. The resolver itself still sees every name, and the TLS SNI may still reveal the site you connect to.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-does-the-domain-name-system-dns">“How does the Domain Name System (DNS) lookup work?”</a> (Feb 9, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:480,minw:840,label:'DNS resolution in eight steps',
+regions:[{x:690,y:20,w:300,h:420,t:'DNS hierarchy',fill:1}],
+nodes:{user:{x:50,y:220,k:'user',t:'Alice'},browser:{x:210,y:220,w:160,k:'app',t:'Browser + OS',s:'stub resolver, caches'},res:{x:500,y:220,w:180,k:'svc',t:'Recursive resolver',s:'ISP · 1.1.1.1 · 8.8.8.8'},
+root:{x:840,y:100,w:190,t:'Root servers',s:'a … m.root-servers.net'},tld:{x:840,y:240,w:190,t:'.com TLD servers',s:'gtld-servers.net'},auth:{x:840,y:380,w:190,k:'dark',t:'Authoritative',s:'ns1.google.com'},
+web:{x:500,y:410,w:170,t:'google.com',s:'142.251.46.238'}},
+edges:{e1:{a:'user',b:'browser'},q2:{a:'browser',b:'res',o:-10,t:'query',ly:-12},a8:{a:'res',b:'browser',o:-10,t:'answer',ly:12},
+q3:{a:'res',b:'root',o:-12},a3:{a:'root',b:'res',o:-12,t:'ask .com',lx:-30,ly:-22},q5:{a:'res',b:'tld',o:-10},a5:{a:'tld',b:'res',o:-10,t:'ask ns1.google.com',ly:20},q7:{a:'res',b:'auth',o:-12},a7:{a:'auth',b:'res',o:-12,t:'A 142.251.46.238',lx:-40,ly:26},
+c:{a:'browser',b:'web',t:'connect',lx:-30}},
+steps:[{e:['e1','q2'],t:'1. To the DNS resolver',d:'<code>google.com</code> is typed into the browser. If the browser and operating system have no cached answer, the name is sent to the DNS resolver.',p:'google.com'},
+{e:['q3'],t:'2. Resolver asks a root server',d:'With nothing cached, the resolver starts at the top. Root server addresses ship with the resolver as "root hints".',p:'A?'},
+{e:['a3'],t:'3. Root returns the .com TLD',d:'The root server doesn\'t know <code>google.com</code>, but it knows the <code>.com</code> TLD servers and returns their address.',p:'NS com'},
+{e:['q5'],t:'4. Resolver asks the .com TLD',d:'The resolver sends the same question to a <code>.com</code> TLD server.',p:'A?'},
+{e:['a5'],t:'5. TLD returns the domain\'s name server',d:'The TLD server returns Google\'s authoritative name servers, the ones Google set at its registrar.',p:'NS'},
+{e:['q7'],t:'6. Resolver asks the authoritative server',d:'The resolver queries Google\'s name server directly.',p:'A?'},
+{e:['a7'],t:'7. Name server returns the IP',d:'The authoritative server returns the A record for <code>google.com</code>, with a TTL.',p:'A record'},
+{e:['a8'],t:'8. Resolver answers the browser',d:'The resolver caches what it learned and returns <code>142.251.46.238</code>. A lookup like this takes 20 to 120 ms on average.',p:'142.251.46.238'},
+{e:['c'],t:'Then the real request',d:'The browser opens a connection to 142.251.46.238. The next lookup through this resolver skips steps 2 to 7.',p:'SYN'}],
+cap:'The post\'s eight steps. Most real lookups stop at step 1, because the resolver already has the answer cached.'});
+
+/* resolver sim */
+const Z={'shop.example.com':{zone:'example.com',ip:'203.0.113.10',ttl:300},'api.example.com':{zone:'example.com',ip:'203.0.113.20',ttl:60},'www.example.com':{zone:'example.com',cname:'shop.example.com',ttl:3600},'news.example.org':{zone:'example.org',ip:'198.51.100.7',ttl:1800}};
+const TLDTTL=172800,ZTTL=86400,LAT={client:8,root:25,tld:30,auth:45};
+let now=0,cache=new Map(),q=0,hits=0,totalMs=0;
+const lg=h=>{const l=$('#r-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+const get=k=>{const e=cache.get(k);if(e&&e.exp>now)return e;if(e)cache.delete(k);return null};
+const put=(k,type,val,ttl)=>cache.set(k,{type,val,exp:now+ttl,name:k.split('|')[0]});
+function resolve(name){q++;let ms=LAT.client,steps=[];lg(`<span class="b">;; ${name} A?</span>  t=${fmt(now)}`);
+  let target=name,guard=0;
+  while(guard++<4){const rec=Z[target];const a=get(target+'|A'),cn=get(target+'|CNAME');
+    if(a){lg(`  <span class="g">cache hit</span>  ${target} A ${a.val} (ttl ${a.exp-now}s)`);break}
+    if(cn){lg(`  <span class="g">cache hit</span>  ${target} CNAME ${cn.val}`);target=cn.val;continue}
+    const tld=rec.zone.split('.').pop();
+    if(!get(tld+'.|NS')){ms+=LAT.root;steps.push('root');lg(`  → root      NS? ${tld}.      <span class="y">referral</span> a.gtld-servers.net (${LAT.root} ms)`);put(tld+'.|NS','NS',tld==='com'?'a.gtld-servers.net':'a0.org.afilias-nst.info',TLDTTL)}
+    else lg(`  <span class="g">cache hit</span>  ${tld}. NS`);
+    if(!get(rec.zone+'|NS')){ms+=LAT.tld;steps.push('tld');lg(`  → .${tld} TLD  NS? ${rec.zone}  <span class="y">referral</span> ns1.dnshost.net (${LAT.tld} ms)`);put(rec.zone+'|NS','NS','ns1.dnshost.net',ZTTL)}
+    else lg(`  <span class="g">cache hit</span>  ${rec.zone} NS`);
+    ms+=LAT.auth;steps.push('auth');
+    if(rec.cname){lg(`  → auth      ${target} A?  <span class="g">CNAME</span> ${rec.cname} ttl ${rec.ttl} (${LAT.auth} ms)`);put(target+'|CNAME','CNAME',rec.cname,rec.ttl);target=rec.cname;continue}
+    lg(`  → auth      ${target} A?  <span class="g">A ${rec.ip}</span> ttl ${rec.ttl} (${LAT.auth} ms)`);put(target+'|A','A',rec.ip,rec.ttl);break}
+  if(!steps.length)hits++;totalMs+=ms;lg(`  <span class="${steps.length?'y':'g'}">answer in ${ms} ms</span>  ${steps.length?steps.length+' upstream queries':'fully cached'}\n`);render(ms,steps.length)}
+const fmt=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min':s<86400?(s/3600).toFixed(1)+' h':(s/86400).toFixed(1)+' days';
+function render(ms,n){[...cache.keys()].forEach(k=>get(k));
+  $('#r-clock').textContent=fmt(now);
+  $('#r-cache').innerHTML=cache.size?[...cache.entries()].map(([k,e])=>`<tr><td><code>${esc(e.name)}</code></td><td>${e.type}</td><td><code>${esc(e.val)}</code></td><td>${fmt(e.exp-now)}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">Empty (only root hints)</td></tr>';
+  const st=$('#r-st');if(ms!=null){st.className='st '+(n?'wait':'ok');st.textContent=n?`${n} upstream queries`:'Answered from cache'}else{st.className='st wait';st.textContent=cache.size?`${cache.size} records cached`:'Cache empty'}
+  $('#r-kv').innerHTML=[[q,'Lookups'],[q?Math.round(hits/q*100)+'%':'–','Fully cached'],[q?Math.round(totalMs/q)+' ms':'–','Average latency']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+$('#r-names').innerHTML=Object.keys(Z).map(n=>`<button class="tb" type="button" data-n="${n}">${n}</button>`).join('');
+$('#r-names').addEventListener('click',e=>{const b=e.target.closest('[data-n]');if(b)resolve(b.dataset.n)});
+$$('[data-t]').forEach(b=>b.addEventListener('click',()=>{now+=+b.dataset.t;lg(`<span class="d">… ${fmt(+b.dataset.t)} pass (t=${fmt(now)})</span>`);render()}));
+$('#r-flush').addEventListener('click',()=>{cache.clear();lg('<span class="r">cache flushed</span>');render()});
+render();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:580,minw:900,label:{aws:'Authoritative DNS on AWS',az:'Authoritative DNS on Azure'},
+nodes:{alice:{x:60,y:300,k:'user',any:['Alice','browser']},
+isp:{x:260,y:300,w:170,k:'ext',any:['ISP resolver','recursive','ISP recursive resolver']},
+reg:{x:840,y:220,w:170,k:'ext',any:['Registrar','Namecheap','Domain registrar']},
+root:{x:560,y:90,w:170,k:'ext',any:['Root servers','13 logical','Root name servers']},
+tld:{x:560,y:220,w:170,k:'ext',any:['.com TLD','NS for example.com','.com TLD name servers']},
+auth:{x:560,y:380,w:190,k:'dark',aws:['Route 53','hosted zone · 4 NS','Amazon Route 53 public hosted zone'],az:['Azure DNS','zone · 4 NS','Azure DNS public zone'],r:'Authoritative name servers',n:'Anycast; registered at the registrar.'},
+gdns:{x:820,y:380,w:180,k:'svc',aws:['Latency records','+ health checks','Route 53 latency-based routing with health checks'],az:['Traffic Manager','performance + health','Azure Traffic Manager (performance routing, endpoint monitoring)'],r:'Region selection',n:'Answers with the best healthy region.'},
+eu:{x:1020,y:300,w:150,k:'svc',aws:['ALB eu-west-1','Ireland','Application Load Balancer in eu-west-1'],az:['App Gateway','West Europe','Application Gateway in West Europe'],r:'Region 1',n:'Nearest for Alice in Paris.'},
+us:{x:1020,y:470,w:150,k:'svc',aws:['ALB us-east-1','Virginia','Application Load Balancer in us-east-1'],az:['App Gateway','East US','Application Gateway in East US'],r:'Region 2',n:'Takes over on failure.'}},
+edges:{a1:{a:'alice',b:'isp',o:-8,t:'1',ly:-12},a8:{a:'isp',b:'alice',o:-8,t:'8',ly:14},r0:{a:'reg',b:'tld',t:'NS records',ly:-12},
+q2:{a:'isp',b:'root',o:-8,t:'2',lx:-10,ly:-6},a3:{a:'root',b:'isp',o:-8,t:'3',lx:12,ly:10},q4:{a:'isp',b:'tld',o:-8,t:'4',ly:-12},a5:{a:'tld',b:'isp',o:-8,t:'5',ly:14},
+q6:{a:'isp',b:'auth',o:-8,t:'6',ly:-12},a7:{a:'auth',b:'isp',o:-8,t:'7',ly:14},g1:{a:'auth',b:'gdns',t:{aws:'record',az:'CNAME'},ly:-12},g2:{a:'gdns',b:'eu',t:'healthy',lx:-10,ly:-14},g3:{a:'gdns',b:'us',t:'failover',lx:-10,ly:14}},
+steps:[{e:['r0'],t:'Before any lookup',d:'The domain was bought at a registrar. Its NS records point at the four name servers of {auth}, and the registrar publishes them in the <code>.com</code> zone.',p:'NS'},
+{e:['a1'],t:'1. Alice asks her resolver',d:'Alice in Paris opens <code>shop.example.com</code>. Her browser and laptop have no cached answer, so the name goes to {isp}.',p:'shop?'},
+{e:['q2','a3'],t:'2 and 3. Root',d:'The resolver asks a root server, which returns the <code>.com</code> TLD servers.',p:'com'},
+{e:['q4','a5'],t:'4 and 5. TLD',d:'The <code>.com</code> TLD server returns the name servers of {auth}.',p:'NS'},
+{e:['q6','g1','g2'],t:'6. The cloud\'s name server',d:'The resolver asks {auth}. {gdns} sees the query comes from a resolver in France and that Ireland is healthy, so it picks that region.',p:'eu'},
+{e:['a7','a8'],t:'7 and 8. The answer',d:'The IP of {eu} goes back with a 60-second TTL. The resolver caches it and returns it to Alice\'s browser.',p:'A, TTL 60'},
+{e:['g3'],t:'Later: a region fails',d:'Health checks on the Ireland region fail. Within a minute, {gdns} starts answering with {us}. Users whose cached answer expires get the new address.',p:'failover'}]});
+}
+</script>
+</body>
+</html>

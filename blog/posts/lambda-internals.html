@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How does AWS Lambda work behind the scenes?</title>
+<meta name="description" content="Firecracker microVMs, synchronous and asynchronous invokes, cold starts, and a photo pipeline on AWS Lambda and Azure Functions.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.nest{margin:22px 0 8px}
+.nest .lv{border:1.5px solid var(--rule-strong);padding:26px 10px 10px;position:relative;background:#fff;margin-top:6px}
+.nest .lv>span{position:absolute;top:6px;left:10px;font:500 12px var(--fm);color:var(--muted)}
+.nest .lv.aws{border-color:var(--amber);background:#fffaf2}
+.nest .lv.dash{border-style:dashed}
+.nest .lv.a{border-color:var(--green-deep);background:#f1f8f3}
+.nest .lv.b{border-color:var(--blue);background:var(--tint)}
+.nest .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.nest .parts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.nest .parts i{font:500 12px var(--fm);font-style:normal;border:1px solid var(--rule-strong);background:#fff;padding:7px 4px;text-align:center}
+.nest .parts i.m{border-color:var(--amber)}
+@media (max-width:640px){.nest .pair{grid-template-columns:1fr}}
+.legend{font:500 12px var(--fm);color:var(--muted);margin:12px 0 4px}
+.legend .sw{display:inline-block;width:12px;height:12px;vertical-align:-2px;margin:0 4px 0 12px}
+.legend .sw:first-child{margin-left:0}
+.legend .w{background:var(--blue)}.legend .c{background:var(--amber)}.legend .t{background:var(--red)}
+.legend .e{height:3px;vertical-align:3px;background:var(--ink)}.legend .n{height:0;border-top:2px dashed var(--muted);vertical-align:3px}
+#l-svg .ax{font:500 11px var(--fm);fill:var(--muted)}
+</style>
+</head>
+<body data-root="../" data-post="lambda-internals">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>53</span></nav>
+<h1>How does AWS Lambda work behind the scenes?</h1>
+<p class="lead">Lambda runs functions in response to events, and the original post looks underneath. Every function runs inside a Firecracker microVM, a virtualization technology Amazon built in Rust, on bare-metal EC2 hosts. Invocations reach those microVMs in one of two ways. A synchronous invoke goes from a frontend to a worker manager, which finds or initializes a worker. An asynchronous invoke goes onto an internal queue first and is picked up by pollers. This page draws the isolation model, animates both invoke paths, simulates cold starts during a traffic spike, and builds a photo pipeline on Lambda and on Azure Functions.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Cold start lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-does-aws-lambda-work-behind-the">Original post · Apr 1, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="isolation"><div class="in">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The isolation model</p>
+<h2 id="firecracker" data-toc="Firecracker microVMs">Firecracker microVMs</h2>
+<p>Lambda functions run in a sandbox that provides a minimal Linux userland with some common libraries and utilities. The post's first diagram shows how that sandbox is nested, from the outside in:</p>
+<ol>
+<li><b>KVM on bare-metal EC2.</b> The host is a physical server with Linux's KVM hypervisor.</li>
+<li><b>Firecracker microVM.</b> One per execution environment. Firecracker emulates only a handful of devices (network, block storage, a serial console), which keeps its attack surface small and lets a microVM start in about 125 milliseconds with a few megabytes of overhead.</li>
+<li><b>MicroVM kernel.</b> Each microVM has its own guest kernel, so customers never share one.</li>
+<li><b>Lambda sandbox.</b> Further restrictions inside the guest, built from Linux kernel features such as cgroups, namespaces and seccomp filters.</li>
+<li><b>Execution environment.</b> The function code, the layer code, the language runtime and a private <code>/tmp</code>.</li>
+</ol>
+<p>Customer A's and customer B's functions can run on the same host, but always in different microVMs. The boundary between tenants is a virtual machine, not just a container. AWS's security whitepaper for Lambda puts it this way: execution environments are never shared across functions, and microVMs are never shared across AWS accounts.</p>
+</div>
+<div>
+<div class="nest" aria-label="Isolation model: KVM on bare-metal EC2 contains Firecracker microVMs, each with its own kernel, Lambda sandbox and execution environment">
+<div class="lv aws"><span>KVM on bare-metal EC2</span>
+<div class="pair">
+<div class="lv aws"><span>Firecracker microVM</span><div class="lv aws"><span>MicroVM kernel</span><div class="lv aws dash"><span>Lambda sandbox</span><div class="lv a"><span>Execution environment · customer A</span><div class="parts"><i>Function code</i><i>/tmp</i><i>Layer code</i><i class="m">Runtime</i></div></div></div></div></div>
+<div class="lv aws"><span>Firecracker microVM</span><div class="lv aws"><span>MicroVM kernel</span><div class="lv aws dash"><span>Lambda sandbox</span><div class="lv b"><span>Execution environment · customer B</span><div class="parts"><i>Function code</i><i>/tmp</i><i>Layer code</i><i class="m">Runtime</i></div></div></div></div></div>
+</div></div>
+</div>
+<p class="muted">Green and blue: each customer's own code, layers and files. Orange: managed by Lambda (for a managed runtime). Redrawn from the post's first panel.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="invoke"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Synchronous execution</p>
+<h2 id="sync" data-toc="Synchronous invokes">Synchronous invokes</h2>
+<p>The post quotes its second source, "Behind the scenes, Lambda", for the three steps after a frontend receives an invoke:</p>
+<ol>
+<li>The <b>Worker Manager</b> communicates with a <b>Placement Service</b>, which places the workload on a host with room (provisioning the sandbox) and returns that location to the Worker Manager.</li>
+<li>The Worker Manager calls <b>Init</b>, which initializes the function for execution by downloading the Lambda package from S3 and setting up the runtime.</li>
+<li>The <b>Frontend Worker</b> can now call <b>Invoke</b>.</li>
+</ol>
+<p>Steps 1 and 2 are the cold start. After an invoke, the execution environment is frozen and kept for a while. The next request for the same function version can go straight to step 3, a warm start, and anything the function set up outside its handler (database connections, loaded models) is still there.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Asynchronous execution</p>
+<h2 id="async" data-toc="Asynchronous invokes">Asynchronous invokes</h2>
+<p>For an asynchronous invoke, such as an S3 upload notification, the caller doesn't wait for the function:</p>
+<ol>
+<li>The load balancer forwards the invocation to an available frontend, which places the event onto an internal queue (SQS) and returns 202 Accepted.</li>
+<li>A set of pollers assigned to that queue take the event and move it onto a frontend synchronously. From there it follows the synchronous pattern above.</li>
+</ol>
+<p>Because the queue sits in between, Lambda can retry on the caller's behalf. By default a failed asynchronous invoke is tried twice more, and an event that still fails can be sent to an on-failure destination or a dead-letter queue.</p>
+<p>A third path, not in the post, works the same way from the other side: for SQS, Kinesis, DynamoDB Streams and Kafka, Lambda's own pollers read the source and invoke the function synchronously with batches of records.</p>
+</div>
+</div></section>
+
+<section class="sec" id="numbers"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Limits that shape designs</p>
+<h2 id="limits" data-toc="Numbers to know">Numbers to know</h2>
+<table class="stack">
+<thead><tr><th>Setting</th><th>Value</th><th>Why it matters</th></tr></thead>
+<tbody>
+<tr><td><b>Memory</b></td><td>128 MB to 10,240 MB</td><td>CPU is allocated in proportion to memory, up to 6 vCPUs</td></tr>
+<tr><td><b>Timeout</b></td><td>Up to 15 minutes</td><td>Longer jobs belong in containers or Step Functions</td></tr>
+<tr><td><b>/tmp</b></td><td>512 MB by default, up to 10,240 MB</td><td>Private to one execution environment, kept between warm invokes</td></tr>
+<tr><td><b>Concurrency</b></td><td>1,000 per Region by default (can be raised)</td><td>Shared by all functions in the account and Region</td></tr>
+<tr><td><b>Scaling rate</b></td><td>1,000 more execution environments every 10 seconds, per function</td><td>A sudden spike is served gradually; the rest is throttled</td></tr>
+<tr><td><b>Async retries</b></td><td>2 by default, events kept up to 6 hours</td><td>Handlers must be idempotent</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">Fewer cold starts</span><p><b>Provisioned concurrency</b> keeps a set number of environments initialized ahead of time. <b>SnapStart</b> takes a Firecracker snapshot of an initialized environment and restores it instead of running Init again; it is available for Java, Python and .NET.</p></div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="cold" data-toc="Cold start lab">Cold start lab</h2>
+<p class="lead">A function serves steady traffic, then a spike hits for 30 seconds. Lambda needs one execution environment per request in flight (requests per second × duration). Every new environment is a cold start, a function gains at most 1,000 new environments every 10 seconds, and the account allows 1,000 at once unless the limit is raised. Watch what is cold, what is warm and what is throttled.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">90 seconds of traffic</span><span id="l-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<div><label class="rng" for="l-base">Steady traffic <b id="l-basev"></b><input type="range" id="l-base" min="10" max="1000" step="10" value="200"></label></div>
+<div><label class="rng" for="l-spike">Spike <b id="l-spikev"></b><input type="range" id="l-spike" min="1" max="40" value="10"></label></div>
+<div><label class="rng" for="l-dur">Function duration <b id="l-durv"></b><input type="range" id="l-dur" min="20" max="3000" step="20" value="300"></label></div>
+<div><label class="rng" for="l-init">Init time (cold start) <b id="l-initv"></b><input type="range" id="l-init" min="100" max="5000" step="100" value="800"></label></div>
+<div><label class="rng" for="l-prov">Provisioned concurrency <b id="l-provv"></b><input type="range" id="l-prov" min="0" max="3000" step="50" value="0"></label></div>
+<div><label class="rng" for="l-lim">Account concurrency limit <b id="l-limv"></b><input type="range" id="l-lim" min="1000" max="10000" step="500" value="1000"></label></div>
+</div>
+<p class="legend"><span class="sw w"></span>warm <span class="sw c"></span>cold start <span class="sw t"></span>throttled (429) <span class="sw e"></span>environments <span class="sw n"></span>needed</p>
+<div id="l-svg" style="overflow-x:auto"></div>
+<div class="kv" id="l-kv"></div>
+<p class="muted" id="l-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A photo app makes thumbnails. The upload URL comes from a synchronous function behind an API; the resizing runs asynchronously when the file lands in storage. Kofi uploads photos from a phone, and later 300 wedding guests do the same at once. The same design is shown on AWS Lambda and on Azure Functions.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Two invoke types in one app.</b> The API call is synchronous: Kofi's app waits for the upload URL. The resize is asynchronous: storage hands off the event and doesn't wait, so retries and failures are handled by the platform.</li>
+<li><b>Isolation details are Lambda's.</b> The Firecracker model on this page is how Lambda isolates functions. Azure Functions runs on Azure's own hosting infrastructure; the programming model (triggers, scaling to zero, per-execution billing) is similar, but the internals differ.</li>
+<li><b>Protect what's downstream.</b> A burst of thousands of uploads would open thousands of database connections. Reserved concurrency on AWS, or a maximum instance count on Azure, caps the function so the database isn't overwhelmed; the queue absorbs the rest.</li>
+<li><b>Idempotent handlers.</b> An event can be delivered more than once. The resize writes thumbnails under keys derived from the photo's ID, so a repeat overwrites the same files instead of making new ones.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">From the microVM out to the event source.</p></div>
+<ol class="steps">
+<li><p>Firecracker microVMs on bare-metal EC2: a VM boundary per execution environment.</p></li>
+<li><p>Sync path: frontend, worker manager, placement, Init, Invoke.</p></li>
+<li><p>Cold start = placement plus Init; warm environments skip both.</p></li>
+<li><p>Async path: internal queue, pollers, retries, on-failure destinations.</p></li>
+<li><p>Concurrency = requests per second × duration; account and scaling limits.</p></li>
+<li><p>Fewer cold starts: provisioned concurrency, SnapStart, smaller packages.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Two customers' functions run on the same physical host. What separates them?</summary><div><p>Each runs in its own Firecracker microVM with its own guest kernel, on KVM. The isolation boundary is a virtual machine.</p></div></details>
+<details class="qa"><summary>Which steps of a synchronous invoke make up a cold start?</summary><div><p>Placement (finding a host and provisioning the sandbox) and Init (downloading the package from S3, starting the runtime and running initialization code). A warm invoke goes straight to Invoke.</p></div></details>
+<details class="qa"><summary>Why can Lambda retry an asynchronous invoke but not a synchronous one?</summary><div><p>For an async invoke the event is stored on an internal queue and the caller has already been answered, so Lambda owns the retry. For a sync invoke the caller is waiting and decides whether to retry.</p></div></details>
+<details class="qa"><summary>A function takes 500 ms and receives 4,000 requests per second. How much concurrency does it need?</summary><div><p>4,000 × 0.5 = 2,000 environments, more than the default account limit of 1,000.</p></div></details>
+<details class="qa"><summary>What does SnapStart change about a cold start?</summary><div><p>Instead of running Init each time, Lambda restores a Firecracker snapshot of an environment that has already been initialized.</p></div></details>
+<details class="qa"><summary>Name two good fits for Lambda, as the post asks.</summary><div><p>Event-driven tasks such as resizing uploaded images, processing queue or stream records, scheduled jobs, and APIs with spiky or low traffic.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-does-aws-lambda-work-behind-the">“How does AWS Lambda work behind the scenes?”</a> (Apr 1, 2022) by Alex Xu, ByteByteGo newsletter, which draws on AWS’s Lambda security whitepaper and the article “Behind the scenes, Lambda”. The same text appears in <a href="https://blog.bytebytego.com/p/aws-lamda-http-10-http-11-http-20">Episode 1</a> (Apr 2, 2022). Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: synchronous and asynchronous invoke paths */
+Flow($('#f-main'),{w:1000,h:520,minw:800,label:'AWS Lambda invoke paths: synchronous through the Worker Manager, Placement and Init; asynchronous through an internal queue and pollers',
+regions:[{x:175,y:30,w:810,h:330,t:'Synchronous'},{x:175,y:380,w:400,h:125,t:'Asynchronous'}],
+nodes:{caller:{x:70,y:120,k:'app',w:110,t:'Caller',s:'waits'},
+src:{x:70,y:380,k:'ext',w:110,t:'S3 event',s:'doesn\'t wait'},
+alb:{x:270,y:240,w:130,t:'Load balancer'},
+fe:{x:450,y:240,w:140,t:'Frontend'},
+wm:{x:650,y:240,w:140,t:'Worker Manager'},
+place:{x:650,y:100,w:140,t:'Placement',s:'Service'},
+worker:{x:885,y:240,w:150,k:'dark',t:'Worker',s:'Firecracker microVM'},
+pkg:{x:885,y:100,k:'db',w:150,t:'Function package',s:'S3'},
+q:{x:450,y:445,k:'queue',w:140,t:'Internal queue',s:'SQS'},
+poll:{x:270,y:445,w:130,t:'Pollers'}},
+edges:{c1:{a:'caller',b:'alb',t:'invoke',lx:-6,ly:-12},s1:{a:'src',b:'alb',t:'event',lx:-6,ly:14},
+a1:{a:'alb',b:'fe'},
+w1:{a:'fe',b:'wm'},
+p1:{a:'wm',b:'place',o:-8,t:'1 · placement',lx:-56},
+i1:{a:'wm',b:'worker',t:'2 · Init()',ly:-12},
+k1:{a:'worker',b:'pkg',o:8,t:'download',lx:44},
+iv:{a:'fe',b:'worker',ap:[490,266],via:[[490,318],[885,318]],bp:[885,266],t:'3 · Invoke()',lx:62,ly:-10},
+q1:{a:'fe',b:'q',ap:[450,266],bp:[450,419],t:'queue it',lx:38,ly:3},
+q2:{a:'q',b:'poll',t:'take',ly:-12},
+pf:{a:'poll',b:'fe',ap:[300,419],via:[[300,330],[410,330]],bp:[410,266],t:'Invoke() (sync)',lx:-6,ly:-12}},
+notes:[{x:660,y:298,t:'steps 1 and 2 = cold start',c:'m'},{x:450,y:500,t:'202 Accepted to the caller',c:'m'}],
+steps:[{e:['c1','a1'],t:'A synchronous invoke',d:'The caller waits for the result. The load balancer forwards the request to an available frontend.',p:'invoke'},
+{e:['w1','p1','-p1'],t:'1. Placement',d:'The Worker Manager asks the Placement Service where to run the function. Placement provisions a sandbox on a worker host with room and returns its location.',p:'where?'},
+{e:['i1','k1','-k1'],t:'2. Init',d:'The Worker Manager calls Init, which downloads the Lambda package from S3 and sets up the runtime inside the microVM. Placement plus Init is the cold start.',p:'Init()'},
+{e:['iv','-iv','-a1','-c1'],t:'3. Invoke',d:'The frontend calls Invoke on the worker, and the response goes back to the caller.',p:'Invoke()'},
+{e:['c1','a1','iv','-iv'],n:['worker'],t:'Warm start',d:'The next request for the same function finds an environment that is already initialized. It skips placement and Init and goes straight to Invoke.',p:'warm'},
+{e:['s1','a1','q1'],t:'An asynchronous invoke',d:'An event, such as an S3 upload notification, reaches a frontend. The frontend puts it on an internal SQS queue and answers 202 Accepted right away.',p:'202'},
+{e:['q2','pf'],t:'Pollers',d:'Pollers assigned to the queue take the event and hand it to a frontend synchronously.',p:'event'},
+{e:['w1','i1','iv'],t:'Then the synchronous path',d:'From the frontend on, the event follows the synchronous steps: placement and Init if no warm environment is free, then Invoke. If the function fails, the event can be retried from the queue.',p:'Invoke()'}],
+cap:'Redrawn from the post\'s second and third panels. The microVM inside each worker is the isolation model drawn further down.'});
+
+/* cold start lab */
+{
+const W=900,H1=200,H2=110,P=50,T=90;
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+function run(){
+  const base=+$('#l-base').value,mult=+$('#l-spike').value,d=+$('#l-dur').value,init=+$('#l-init').value,lim=+$('#l-lim').value,prov=Math.min(+$('#l-prov').value,lim);
+  $('#l-basev').textContent=fmt(base)+' req/s';$('#l-spikev').textContent=mult+'× for 30 s';$('#l-durv').textContent=d+' ms';
+  $('#l-initv').textContent=init+' ms';$('#l-provv').textContent=prov<+$('#l-prov').value?fmt(prov)+' (capped by the limit)':fmt(prov);$('#l-limv').textContent=fmt(lim);
+  const rate=t=>t>=30&&t<60?base*mult:base,need=r=>Math.ceil(r*d/1000);
+  let E=Math.min(lim,Math.max(prov,need(base)));
+  const made=[],rows=[];let tot=0,cold=0,thr=0,peak=E,reach=-1;
+  for(let t=0;t<T;t++){
+    const r=rate(t),nd=need(r),recent=made.slice(Math.max(0,t-9)).reduce((a,b)=>a+b,0);
+    const n=Math.max(0,Math.min(nd-E,1000-recent,lim-E));made.push(n);E+=n;peak=Math.max(peak,E);
+    const served=Math.round(r*Math.min(1,nd?E/nd:1)),th=r-served,c=Math.min(n,served);
+    if(t>=30&&t<60&&reach<0&&E>=nd)reach=t-30;
+    rows.push({r,nd,E,c,w:served-c,th});tot+=r;cold+=c;thr+=th}
+  const served=tot-thr,cf=served?cold/served:0,p99=cf>0.01?init+d:d,spikeNeed=need(base*mult);
+  /* chart */
+  const mx=Math.max(...rows.map(o=>o.r))*1.08,bw=(W-P-8)/T,y1=v=>8+(H1-24)*(1-v/mx);
+  const me=Math.max(lim,...rows.map(o=>o.nd))*1.08,y2=v=>H1+12+(H2-24)*(1-v/me);
+  let s=`<svg viewBox="0 0 ${W} ${H1+H2+22}" style="min-width:640px;width:100%;display:block" role="img" aria-label="Requests per second split into warm, cold and throttled, and environments compared with what is needed">`;
+  s+=`<text x="${P-6}" y="${y1(mx/1.08)+4}" text-anchor="end" class="ax">${fmt(mx/1.08)}</text><text x="${P-6}" y="${y1(0)+4}" text-anchor="end" class="ax">0</text>`;
+  rows.forEach((o,t)=>{const x=P+t*bw;let yb=y1(0);[[o.w,'var(--blue)'],[o.c,'var(--amber)'],[o.th,'var(--red)']].forEach(([v,c])=>{if(v>0){const h=y1(0)-y1(v);s+=`<rect x="${(x+.5).toFixed(1)}" y="${(yb-h).toFixed(1)}" width="${(bw-1).toFixed(1)}" height="${Math.max(h,1).toFixed(1)}" fill="${c}"/>`;yb-=h}})});
+  s+=`<line x1="${P}" x2="${W-8}" y1="${y2(lim)}" y2="${y2(lim)}" stroke="var(--red)" stroke-dasharray="2 3"/><text x="${W-10}" y="${y2(lim)-4}" text-anchor="end" class="ax">limit ${fmt(lim)}</text>`;
+  const path=k=>rows.map((o,t)=>`${t?'L':'M'}${(P+t*bw+bw/2).toFixed(1)} ${y2(o[k]).toFixed(1)}`).join(' ');
+  s+=`<path d="${path('nd')}" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="5 4"/><path d="${path('E')}" fill="none" stroke="var(--ink)" stroke-width="2"/>`;
+  s+=`<text x="${P-6}" y="${y2(0)+4}" text-anchor="end" class="ax">0</text>`;
+  [0,30,60,90].forEach(t=>{const x=P+t*bw;s+=`<line x1="${x}" x2="${x}" y1="8" y2="${H1+H2}" stroke="var(--rule)"/><text x="${x}" y="${H1+H2+16}" text-anchor="${t===90?'end':t?'middle':'start'}" class="ax">${t} s${t===30?' · spike':t===60?' · back to normal':''}</text>`});
+  s+='</svg>';$('#l-svg').innerHTML=s;
+  const kv=[['Requests',fmt(tot)],['Cold starts',`${fmt(cold)} (${(cf*100).toFixed(2)}%)`],['Throttled (429)',`${fmt(thr)} (${(tot?thr/tot*100:0).toFixed(1)}%)`],['Peak environments / needed',`${fmt(peak)} / ${fmt(spikeNeed)}`],['p99 latency',`${fmt(p99)} ms`],['Spike fully served after',reach<0?'never':reach+' s']];
+  $('#l-kv').innerHTML=kv.map(([k,v])=>`<div><b>${v}</b><span>${k}</span></div>`).join('');
+  const st=$('#l-st');
+  if(thr>0){st.className='st bad';st.textContent=`${fmt(thr)} requests throttled`}
+  else if(cold>0){st.className='st wait';st.textContent=`${fmt(cold)} cold starts`}
+  else{st.className='st ok';st.textContent='every request warm'}
+  let note;
+  if(need(base)>lim)note=`Even the steady traffic needs ${fmt(need(base))} environments, more than the limit of ${fmt(lim)}, so requests are throttled the whole time.`;
+  else if(prov>=spikeNeed)note=`Provisioned concurrency of ${fmt(prov)} covers the spike's ${fmt(spikeNeed)} environments, so no request waits for Init. Those environments are billed whether they are busy or idle.`;
+  else if(spikeNeed>lim)note=`The spike needs ${fmt(spikeNeed)} environments (${fmt(base*mult)} req/s × ${d} ms) but the account allows ${fmt(lim)}. Lambda answers the rest with 429 until traffic drops. A higher limit or a shorter duration fixes it.`;
+  else if(reach>0)note=`A function gains at most 1,000 new environments every 10 seconds, so growing to ${fmt(spikeNeed)} took ${reach} seconds. Requests that found no environment in between were throttled.`;
+  else note=`The spike needs ${fmt(spikeNeed)} environments; ${fmt(cold)} were new, so ${fmt(cold)} requests waited an extra ${init} ms for placement and Init. After that, everything ran warm.`;
+  $('#l-note').textContent=note+' Simplified model: one-second steps, each new environment serves one cold request and then warm ones, and idle environments are kept for the whole 90 seconds.';
+}
+['#l-base','#l-spike','#l-dur','#l-init','#l-prov','#l-lim'].forEach(s=>$(s).addEventListener('input',run));run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:470,minw:880,label:{aws:'A photo upload pipeline on AWS Lambda with synchronous and asynchronous invokes',az:'A photo upload pipeline on Azure Functions with HTTP and Event Grid triggers'},
+nodes:{kofi:{x:70,y:235,k:'user',any:['Kofi','phone app']},
+api:{x:290,y:110,w:160,k:'svc',aws:['API Gateway','HTTP API','Amazon API Gateway'],az:['API Management','Consumption tier','Azure API Management'],r:'API front door'},
+url:{x:530,y:110,w:170,k:'svc',aws:['upload-url','Lambda, sync','the upload-url Lambda function'],az:['upload-url','HTTP trigger','the upload-url function (HTTP trigger)'],r:'Upload URL function',n:'Returns short-lived URLs that each allow one PUT.'},
+db:{x:800,y:110,w:160,k:'db',aws:['photos','DynamoDB','the photos table in Amazon DynamoDB'],az:['photos','Cosmos DB','the photos container in Azure Cosmos DB'],r:'Photo records'},
+raw:{x:290,y:360,w:160,k:'db',aws:['uploads','S3 bucket','the uploads bucket in Amazon S3'],az:['uploads','Blob container','the uploads container in Azure Blob Storage'],r:'Original photos'},
+evq:{x:560,y:360,w:160,k:'queue',aws:['Event queue','Lambda, internal','Lambda\'s internal event queue'],az:['Event Grid','system topic','an Azure Event Grid system topic'],r:'Event delivery',n:'Holds events and retries failed deliveries.'},
+resize:{x:800,y:360,w:160,k:'svc',aws:['resize','Lambda, async','the resize Lambda function'],az:['resize','Event Grid trigger','the resize function (Event Grid trigger)'],r:'Resize function'},
+thumbs:{x:1020,y:360,w:150,k:'db',aws:['thumbs','S3 bucket','the thumbs bucket in Amazon S3'],az:['thumbs','Blob container','the thumbs container in Azure Blob Storage'],r:'Thumbnails'},
+dlq:{x:1020,y:110,w:150,k:'queue',aws:['failed','SQS queue','an Amazon SQS queue set as the on-failure destination'],az:['dead-letter','Blob container','a dead-letter container in Azure Blob Storage'],r:'Failed events'}},
+edges:{k1:{a:'kofi',b:'api',t:'POST /uploads',lx:-34,ly:-6},a1:{a:'api',b:'url',t:'sync',ly:-12},u1:{a:'url',b:'db',t:'pending',ly:-12},
+k2:{a:'kofi',b:'raw',t:'PUT photo',lx:-30,ly:8},r1:{a:'raw',b:'evq',t:{aws:'ObjectCreated',az:'BlobCreated'},ly:-12},
+r2:{a:'evq',b:'resize',t:{aws:'invoke',az:'push'},ly:-12},t1:{a:'resize',b:'thumbs',t:'3 sizes',ly:-12},
+d1:{a:'resize',b:'db',t:'ready',lx:26},f1:{a:'resize',b:'dlq',t:'after retries',lx:40,ly:16}},
+steps:[{e:['k1','a1','u1','-a1','-k1'],t:'Ask for upload URLs',d:{aws:'Kofi picks 12 photos. The app calls POST /uploads on {api}, which invokes {url} synchronously and waits. The function writes a pending record to {db} and returns 12 presigned S3 URLs, each valid for 15 minutes.',az:'Kofi picks 12 photos. The app calls POST /uploads on {api}, which calls {url} and waits. The function writes a pending record to {db} and returns 12 SAS URLs signed with a user delegation key, each valid for 15 minutes.'},p:'POST'},
+{e:['k2'],t:'Upload straight to storage',d:{aws:'The app PUTs each photo to {raw}. The photo bytes never pass through a function, which keeps upload-url short and stays clear of Lambda\'s 6 MB payload limit for synchronous invokes.',az:'The app PUTs each photo to {raw}. The photo bytes never pass through a function, so upload-url stays short and the function app doesn\'t carry large request bodies.'},p:'PUT'},
+{e:['r1'],t:'Storage raises an event',d:{aws:'{raw} sends an ObjectCreated notification to the resize function. S3 invokes it asynchronously: the event goes onto {evq} and S3 is answered at once, just like the asynchronous path in the post.',az:'{raw} publishes a BlobCreated event to {evq}, which delivers it to the resize function with an HTTPS push.'},p:'event'},
+{e:['r2','t1','d1'],t:'Resize',d:'{resize} reads the original, writes three sizes (200, 800 and 1,600 pixels wide) to {thumbs} under keys built from the photo ID, and marks the record ready in {db}. The first photos of the batch start new environments, which are cold starts; later ones reuse warm environments.',p:'resize'},
+{e:['r2','f1'],t:'A photo that won\'t decode',d:{aws:'One file is corrupted and the function throws. Lambda retries the event twice, then sends it with the error details to {dlq}, where a nightly job looks at it.',az:'One file is corrupted and the function fails. Event Grid retries with exponential backoff, and when its attempts run out (by default 30 tries within 24 hours) writes the event to {dlq}, which is configured on the subscription.'},p:'retry'},
+{e:['k2','r1','r2','d1'],t:'The wedding',d:{aws:'Three hundred guests upload 4,000 photos in a few minutes. {resize} has reserved concurrency of 100, so at most 100 copies run at once and {db} isn\'t flooded. Throttled events stay in {evq} and are retried for up to 6 hours.',az:'Three hundred guests upload 4,000 photos in a few minutes. The resize function app has a maximum instance count, so it can\'t scale out far enough to flood {db}. Deliveries that fail or time out are retried by Event Grid.'},p:'4,000'}],
+extra:[['Cold starts on the sync path','Provisioned concurrency or SnapStart on upload-url','Always ready instances on the Flex Consumption plan','Kofi waits on upload-url, so that is where cold starts are felt.'],
+['Concurrency cap','Reserved concurrency on resize','Maximum instance count on the function app','Protects the database during bursts.'],
+['Logs and traces','CloudWatch Logs and X-Ray','Application Insights','On Lambda, a cold start shows up as Init Duration in the REPORT log line.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Slack decides to send a notification</title>
+<meta name="description" content="Slack's notification flowchart gate by gate, an interactive decider that traces every check, and a fan-out and delayed-push pipeline on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:6px 16px;margin:12px 0 16px}
+.opt{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:6px 0;border-bottom:1px solid var(--rule)}
+.opt>span:first-child{font-size:14px;font-weight:600}
+.opt .ctl{margin:0;gap:4px}
+.opt .tb{padding:5px 9px;font-size:12px}
+.trace{margin:0;padding-left:22px;display:grid;gap:4px;font-size:14px}
+.trace li span{margin-right:8px}
+.trace b{font:600 12px var(--fm);padding:1px 6px;border:1px solid var(--rule-strong)}
+.trace b.y{color:var(--green-deep);border-color:var(--green-deep)}.trace b.n{color:var(--red);border-color:var(--red)}
+.res .big{font:400 56px/1 var(--fd);margin:4px 0 8px}
+.res .big.ok{color:var(--green-deep)}.res .big.no{color:var(--red)}
+</style>
+</head>
+<body data-root="../" data-post="slack-notifications">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Architecture case studies</span><span>/</span><span>59</span></nav>
+<h1>How Slack decides to send a notification</h1>
+<p class="lead">"Should this message notify this person?" sounds like a yes-or-no question. Slack's answer is a flowchart with more than thirty decision boxes, covering muted channels, Do Not Disturb, @here, threads, per-device preferences and mobile push timing. The original post shares that flowchart as an example of why a simple feature can take much longer to build than people expect. This page walks through it gate by gate, turns it into a decider you can play with, and builds the delivery pipeline around it on AWS and Azure.</p>
+<div class="meta"><span class="chip">14 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Notification decider</span><a class="chip" href="https://blog.bytebytego.com/p/flowchart-of-how-slack-decides-to">Original post · Apr 12, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The point of the post</p>
+<h2 id="simple" data-toc="A simple feature">A simple feature that isn't</h2>
+<p>The post makes two observations about the flowchart. It is a great example of why a simple feature may take much longer to develop than many people think. And when the design is good, users don't notice the complexity at all: the feature just seems to work as intended.</p>
+<p>Every box exists because some user wanted something specific. Someone mutes a busy channel but still wants replies in the one thread they started. Someone is in Do Not Disturb, but an on-call engineer needs to reach them. Someone wants @here pings only while at their desk, and phone pushes only if they haven't already read the message on their laptop.</p>
+<p>Each wish is small. Together they interact, and the order of the checks decides the outcome.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Reading the chart</p>
+<h2 id="legend" data-toc="Four kinds of box">Four kinds of box</h2>
+<p>The flowchart's legend sorts its boxes into four kinds, and that split is a useful way to think about any rules engine:</p>
+<ul>
+<li><b>Pref:</b> a setting the user chose, such as "Channel muted?" or the channel notification preference for this device.</li>
+<li><b>Pref value:</b> one of the choices for a setting: Nothing, Everything, Mentions, Default, and for the global preference All, Mentions, DMs (mobile), Highlight words (mobile) and Never.</li>
+<li><b>User state or action:</b> facts about the moment: in Do Not Disturb, presence active, subscribed to the thread, past the mobile push timing threshold.</li>
+<li><b>Parsing:</b> facts about the message: is it a thread reply, a DM, an @mention, an @channel, @everyone or @here, does it contain a highlight word.</li>
+</ul>
+<p>Preferences change rarely and can be cached. State changes constantly. Parsing happens once per message. A real implementation keeps those three apart.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="gates"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Gate by gate</p>
+<h2 id="order" data-toc="The checks in order">The checks in order</h2>
+<table class="stack">
+<thead><tr><th>Check</th><th>If yes</th><th>If no</th></tr></thead>
+<tbody>
+<tr><td><b>Channel muted?</b></td><td>Stop with no notification, unless it's a thread message and the user follows the thread</td><td>Next check</td></tr>
+<tr><td><b>User in Do Not Disturb?</b></td><td>Stop, unless the sender overrides DnD</td><td>Next check</td></tr>
+<tr><td><b>@channel, @everyone or @here?</b></td><td>Stop if the user suppressed @channel mentions in this channel</td><td>Next check</td></tr>
+<tr><td><b>Thread message and user subscribed?</b></td><td>If the threads_everything preference is on: notify, unless the channel preference is Nothing</td><td>Go to the channel preference</td></tr>
+<tr><td><b>Channel preference for this device</b></td><td colspan="2">Nothing: no. Everything: yes, except thread replies the user doesn't follow. Mentions: only DMs, @mentions, comments on the user's own file (desktop), @here while active, and highlight words. Default: use the global preference.</td></tr>
+<tr><td><b>Mobile?</b></td><td>Wait until past the mobile push timing threshold</td><td>Notify</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">The note in the corner</span><p>The flowchart ends with a footnote: if the user's desktop client has its Mark as Read preference set to "mark the channel read," mobile pushes are not sent for messages marked read on the desktop, for example when the user has left the computer open on that channel.</p></div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="decider" data-toc="Notification decider">Notification decider</h2>
+<p class="lead">Set up a message and a recipient, and the decider walks the flowchart, listing every question it asks and the answer. Start from a preset, then change one thing at a time.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Should we send a notification?</span><span id="n-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="n-pre"></div>
+<div class="opts" id="n-opts"></div>
+<div class="cols">
+<div><h3>Questions asked</h3><ol id="n-trace" class="trace"></ol></div>
+<div><h3>Result</h3><div id="n-res" class="res"></div><p class="muted">In the Mentions path the decider counts @channel and @everyone as mentions. Where the flowchart draws no "no" branch, the decider treats it as no.</p></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Amara's team builds a chat product and needs the same decision for every recipient of every message. In a 2,000-member channel, one "@here standup moved to 10:30" means 2,000 runs of the flowchart, most of which end in no, plus a timer for each phone.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The flowchart is one pure function.</b> It takes the message, the user's preferences and the user's state, and returns a decision. That makes every branch testable with a table of cases, the way the decider above works.</li>
+<li><b>Fan out in batches.</b> One job per batch of recipients keeps a large channel from creating 2,000 separate queue messages, and lets each batch read preferences in bulk.</li>
+<li><b>Delay instead of polling.</b> The mobile timing threshold becomes a delayed message. When it arrives, the sender checks the read marker once, instead of a loop watching for reads.</li>
+<li><b>State is short-lived.</b> Presence, DnD and read markers live in an in-memory store with expiry. Preferences live in a database and change rarely, so they cache well.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For any "design a notification system" question.</p></div>
+<ol class="steps">
+<li><p>Separate preferences, user state and message parsing.</p></li>
+<li><p>Order the checks: mute, DnD, broadcast mentions, threads, preferences.</p></li>
+<li><p>Preferences per device, with a channel level and a global default.</p></li>
+<li><p>Fan out per recipient in batches; decide in a pure, testable function.</p></li>
+<li><p>Desktop now, mobile after a delay, skipped if already read.</p></li>
+<li><p>Say why a small feature needs this much logic, as the post does.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A channel is muted. Can a message in it still notify the user?</summary><div><p>Yes, if it is a thread message and the user is subscribed to that thread.</p></div></details>
+<details class="qa"><summary>What stops an @channel message before any preference is consulted?</summary><div><p>Do Not Disturb without an override, or the user having suppressed @channel mentions for that channel.</p></div></details>
+<details class="qa"><summary>Which messages notify a user whose channel preference is Mentions?</summary><div><p>DMs, @mentions, comments on a file the user owns (desktop), @here while the user is active, and messages with a highlight word. Thread replies also need the user to follow the thread.</p></div></details>
+<details class="qa"><summary>What does the Default channel preference do?</summary><div><p>It defers to the user's global notification preference for that device: All, Mentions, DMs or highlight words on mobile, or Never.</p></div></details>
+<details class="qa"><summary>Why might a phone get no push for a message that would notify on desktop?</summary><div><p>Mobile pushes wait for the push timing threshold, and if the message is read on desktop first, with "mark the channel read" on, the push is not sent.</p></div></details>
+<details class="qa"><summary>What is the post's takeaway?</summary><div><p>A feature that looks simple can take much longer to build than expected, and a good design hides that complexity so the feature just works.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/flowchart-of-how-slack-decides-to">“Flowchart of how slack decides to send a notification”</a> (Apr 12, 2022) by Alex Xu, ByteByteGo newsletter, also the lead item of <a href="https://blog.bytebytego.com/p/flowchart-of-how-slack-decides-to-923">Episode 3</a> (Apr 16, 2022). The flowchart itself comes from Slack’s engineering blog, as the post credits. The gate diagram, the decider and the examples are drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the gates in order */
+Flow($('#f-main'),{w:1000,h:500,minw:820,label:'The order of Slack\'s notification checks: muted channel, Do Not Disturb, broadcast mentions, threads, channel preference, global preference, and mobile timing',
+nodes:{st:{x:70,y:90,w:110,k:'doc',t:'New message'},
+g1:{x:215,y:90,w:140,t:'Channel muted?'},g2:{x:370,y:90,w:140,t:'In DnD?'},g3:{x:525,y:90,w:140,t:'@channel, @here?'},g4:{x:690,y:90,w:160,t:'Followed thread?',s:'threads_everything'},
+pref:{x:880,y:90,w:170,t:'Channel pref',s:'for this device'},
+pn:{x:550,y:250,w:120,k:'pink',t:'Nothing'},pe:{x:690,y:250,w:120,k:'pink',t:'Everything'},pm:{x:830,y:250,w:120,k:'pink',t:'Mentions'},pd:{x:950,y:250,w:90,k:'pink',t:'Default'},
+gl:{x:950,y:340,w:90,t:'Global pref'},
+no:{x:290,y:420,w:150,k:'dark',t:'NO'},yes:{x:690,y:420,w:150,k:'svc',t:'YES'},mob:{x:900,y:440,w:170,t:'Mobile?',s:'wait for threshold'}},
+edges:{s0:{a:'st',b:'g1'},n1:{a:'g1',b:'g2'},n2:{a:'g2',b:'g3'},n3:{a:'g3',b:'g4'},n4:{a:'g4',b:'pref'},
+x1:{a:'g1',b:'no',t:'muted',lx:-26},x2:{a:'g2',b:'no',t:'DnD',lx:-20},x3:{a:'g3',b:'no',t:'suppressed',lx:-6,ly:-14},
+y4:{a:'g4',b:'yes',ap:[620,116],bp:[620,394]},
+p0:{a:'pref',b:'pn'},p1:{a:'pref',b:'pe'},p2:{a:'pref',b:'pm'},p3:{a:'pref',b:'pd'},
+xn:{a:'pn',b:'no'},ye:{a:'pe',b:'yes'},ym:{a:'pm',b:'yes'},
+d1:{a:'pd',b:'gl'},dg:{a:'gl',b:'yes'},
+y1:{a:'yes',b:'mob'}},
+steps:[{e:['s0','x1'],t:'Channel muted?',d:'A muted channel means no notification, unless the message is in a thread the user follows.',p:'muted'},
+{e:['n1','x2'],t:'Do Not Disturb',d:'A user in DnD gets nothing, unless the sender chooses to override it.',p:'DnD'},
+{e:['n2','x3'],t:'@channel, @everyone, @here',d:'Broadcast mentions are dropped if the user suppressed @channel mentions in this channel. Otherwise the checks continue.',p:'@here'},
+{e:['n3','y4'],t:'Followed threads',d:'A reply in a thread the user follows notifies right away when the threads_everything preference is on, unless the channel preference is Nothing.',p:'reply'},
+{e:['n4','p0','p1','p2','p3'],t:'Channel preference, per device',d:'Every channel has a setting per device: Nothing, Everything, Mentions, or Default, which defers to the global preference.',p:'pref'},
+{e:['xn'],t:'Nothing',d:'Nothing means no notification from this channel on this device.',p:'no'},
+{e:['ye','ym'],t:'Everything and Mentions',d:'Everything notifies for any message, except replies in threads the user doesn\'t follow. Mentions only for DMs, @mentions, comments on the user\'s own file, @here while active, and highlight words.',p:'match'},
+{e:['d1','dg'],t:'Default: the global preference',d:'The global preference has the same idea with its own options: All, Mentions, DMs or highlight words on mobile, or Never.',p:'global'},
+{e:['y1'],t:'Mobile timing',d:'A yes on mobile waits for the push timing threshold. If the user reads the message on desktop first, with "mark the channel read" on, no push is sent.',p:'push'}],
+notes:[{x:290,y:472,t:'along the top row, an arrow to the right means no',c:'m'}],
+cap:'A simplified, original drawing of the order of checks in the flowchart the post shares. The full chart has over thirty boxes.'});
+
+/* notification decider */
+{
+const B2=[[false,'No'],[true,'Yes']];
+const O=[['kind','Message',[['channel','Channel message'],['thread','Thread reply'],['dm','Direct message']]],
+['ment','It mentions',[['none','Nobody'],['user','@you'],['channel','@channel or @everyone'],['here','@here']]],
+['hw','Highlight word',B2],['file','Comment on your file',B2],
+['muted','Channel muted',B2],['sub','You follow the thread',B2],['dnd','Do Not Disturb',B2],['ovr','Sender overrides DnD',B2],['sup','@channel suppressed here',B2],['te','threads_everything',B2],
+['chan','Channel pref, this device',[['default','Default'],['everything','Everything'],['mentions','Mentions'],['nothing','Nothing']]],
+['glob','Global pref, this device',[['all','All'],['mentions','Mentions'],['dms','DMs (mobile)'],['hl','Highlight words (mobile)'],['never','Never']]],
+['act','Presence active',B2],['dev','Device',[['desktop','Desktop'],['mobile','Mobile']]],['past','Past push timing threshold',B2],['read','Read on desktop, mark channel read',B2]];
+const BASE={kind:'channel',ment:'none',hw:false,file:false,muted:false,sub:false,dnd:false,ovr:false,sup:false,te:false,chan:'default',glob:'mentions',act:true,dev:'desktop',past:false,read:false};
+const PRE=[['Busy channel, Mentions',{chan:'mentions'}],['@you in a muted channel',{muted:true,ment:'user'}],['Followed thread in a muted channel',{muted:true,kind:'thread',sub:true,te:true}],
+['@here while away',{ment:'here',act:false}],['DM in DnD, overridden',{kind:'dm',dnd:true,ovr:true}],['Phone push, read on laptop',{ment:'user',dev:'mobile',past:true,read:true}]];
+let o={...BASE,...PRE[0][1]};
+const lab=(k,v)=>O.find(x=>x[0]===k)[2].find(x=>x[0]===v)[1];
+function decide(o){
+  const T=[],q=(t,a,v)=>{T.push([t,v!==undefined?v:(a?'Yes':'No')]);return a},res=(ok,why)=>({ok,why,T});
+  const isT=o.kind==='thread',dm=o.kind==='dm';
+  if(q('Channel muted?',o.muted)&&!q('Thread message and user subscribed?',isT&&o.sub))return res(false,'The channel is muted.');
+  if(q('User in DnD?',o.dnd)&&!q('DnD override?',o.ovr))return res(false,'The user is in Do Not Disturb.');
+  if(q('@channel / @everyone / @here message?',o.ment==='channel'||o.ment==='here')&&q('@channel mentions suppressed?',o.sup))return res(false,'@channel mentions are suppressed in this channel.');
+  if(q('Thread message and user subscribed?',isT&&o.sub)&&q('threads_everything pref on?',o.te)){
+    if(q('Channel notification pref is "Nothing"?',o.chan==='nothing'))return res(false,'The channel preference is Nothing.');
+    return res(true,'A reply in a followed thread, with threads_everything on.')}
+  const thread=why=>{if(!q('Thread message?',isT))return res(true,why);if(q('User subscribed?',o.sub))return res(true,why+' The user follows the thread.');return null};
+  const notFollowed=()=>res(false,'A thread reply the user doesn\'t follow.');
+  const mentions=()=>{
+    if(q('DM?',dm)){const r=thread('A direct message.');if(r)return r}
+    if(q('@mention, or comment on a file the user owns (desktop)?',o.ment==='user'||o.ment==='channel'||(o.file&&o.dev==='desktop')))return res(true,'The message mentions the user.');
+    if(q('@here?',o.ment==='here')){if(!q('User presence active?',o.act))return res(false,'@here only notifies users who are active.');return thread('@here while the user is active.')||notFollowed()}
+    if(q('Highlight word?',o.hw))return thread('The message contains a highlight word.')||notFollowed();
+    return res(false,'Nothing in the message is for this user.')};
+  q('Channel notification pref for this device?',true,lab('chan',o.chan));
+  if(o.chan==='nothing')return res(false,'The channel preference is Nothing.');
+  if(o.chan==='everything'){const r=thread('The channel preference is Everything.');if(r)return r;T.push(['Not subscribed: treat as Mentions','→']);return mentions()}
+  if(o.chan==='mentions')return mentions();
+  q('Global notification pref for this device?',true,lab('glob',o.glob));
+  if(o.glob==='never')return res(false,'The global preference is Never.');
+  if(o.glob==='all'){const r=thread('The global preference is All.');if(r)return r;T.push(['Not subscribed: treat as Mentions','→']);return mentions()}
+  if(o.glob==='mentions')return mentions();
+  if(o.glob==='dms')return q('DM?',dm)?(thread('A direct message.')||notFollowed()):res(false,'With DMs (mobile), only direct messages notify.');
+  return q('@mention or highlight word?',o.ment==='user'||o.hw)?(thread('A mention or highlight word.')||notFollowed()):res(false,'With Highlight words (mobile), only mentions and highlight words notify.')}
+function draw(){
+  $('#n-pre').innerHTML='<span class="muted" style="margin-right:6px">Presets</span>'+PRE.map((p,i)=>`<button type="button" class="tb" data-p="${i}">${p[0]}</button>`).join('');
+  $$('#n-pre [data-p]').forEach(b=>b.addEventListener('click',()=>{o={...BASE,...PRE[+b.dataset.p][1]};draw()}));
+  $('#n-opts').innerHTML=O.map(([k,l,vs])=>`<div class="opt"><span>${l}</span><span class="ctl">${vs.map(([v,t])=>`<button type="button" class="tb" data-k="${k}" data-v="${v}" aria-pressed="${o[k]===v}">${t}</button>`).join('')}</span></div>`).join('');
+  $$('#n-opts [data-k]').forEach(b=>b.addEventListener('click',()=>{const v=b.dataset.v;o[b.dataset.k]=v==='true'?true:v==='false'?false:v;draw()}));
+  const r=decide(o),T=r.T;let del='';
+  if(r.ok){if(o.dev==='mobile'){T.push(['Mobile?','Yes']);if(!o.past){T.push(['Past mobile push timing threshold?','No']);del='Wait: the push is held until the timing threshold passes.'}else{T.push(['Past mobile push timing threshold?','Yes']);if(o.read){T.push(['Read on desktop with "mark the channel read"?','Yes']);del='No push: the message was already read on desktop.'}else del='Send the mobile push now.'}}else{T.push(['Mobile?','No']);del='Notify on desktop now.'}}
+  $('#n-trace').innerHTML=T.map(([t,a])=>`<li><span>${esc(t)}</span><b class="${a==='Yes'?'y':a==='No'?'n':''}">${esc(a)}</b></li>`).join('');
+  const sent=r.ok&&!/^No push|^Wait/.test(del);
+  $('#n-res').innerHTML=`<div class="big ${r.ok?'ok':'no'}">${r.ok?'YES':'NO'}</div><p>${esc(r.why)}</p>${del?`<p><b>${esc(del)}</b></p>`:''}`;
+  const s=$('#n-st');s.className='st '+(sent?'ok':r.ok?'wait':'bad');s.textContent=sent?'notification sent':r.ok?'yes, but held':'no notification'}
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:480,minw:900,label:{aws:'A notification pipeline on AWS: fan-out, a decision function, WebSocket delivery and delayed mobile push',az:'A notification pipeline on Azure: fan-out, a decision function, WebSocket delivery and delayed mobile push'},
+nodes:{snd:{x:60,y:240,k:'user',any:['Sender','posts @here']},
+msg:{x:240,y:240,w:160,k:'svc',aws:['Message service','ECS','the message service on Amazon ECS'],az:['Message service','Container Apps','the message service on Azure Container Apps'],r:'Message service'},
+fan:{x:450,y:240,w:150,k:'queue',aws:['SQS','fan-out jobs','Amazon SQS'],az:['Service Bus','fan-out jobs','Azure Service Bus'],r:'Fan-out queue'},
+dec:{x:670,y:240,w:170,k:'svc',aws:['Lambda','the flowchart','the decision function on AWS Lambda'],az:['Functions','the flowchart','the decision function on Azure Functions'],r:'Decision function'},
+prefs:{x:670,y:80,w:170,k:'db',aws:['DynamoDB','preferences','Amazon DynamoDB'],az:['Cosmos DB','preferences','Azure Cosmos DB'],r:'Preferences'},
+state:{x:670,y:410,w:190,k:'db',aws:['ElastiCache','presence · DnD · read','Amazon ElastiCache'],az:['Azure Managed Redis','presence · DnD · read','Azure Managed Redis'],r:'User state'},
+ws:{x:960,y:100,w:170,k:'svc',aws:['API Gateway','WebSocket API','an API Gateway WebSocket API'],az:['Web PubSub','WebSockets','Azure Web PubSub'],r:'Desktop delivery'},
+delay:{x:960,y:250,w:170,k:'queue',aws:['SQS','delayed messages','an SQS queue with per-message delay'],az:['Service Bus','scheduled messages','Service Bus scheduled messages'],r:'Push timer'},
+push:{x:960,y:410,w:170,k:'svc',aws:['SNS','mobile push','Amazon SNS mobile push'],az:['Notification Hubs','mobile push','Azure Notification Hubs'],r:'Mobile push',n:'Delivers through APNs and Firebase Cloud Messaging.'}},
+edges:{s1:{a:'snd',b:'msg',ly:-12},m1:{a:'msg',b:'fan',t:'batches',ly:-12},f1:{a:'fan',b:'dec',ly:-12},
+p1:{a:'dec',b:'prefs',o:8,t:'prefs',lx:30},st1:{a:'dec',b:'state',o:-8,t:'state',lx:-30},
+w1:{a:'dec',b:'ws',t:'desktop now',lx:-16,ly:-10},d1:{a:'dec',b:'delay',t:'mobile: wait',ly:-12},
+t1:{a:'delay',b:'push',t:'if unread',lx:40},r1:{a:'push',b:'state',t:'read?',ly:-12}},
+steps:[{e:['s1','m1'],t:'One message, 2,000 recipients',d:'Someone writes "@here standup moved to 10:30" in a 2,000-member channel. {msg} stores it and puts four fan-out jobs of 500 recipients each on {fan}.',p:'@here'},
+{e:['f1','p1','-p1','st1','-st1'],t:'Run the flowchart per recipient',d:'{dec} reads each batch\'s preferences from {prefs} in bulk and presence, DnD and read markers from {state}, then runs the flowchart for every recipient. Most answers are no: muted channel, DnD, or not active for @here.',p:'decide'},
+{e:['w1'],t:'Desktop: now',d:'For recipients whose answer is yes on desktop, {ws} pushes a banner over their open connection.',p:'banner'},
+{e:['d1'],t:'Mobile: wait for the threshold',d:{aws:'For each phone with a yes, the function sends a message to {delay} with a delay equal to the user\'s push timing threshold. SQS allows delays of up to 15 minutes per message.',az:'For each phone with a yes, the function schedules a Service Bus message for the user\'s push timing threshold, using the scheduled enqueue time.'},p:'timer'},
+{e:[],n:['state'],t:'Amara reads it on a laptop',d:'Within a minute, Amara opens the channel on desktop, and the desktop client marks it read. The read marker lands in {state}.',p:'read'},
+{e:['t1','r1','-r1'],t:'The timer fires',d:'{push} first checks the read marker in {state}. Amara\'s phone gets nothing. Recipients who haven\'t read it get a push through APNs or Firebase Cloud Messaging.',p:'push'}],
+extra:[['Testing the rules','Table-driven unit tests of the decision function','Table-driven unit tests of the decision function','One row per path through the flowchart.'],
+['Spikes','SQS buffers fan-out; Lambda concurrency limit protects the database','Service Bus buffers fan-out; maximum instance count protects the database','A huge channel shouldn\'t slow down DMs.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interview question: Design Twitter</title>
+<meta name="description" content="The life of a tweet from Twitter's 2013 talk, a fanout lab from ten followers to thirty million, a Snowflake ID generator and decoder, and a microblog on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.fld{display:block;margin:0 0 10px}
+.fld>span{display:block;font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 4px}
+.fld input{width:100%;box-sizing:border-box}
+.fbar{position:relative;height:18px;border:1.5px solid var(--rule-strong);background:#fff;margin:6px 0 4px;overflow:hidden}
+.fbar>div{position:absolute;inset:0 auto 0 0;width:0;background:var(--blue)}
+#f-pct{font:500 12.5px var(--fm);margin:4px 0 0;color:var(--ink)}
+.bits{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0}
+.bits>div{border:1.5px solid var(--rule-strong);padding:6px 8px;background:#fff;min-width:0}
+.bits span{display:block;font:500 10.5px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 3px}
+.bits code{font:600 13px var(--fm);word-break:break-all;letter-spacing:.04em}
+.bits .s1{flex:1 1 380px;border-color:var(--blue)}.bits .s1 code{color:var(--blue-deep)}
+.bits .s2,.bits .s3{border-color:#b26b00}.bits .s4{border-color:var(--green-deep)}
+#s-log{font-size:12.5px;min-height:1.6em}
+</style>
+</head>
+<body data-root="../" data-post="design-twitter">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Architecture case studies</span><span>/</span><span>61</span></nav>
+<h1>Interview question: Design Twitter</h1>
+<p class="lead">Episode 5's main item summarizes a 2013 Twitter tech talk: how a tweet travels from the Write API to every follower's home timeline, into search, and out as push notifications. This page animates that life of a tweet, lets you fan out a tweet from accounts with ten followers or thirty million, generates and decodes 64-bit Snowflake IDs, and builds a small version on AWS and Azure. The same issue's items on processes and threads, choosing a database, and unique ID generators are covered along the way.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Fanout and ID labs</span><a class="chip" href="https://blog.bytebytego.com/p/interview-question-design-twitter">Original post · Apr 29, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="life"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The life of a tweet</p>
+<h2 id="five" data-toc="The life of a tweet">Five steps to a home timeline</h2>
+<ol>
+<li>A tweet comes in through the Write API.</li>
+<li>The Write API routes the request to the Fanout service.</li>
+<li>The Fanout service does a lot of processing and stores the result in the Redis cache.</li>
+<li>The Timeline service finds the Redis server that holds a user's home timeline.</li>
+<li>The user pulls their home timeline through the Timeline service.</li>
+</ol>
+<p>The post notes the talk dates from 2013 and that its diagram was redrawn because the original was hard to read. It still describes a common pattern: do the expensive work when a tweet is written, so reading a timeline is a cheap lookup.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Beyond the timeline</p>
+<h2 id="search" data-toc="Search and push">Search and push</h2>
+<p><b>Search and discovery</b> has three parts in the post:</p>
+<ul>
+<li><b>Ingester</b> annotates and tokenizes tweets so they can be indexed.</li>
+<li><b>Earlybird</b> stores the search index.</li>
+<li><b>Blender</b> creates the search and discovery timelines.</li>
+</ul>
+<p><b>Push compute</b>, on an asynchronous path from the Write API, sends HTTP push and mobile push, which is how notifications reach people.</p>
+<p>High Scalability's summary of the same talk adds detail: a home timeline in Redis holds 800 entries of tweet IDs, not full tweets, so the Timeline service "hydrates" them; Earlybird is a modified Lucene with the index in RAM; and Blender queries every Earlybird shard and merges the results.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="fanout" data-toc="Fanout lab">Fanout lab</h2>
+<p class="lead">Writing a tweet into every follower's timeline costs one Redis write per follower per copy. That is cheap for most accounts and huge for a few. The talk summary gives three figures used as defaults here: three copies of each timeline entry, 800 entries per timeline, and about 300,000 timeline deliveries a second. The lab assumes all of that capacity serves this one tweet.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One tweet, many timelines</span><span id="f-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Strategy"><button type="button" class="tb" data-fs="push" aria-pressed="true">Fan out on write</button><button type="button" class="tb" data-fs="pull" aria-pressed="false">Fan out on read</button><button type="button" class="tb" data-fs="hyb" aria-pressed="false">Hybrid</button><span class="gap"></span><button type="button" class="tb pri" id="f-go">Send the tweet</button></div>
+<div class="ctl" role="group" aria-label="Examples"><span class="muted">Author</span><button type="button" class="tb" data-fx="2.3">200 followers</button><button type="button" class="tb" data-fx="5">100,000</button><button type="button" class="tb" data-fx="7.49">31 million</button></div>
+<div class="cols">
+<div>
+<label class="rng">Author's followers <b id="f-nv"></b><input type="range" id="f-n" min="1" max="8" step="0.01" value="2.3"></label>
+<label class="rng">Timeline deliveries per second <b id="f-rv"></b><input type="range" id="f-r" min="10000" max="1000000" step="10000" value="300000"></label>
+<label class="rng">Copies of each timeline <b id="f-cv"></b><input type="range" id="f-c" min="1" max="3" step="1" value="3"></label>
+</div>
+<div>
+<label class="rng">Accounts the reader follows <b id="f-fv"></b><input type="range" id="f-f" min="10" max="2000" step="10" value="400"></label>
+<label class="rng">Of those, big accounts <b id="f-bv"></b><input type="range" id="f-b" min="0" max="50" step="1" value="5"></label>
+<label class="rng">Hybrid: skip fanout above <b id="f-tv"></b><input type="range" id="f-t" min="3" max="7" step="0.1" value="5"></label>
+</div>
+</div>
+<div class="fbar"><div id="f-fill"></div></div><p class="mono" id="f-pct"></p>
+<div class="kv" id="f-kv"></div>
+<p id="f-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="ids"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="uid" data-toc="Unique ID generator">Unique ID generator</h2>
+<p class="lead">Every tweet, user and message needs an ID. The issue lists what social networks such as Facebook, Twitter and LinkedIn want from one, and its diagram gives a reason for each and compares the common solutions.</p>
+<div class="cols">
+<table class="stack">
+<thead><tr><th>Requirement</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td><b>Globally unique</b></td><td>Otherwise IDs collide.</td></tr>
+<tr><td><b>Roughly sorted by time</b></td><td>Posts and users can be sorted by time without fetching anything else.</td></tr>
+<tr><td><b>Numerical only</b></td><td>Numbers sort naturally by time.</td></tr>
+<tr><td><b>64 bits</b></td><td>2³² is about 4 billion, not enough; 2¹²⁸ wastes space.</td></tr>
+<tr><td><b>Scalable, low latency</b></td><td>Many IDs a second, fast.</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th>Solution</th><th>Trade-off from the diagram</th></tr></thead>
+<tbody>
+<tr><td><b>DB auto-increment</b></td><td>Easy to set up; only works with a single server.</td></tr>
+<tr><td><b>UUID</b></td><td>Easy and globally unique; long, not sorted by time, not numeric.</td></tr>
+<tr><td><b>DB ticket server</b></td><td>Well understood; a single server is a single point of failure, several servers give unsorted IDs.</td></tr>
+<tr><td><b>Redis counters</b></td><td>No database needed (A gives 1, 3, 5…, B gives 2, 4, 6…); adding or removing servers is complex.</td></tr>
+<tr><td><b>Twitter Snowflake</b></td><td>Open sourced by Twitter and widely used.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Snowflake ID lab</span><span id="s-st" class="st wait"></span></div>
+<div class="sim-b">
+<p>A Snowflake ID packs three numbers into 64 bits: 41 bits of milliseconds since a custom epoch, 10 bits of machine ID (5 for the datacenter and 5 for the worker in Twitter's code), and a 12-bit sequence for IDs made in the same millisecond on the same machine. The top bit stays 0.</p>
+<div class="cols">
+<div>
+<label class="rng">Datacenter <b id="s-dv"></b><input type="range" id="s-d" min="0" max="31" value="3"></label>
+<label class="rng">Worker <b id="s-wv"></b><input type="range" id="s-w" min="0" max="31" value="17"></label>
+<div class="ctl"><button type="button" class="tb pri" id="s-gen">Make an ID now</button><button type="button" class="tb" id="s-burst">Make 5 in the same millisecond</button></div>
+</div>
+<div>
+<label class="fld"><span>Decode any ID (decimal)</span><input type="text" id="s-in" spellcheck="false" inputmode="numeric"></label>
+<div class="kv" id="s-kv"></div>
+</div>
+</div>
+<div class="bits" id="s-bits" aria-label="The ID's 64 bits by field"></div>
+<pre class="code" id="s-log"></pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="proc"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="pt" data-toc="Process vs thread">Program, process and thread</h2>
+<p>A popular interview question. A <b>program</b> is an executable file of instructions, stored passively on disk. One program can have many processes: Chrome, for example, creates a separate process for each tab. A <b>process</b> is a program in execution, loaded into memory with resources such as registers, a program counter and a stack. A <b>thread</b> is the smallest unit of execution within a process.</p>
+<ol>
+<li>The program contains a set of instructions.</li>
+<li>It is loaded into memory and becomes one or more running processes.</li>
+<li>Each process gets memory and resources and has one or more threads. In Microsoft Word, one thread might check spelling while another inserts text.</li>
+</ol>
+</div>
+<div class="prose">
+<table class="stack">
+<thead><tr><th></th><th>Process</th><th>Thread</th></tr></thead>
+<tbody>
+<tr><td><b>Independence</b></td><td>Usually independent</td><td>Exists inside a process</td></tr>
+<tr><td><b>Memory</b></td><td>Its own address space</td><td>Shared with the process's other threads</td></tr>
+<tr><td><b>Create and end</b></td><td>Heavyweight, slower</td><td>Lighter</td></tr>
+<tr><td><b>Context switch</b></td><td>More expensive</td><td>Cheaper</td></tr>
+<tr><td><b>Communication</b></td><td>Slower, through the OS</td><td>Faster, through shared memory</td></tr>
+</tbody>
+</table>
+<p>The post's two questions. A <b>coroutine</b> is paused and resumed by the program itself at points it chooses, so thousands can share one thread; threads are scheduled by the operating system, which can switch them at any moment. To <b>list running processes</b> on Linux:</p>
+<pre class="code">ps aux            <span class="c"># every process</span>
+ps -eLf           <span class="c"># every thread, one line each</span>
+top -H            <span class="c"># live view, threads shown</span>
+pstree -p         <span class="c"># parent and child processes</span></pre>
+</div>
+</div></section>
+
+<section class="sec" id="dbguide"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="db" data-toc="Choosing a database">A visual guide to choosing a database</h2>
+<p>Picking a database is a long-term commitment, so choose the right one for the job. Data can be structured (an SQL table schema), semi-structured (JSON, XML) or unstructured (blobs). The issue's guide, credited to Satish Chandra Gupta, lists twelve categories: relational, columnar, key-value, in-memory, wide column, time series, immutable ledger, geospatial, graph, document, text search and blob.</p>
+<p>The full walk-through, with a picker and the AWS and Azure product for each category, is on <a href="choosing-a-database.html">Which database shall I use?</a></p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="li" data-toc="Twitter and LinkedIn">Twitter and LinkedIn</h2>
+<p>The issue asks what differences between LinkedIn and Twitter might shape their architectures. Two likely ones. Twitter's follow graph is one-way and very uneven: a few accounts have tens of millions of followers, which is what makes fanout on write expensive at the top. LinkedIn's connections are mutual and capped at 30,000, so that part of its graph is more even, though people can also be followed. And a feed ranked by relevance rather than time moves work from write time to read time, whichever site does it.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Sana's team runs a small microblogging app for a city's sports clubs: members follow clubs and each other. The design follows the life of a tweet from the talk, including skipping fanout for the biggest accounts.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>IDs only in the cache.</b> A timeline of 800 post IDs is 6.4 KB of raw IDs. Full posts live once, in the posts table, and the timeline service fetches them in a batch.</li>
+<li><b>Lists trimmed on write.</b> Each fanout write pushes an ID onto the head of a Redis list and trims the list to 800, so memory per member stays fixed.</li>
+<li><b>The stream absorbs bursts.</b> A goal scored in a derby produces a spike of posts; the stream holds them while the fanout workers catch up, and the write API stays fast.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "design Twitter".</p></div>
+<ol class="steps">
+<li><p>Write API stores the tweet and hands off to fanout asynchronously.</p></li>
+<li><p>Fan out tweet IDs to cached home timelines; cap their length.</p></li>
+<li><p>Hydrate IDs into tweets at read time.</p></li>
+<li><p>Merge the biggest accounts at read time instead of fanning out.</p></li>
+<li><p>Index for search separately; scatter-gather across shards.</p></li>
+<li><p>Use 64-bit, time-sorted IDs such as Snowflake.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Which service writes a new tweet into followers' timelines?</summary><div><p>The Fanout service, which stores timelines in the Redis cache.</p></div></details>
+<details class="qa"><summary>Why store tweet IDs in timelines rather than whole tweets?</summary><div><p>A tweet appears in many timelines. IDs are 8 bytes each, so timelines stay small, and the tweet text is stored once and fetched when a timeline is read.</p></div></details>
+<details class="qa"><summary>An account has 31 million followers. What goes wrong with fanout on write?</summary><div><p>One tweet means tens of millions of writes, so the last followers see it minutes later. The talk summary cites up to five minutes for such an account; the fix is to merge those accounts' tweets at read time.</p></div></details>
+<details class="qa"><summary>What do the Ingester, Earlybird and Blender do?</summary><div><p>Ingester tokenizes and annotates tweets for indexing, Earlybird stores the search index, and Blender builds search and discovery timelines from it.</p></div></details>
+<details class="qa"><summary>How many IDs can one Snowflake worker make in a millisecond?</summary><div><p>4,096, the range of the 12-bit sequence. After that it waits for the next millisecond.</p></div></details>
+<details class="qa"><summary>Do two threads of one process share memory?</summary><div><p>Yes. Threads of the same process share its memory; separate processes each have their own.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/interview-question-design-twitter">“Interview question: Design Twitter (Episode 5)”</a> (Apr 29, 2022) by Alex Xu, ByteByteGo newsletter, including its items on process vs thread, choosing a database (guide credited to Satish Chandra Gupta) and unique ID generators. Timeline details are from High Scalability’s <a href="http://highscalability.com/blog/2013/7/8/the-architecture-twitter-uses-to-deal-with-150m-active-users.html">summary of the 2013 talk</a>; the Snowflake layout and epoch are from Twitter’s <a href="https://github.com/twitter-archive/snowflake/tree/snowflake-2010">archived Snowflake repository</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the life of a tweet, redrawn from the post */
+Flow($('#f-main'),{w:1000,h:640,minw:860,label:'A tweet goes through the Write API to Fanout and Redis timelines, to the Ingester and Earlybird search index, and to push compute',
+regions:[{x:60,y:225,w:880,h:205,t:''},{x:690,y:280,w:240,h:140,t:'Push compute'}],
+nodes:{tw:{x:500,y:55,w:170,k:'app',t:'New tweet'},wapi:{x:500,y:150,w:170,t:'Write API'},
+ing:{x:200,y:270,w:150,t:'Ingester',s:'tokenize, annotate'},fan:{x:500,y:270,w:150,t:'Fanout'},
+eb:{x:200,y:375,w:170,k:'db',h:56,t:'Earlybird',s:'search index'},rds:{x:500,y:375,w:170,k:'db',h:56,t:'Redis',s:'timeline cache'},
+mp:{x:810,y:320,w:120,h:44,t:'Mobile push'},hp:{x:810,y:385,w:120,h:44,t:'HTTP push'},
+bl:{x:200,y:480,w:150,t:'Blender'},tl:{x:500,y:480,w:170,t:'Timeline service'},
+o1:{x:200,y:585,w:190,k:'app',t:'Search · discovery'},o2:{x:500,y:585,w:170,k:'app',t:'Home timeline'},o3:{x:810,y:585,w:150,k:'app',t:'Notifications'}},
+edges:{e1:{a:'tw',b:'wapi',t:'1',lx:12},e2:{a:'wapi',b:'fan',t:'2',lx:12},e3:{a:'fan',b:'rds',t:'3',lx:12},e4:{a:'rds',b:'tl',t:'4',lx:12,ly:12},e5:{a:'tl',b:'o2',t:'5',lx:12},
+s1:{a:'wapi',b:'ing',ap:[415,150],via:[[200,150]],bp:[200,244]},s2:{a:'ing',b:'eb'},s3:{a:'eb',b:'bl'},s4:{a:'bl',b:'o1'},
+p1:{a:'wapi',b:'mp',ap:[585,150],via:[[810,150]],bp:[810,298]},p2:{a:'mp',b:'hp'},p3:{a:'hp',b:'o3'}},
+steps:[{e:['e1'],t:'1 · Through the Write API',d:'A tweet comes in through the Write API.',p:'tweet'},
+{e:['e2'],t:'2 · To the Fanout service',d:'The Write API routes the request to the Fanout service.',p:'tweet'},
+{e:['e3'],t:'3 · Into the Redis timeline cache',d:'Fanout does a lot of processing and stores the result in Redis: the tweet\'s ID goes into the home timeline of every follower, held on several Redis servers.',p:'id ×N'},
+{e:['e4'],t:'4 · Find the right Redis server',d:'The Timeline service finds the Redis server that has a given user\'s home timeline on it.',p:'lookup'},
+{e:['e5'],t:'5 · The user pulls the timeline',d:'The user pulls their home timeline through the Timeline service, which turns the stored IDs back into tweets.',p:'timeline'},
+{e:['s1','s2'],t:'Search: Ingester and Earlybird',d:'In parallel, the Ingester annotates and tokenizes the tweet so it can be indexed, and Earlybird stores the search index.',p:'tokens'},
+{e:['s3','s4'],t:'Search: Blender',d:'Blender queries the search index and creates the search and discovery timelines.',p:'results'},
+{e:['p1','p2','p3'],t:'Push compute',d:'On an asynchronous path, push compute sends mobile and HTTP push, which become notifications.',p:'push'}],
+cap:'An original drawing of the life of a tweet as the post redraws it from Twitter\'s 2013 talk.'});
+
+/* fanout lab */
+{
+let fs='push',raf=null;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches,fmt=n=>Math.round(n).toLocaleString('en-US');
+const dur=s=>s<1?(s*1000).toFixed(s<0.01?2:0)+' ms':s<120?s.toFixed(1)+' s':(s/60).toFixed(1)+' min';
+function calc(){const n=Math.round(10**+$('#f-n').value),r=+$('#f-r').value,c=+$('#f-c').value,f=+$('#f-f').value,b=Math.min(+$('#f-b').value,f),T=Math.round(10**+$('#f-t').value);
+  $('#f-nv').textContent=fmt(n);$('#f-rv').textContent=fmt(r);$('#f-cv').textContent=c;$('#f-fv').textContent=fmt(f);$('#f-bv').textContent=b;$('#f-tv').textContent=fmt(T)+' followers';
+  let writes,reads,mode;
+  if(fs==='push'){writes=n*c;reads=1;mode='push'}else if(fs==='pull'){writes=0;reads=f;mode='pull'}else{writes=n>T?0:n*c;reads=1+b;mode=n>T?'skip':'push'}
+  return{n,r,c,f,b,T,writes,reads,mode,time:writes/r,mem:150e6*800*8*c}}
+function show(o,animateIt){
+  const tb=o.mem/1e12;
+  $('#f-kv').innerHTML=[[fmt(o.writes),'Redis writes for this tweet'],[o.writes?dur(o.time):'at read time','Until the last follower has it'],[fmt(o.reads),'Reads per timeline load'],[tb.toFixed(2)+' TB','Timeline cache, 150M users (raw IDs)']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#f-st'),note=$('#f-note');
+  if(o.mode==='push'){if(o.time<5){st.className='st ok';st.textContent='Delivered in '+dur(o.time)}else{st.className='st bad';st.textContent='Last follower waits '+dur(o.time)}
+    note.textContent=`Each of ${fmt(o.n)} followers gets the tweet's ID in ${o.c} cop${o.c>1?'ies':'y'} of their timeline, so reading a timeline stays one lookup.`+(o.time>=5?` At ${fmt(o.r)} deliveries a second, the last of the ${fmt(o.writes)} writes lands ${dur(o.time)} after posting. The talk summary describes up to five minutes for a 31-million-follower account.`:'')+(fs==='hyb'?` The author is under the ${fmt(o.T)}-follower threshold, so the hybrid fans out as usual.`:'')}
+  else if(o.mode==='pull'){st.className='st wait';st.textContent='No fanout: the cost moves to reads';
+    note.textContent=`Nothing is written per follower. Instead, every time any reader opens the app, the service fetches recent tweets from all ${fmt(o.f)} accounts they follow and merges them: ${fmt(o.f)} reads instead of 1. With reads far outnumbering writes, that is the expensive side to load.`}
+  else{st.className='st ok';st.textContent='Skipped fanout, merged at read';
+    note.textContent=`The author has more than ${fmt(o.T)} followers, so the tweet isn't fanned out. A reader who follows ${o.b} such account${o.b===1?'':'s'} does 1 timeline read plus ${o.b} merge${o.b===1?'':'s'} at read time. This is the approach the talk summary describes for the very largest accounts.`}
+  cancelAnimationFrame(raf);const fill=$('#f-fill'),pct=$('#f-pct');
+  if(!o.writes){fill.style.width='0%';pct.textContent=o.mode==='pull'?'no timeline writes':'no timeline writes for this author';return}
+  if(!animateIt||reduce){fill.style.width='100%';pct.textContent=`all ${fmt(o.n)} timelines · ${dur(o.time)}`;return}
+  const wall=Math.min(Math.max(o.time,0.4),6)*1000,t0=performance.now();
+  const tick=now=>{const k=Math.min(1,(now-t0)/wall);fill.style.width=(k*100).toFixed(1)+'%';pct.textContent=`${fmt(o.n*k)} of ${fmt(o.n)} timelines · ${dur(o.time*k)}`;if(k<1)raf=requestAnimationFrame(tick)};raf=requestAnimationFrame(tick)}
+const run=a=>show(calc(),a);
+$$('[data-fs]').forEach(b=>b.addEventListener('click',()=>{fs=b.dataset.fs;$$('[data-fs]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run(true)}));
+$$('[data-fx]').forEach(b=>b.addEventListener('click',()=>{$('#f-n').value=b.dataset.fx;run(true)}));
+['#f-n','#f-r','#f-c','#f-f','#f-b','#f-t'].forEach(s=>$(s).addEventListener('input',()=>run(false)));
+$('#f-go').addEventListener('click',()=>run(true));
+run(false);
+window.__fan=calc;
+}
+
+/* Snowflake ID lab */
+{
+const EPOCH=1288834974657n,M41=(1n<<41n)-1n;let lastMs=-1n,seq=0n;const made=[];
+const end=new Date(Number(EPOCH+M41)).toISOString().slice(0,10);
+function make(ms,s){const d=BigInt($('#s-d').value),w=BigInt($('#s-w').value);return((ms-EPOCH)<<22n)|(d<<17n)|(w<<12n)|s}
+function decode(id){return{ms:(id>>22n)+EPOCH,d:(id>>17n)&31n,w:(id>>12n)&31n,s:id&4095n}}
+function bits(id){const b=id.toString(2).padStart(64,'0'),parts=[['sign',0,1,'s0'],['timestamp, ms since epoch',1,42,'s1'],['datacenter',42,47,'s2'],['worker',47,52,'s3'],['sequence',52,64,'s4']];
+  $('#s-bits').innerHTML=parts.map(([l,a,z,c])=>`<div class="${c}"><span>${l} · ${z-a} bit${z-a>1?'s':''}</span><code>${b.slice(a,z)}</code></div>`).join('')}
+function showId(id){const x=decode(id),t=new Date(Number(x.ms));
+  $('#s-kv').innerHTML=[[isNaN(t)?'invalid':t.toISOString().replace('T',' ').replace('Z',' UTC'),'Made at'],[x.d,'Datacenter'],[x.w,'Worker'],[x.s,'Sequence']].map(([v,l])=>`<div><b>${esc(String(v))}</b><span>${l}</span></div>`).join('');bits(id)}
+function gen(n){const ms=BigInt(Date.now());if(n===1){seq=ms===lastMs?seq+1n:0n}else seq=0n;lastMs=ms;
+  for(let i=0;i<n;i++){const id=make(ms,seq);made.unshift(id);if(i<n-1)seq++}
+  made.length=Math.min(made.length,8);$('#s-in').value=made[0].toString();showId(made[0]);
+  $('#s-log').textContent=made.map(id=>{const x=decode(id);return`${id.toString().padStart(19,' ')}  dc ${x.d}  worker ${String(x.w).padStart(2)}  seq ${x.s}`}).join('\n')}
+$('#s-in').addEventListener('input',()=>{const v=$('#s-in').value.trim();
+  if(!/^\d{1,19}$/.test(v)||BigInt(v)>(1n<<63n)-1n){$('#s-kv').innerHTML='<div><b>not a 64-bit ID</b><span>Enter digits only</span></div>';return}showId(BigInt(v))});
+['#s-d','#s-w'].forEach(s=>$(s).addEventListener('input',()=>{$('#s-dv').textContent=$('#s-d').value;$('#s-wv').textContent=$('#s-w').value}));
+$('#s-gen').addEventListener('click',()=>gen(1));$('#s-burst').addEventListener('click',()=>gen(5));
+$('#s-dv').textContent=$('#s-d').value;$('#s-wv').textContent=$('#s-w').value;
+$('#s-st').textContent=`Epoch 2010-11-04 · 41 bits last until ${end}`;
+gen(1);
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:480,minw:900,label:{aws:'A microblog on AWS: ECS services, DynamoDB, Kinesis fanout into ElastiCache timelines, OpenSearch and SNS',az:'A microblog on Azure: Container Apps, Cosmos DB, Event Hubs fanout into Azure Managed Redis timelines, AI Search and Notification Hubs'},
+nodes:{usr:{x:60,y:250,k:'user',any:['Member','phone app']},
+gw:{x:210,y:250,w:140,k:'svc',aws:['API Gateway','HTTPS','Amazon API Gateway'],az:['API Management','HTTPS','Azure API Management'],r:'API front door'},
+wapi:{x:400,y:110,w:160,k:'svc',aws:['ECS on Fargate','write API','the write API on Amazon ECS'],az:['Container Apps','write API','the write API on Azure Container Apps'],r:'Write API',n:'Assigns a Snowflake-style ID.'},
+posts:{x:400,y:250,w:160,k:'db',aws:['DynamoDB','posts by ID','a DynamoDB posts table'],az:['Cosmos DB','posts by ID','a Cosmos DB posts container'],r:'Posts'},
+tl:{x:400,y:390,w:160,k:'svc',aws:['ECS on Fargate','timeline service','the timeline service on Amazon ECS'],az:['Container Apps','timeline service','the timeline service on Azure Container Apps'],r:'Timeline service'},
+stream:{x:625,y:110,w:180,k:'queue',aws:['Kinesis Data Streams','new posts','Amazon Kinesis Data Streams'],az:['Event Hubs','new posts','Azure Event Hubs'],r:'Post stream'},
+srch:{x:625,y:250,w:180,k:'svc',aws:['Lambda → OpenSearch','search index','a Lambda ingester feeding Amazon OpenSearch Service'],az:['Functions → AI Search','search index','a function feeding Azure AI Search through its push API'],r:'Search'},
+fan:{x:845,y:110,w:160,k:'dark',aws:['ECS on Fargate','fanout workers','the fanout workers on Amazon ECS'],az:['Container Apps','fanout workers','the fanout workers on Azure Container Apps'],r:'Fanout'},
+redis:{x:845,y:390,w:180,k:'db',aws:['ElastiCache','home timelines','Amazon ElastiCache'],az:['Azure Managed Redis','home timelines','Azure Managed Redis'],r:'Timeline cache',n:'A list of up to 800 post IDs per member.'},
+fol:{x:1035,y:110,w:120,k:'db',aws:['DynamoDB','follows','a DynamoDB follows table'],az:['Cosmos DB','follows','a Cosmos DB follows container'],r:'Follow graph'},
+push:{x:1035,y:250,w:120,k:'svc',aws:['SNS','mobile push','Amazon SNS mobile push'],az:['Notification Hubs','mobile push','Azure Notification Hubs'],r:'Push'}},
+edges:{c1:{a:'usr',b:'gw',ly:-12},w1:{a:'gw',b:'wapi',t:'post',lx:-24},t1:{a:'gw',b:'tl',t:'timeline',lx:-30},s1:{a:'wapi',b:'posts',t:'save',lx:24},q1:{a:'wapi',b:'stream',ly:-12},
+x1:{a:'stream',b:'srch',t:'index',lx:24},f1:{a:'stream',b:'fan',ly:-12},g1:{a:'fan',b:'fol',ly:-12},r1:{a:'fan',b:'redis',t:'post ID, trim 800',lx:62},
+p1:{a:'fan',b:'push',t:'mentions',lx:30},h1:{a:'tl',b:'posts',t:'hydrate',lx:30},l1:{a:'tl',b:'redis',t:'read IDs',ly:-12}},
+steps:[{e:['c1','w1'],t:'A club posts',d:'The rowing club posts a race result from the phone app. {gw} routes it to {wapi}.',p:'post'},
+{e:['s1'],t:'Save once, with a time-sorted ID',d:'The write API gives the post a 64-bit Snowflake-style ID and saves it in {posts}. That is the only place the full text lives.',p:'save'},
+{e:['q1'],t:'Hand off and reply',d:'It puts the post ID and author on {stream} and replies to the app. Everything after this is asynchronous.',p:'id'},
+{e:['f1','g1','-g1'],t:'Find the followers',d:'{fan} reads the event and looks up the club\'s 2,400 followers in {fol}.',p:'followers'},
+{e:['r1'],t:'Fan out the ID',d:'For each follower it pushes the post ID onto the head of their home timeline list in {redis} and trims the list to 800 entries.',p:'id ×2,400'},
+{e:['x1'],t:'Index for search',d:'The same event reaches {srch}, so the post shows up in search within seconds.',p:'tokens'},
+{e:['p1'],t:'Notify mentions',d:'Members mentioned in the post get a mobile push through {push}.',p:'push'},
+{e:['t1','l1','-l1'],t:'Read a home timeline',d:'A member opens the app. {tl} reads the member\'s list of up to 800 post IDs from {redis} in one call.',p:'800 IDs'},
+{e:['h1','-h1','-t1'],t:'Hydrate',d:'It fetches the posts for the first page of IDs from {posts} in one batch and returns them newest first.',p:'posts'},
+{e:['h1','-h1'],n:['tl'],t:'The biggest accounts are merged at read time',d:'The city\'s football club has 400,000 followers. Its posts skip fanout. When a member who follows it loads a timeline, {tl} also fetches the club\'s latest posts from {posts} and merges them in by ID, which sorts by time.',p:'merge'}],
+extra:[['ID generation','A Snowflake-style generator inside the write API; worker ID from the ECS task','Same, with the worker ID from the container replica','Each worker needs a unique machine ID.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

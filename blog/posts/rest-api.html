@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why is RESTful API so popular?</title>
+<meta name="description" content="What makes an API RESTful: resources and URIs, verbs and CRUD, status codes, idempotency, statelessness, pagination and versioning, with a products API in your browser to retry against, and a catalog API on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.r-req{display:flex;gap:8px;margin-bottom:8px}
+.r-req select,.r-req input,#r-b{font:13px var(--fm);padding:8px 10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);min-height:44px;box-sizing:border-box}
+.r-req input{flex:1;min-width:0}
+#r-b{width:100%;min-height:64px;resize:vertical}
+.r-ex{flex-wrap:wrap}.r-ex .tb{font-size:12.5px}
+.r-h{font-size:14px;margin:12px 0 6px}
+.r-pre{font-size:12px;min-height:11em;margin:0;white-space:pre-wrap;word-break:break-word}
+</style>
+</head>
+<body data-root="../" data-post="rest-api">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>32</span></nav>
+<h1>Why is RESTful API so popular?</h1>
+<p class="lead">REST is the most common way computers talk to each other over the internet. Most mobile and web apps use it to talk to their servers. This page walks through what makes an API RESTful: resources named by URIs, HTTP verbs, status codes, statelessness, pagination and versioning. You can try all of it against a small products API that runs in your browser, retries included. It ends with the same API on AWS and Azure.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">REST API lab</span><a class="chip" href="https://blog.bytebytego.com/p/why-is-restful-api-so-popular">Original post · Aug 25, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="basics"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The basics</p>
+<h2 id="basics-h" data-toc="What REST is">What REST is</h2>
+<div class="cols">
+<div class="prose">
+<p>REST stands for REpresentational State Transfer. It is not a specification: it is a loose set of rules that has been the de facto standard for building web APIs since the early 2000s. An API that follows it is called RESTful; Twilio, Stripe and Google Maps are real examples.</p>
+<p>The rules on the post's slide:</p>
+<ul>
+<li><b>Uniform interface:</b> resources are named by URIs and handled with the same few methods.</li>
+<li><b>Client-server:</b> the client and the server can change independently.</li>
+<li><b>Stateless:</b> every request carries everything the server needs.</li>
+<li><b>Cacheable:</b> responses say whether they can be cached.</li>
+<li><b>Layered system:</b> proxies, gateways and caches can sit in between without the client knowing.</li>
+<li><b>Code on demand,</b> optional: the server may send code for the client to run.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>Resources and URIs</h3>
+<p>A RESTful API organizes resources into unique URIs, uniform resource identifiers, grouped by noun, not verb:</p>
+<pre class="code"><code>https://example.com/api/v3/products      correct
+https://example.com/api/v3/getAllProducts  wrong</code></pre>
+<h3>Verbs and CRUD</h3>
+<p>The client makes a request to the resource's endpoint over HTTP. The first line holds the verb, which says what to do, and the URI of the resource:</p>
+<pre class="code"><code>POST /products HTTP/1.1</code></pre>
+<table class="stack">
+<thead><tr><th>Verb</th><th>CRUD</th><th>Idempotent</th></tr></thead>
+<tbody>
+<tr><td>POST</td><td>Create</td><td>No</td></tr>
+<tr><td>GET</td><td>Read</td><td>Yes</td></tr>
+<tr><td>PUT</td><td>Update</td><td>Yes</td></tr>
+<tr><td>DELETE</td><td>Delete</td><td>Yes</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="flow"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Request and response</p>
+<h2 id="flow-h" data-toc="Request, response, status">Request, response and status codes</h2>
+<div class="cols">
+<div class="prose">
+<p>A request can carry an optional body with a custom payload, usually encoded as JSON:</p>
+<pre class="code"><code>POST /products HTTP/1.1
+Accept: application/json
+
+{"customer": "Jason Sweet", "quantity": 1, "price": 18.00}</code></pre>
+<p>The server processes it and formats the result into a response. The first line holds the status code, which tells the client what happened; the optional body carries the data, usually as JSON.</p>
+<pre class="code"><code>HTTP/1.1 200 OK</code></pre>
+</div>
+<div class="prose">
+<table class="stack">
+<thead><tr><th>Status</th><th>Means</th></tr></thead>
+<tbody>
+<tr><td>200-level</td><td>Success</td></tr>
+<tr><td>400-level</td><td>Something is wrong with the request</td></tr>
+<tr><td>500-level</td><td>Something is wrong at the server</td></tr>
+</tbody>
+</table>
+<p>A well-implemented RESTful API returns proper status codes. A well-behaved client may retry a request that failed with a 500-level code. "May", because some actions are not idempotent and need extra care when retried. An idempotent API gives the same effect whether a request is made once or several times; a POST that creates a resource usually isn't. See <a href="retry-patterns.html">retry patterns</a> for how to retry safely.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="REST API lab">REST API lab: a products API in your browser</h2>
+<p class="lead">A small API with three products, running in this page. Send requests, then press "Send again" to see which ones are safe to retry.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">example.com/api</span><span id="r-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="r-req"><select id="r-m" aria-label="Method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select><input id="r-u" type="text" value="/v1/products" spellcheck="false" autocomplete="off" aria-label="Path"></div>
+<textarea id="r-b" spellcheck="false" aria-label="Request body">{"name": "Desk lamp", "price": 18.00}</textarea>
+<div class="ctl"><label class="chk"><input type="checkbox" id="r-k"> Idempotency-Key header</label><button type="button" class="tb pri" id="r-go">Send</button><button type="button" class="tb" id="r-again">Send again</button><button type="button" class="tb" id="r-reset">Reset data</button></div>
+<div class="ctl r-ex"><span class="muted">Try</span><button type="button" class="tb" data-rx="GET /v1/products">list</button><button type="button" class="tb" data-rx="GET /v1/products?limit=2&amp;offset=2">page 2</button><button type="button" class="tb" data-rx="POST /v1/products">create</button><button type="button" class="tb" data-rx="PUT /v1/products/2">update 2</button><button type="button" class="tb" data-rx="DELETE /v1/products/3">delete 3</button><button type="button" class="tb" data-rx="GET /v2/products/1">v2</button><button type="button" class="tb" data-rx="GET /v1/getAllProducts">a verb in the URI</button></div>
+<div class="cols">
+<div><h3 class="r-h">Request</h3><pre class="code r-pre" id="r-rq"></pre></div>
+<div><h3 class="r-h">Response</h3><pre class="code r-pre" id="r-rs"></pre></div>
+</div>
+<p id="r-txt"></p>
+<div class="kv" id="r-kv"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="more"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Well-behaved APIs</p>
+<h2 id="more-h" data-toc="Stateless, pages, versions">Stateless, paginated, versioned</h2>
+<div class="cols3">
+<div class="card"><h3>Stateless</h3><p>The two sides don't need to store anything about each other: every request and response is independent of the others. Any server can answer any request, so web applications built this way are easy to scale and well behaved.</p></div>
+<div class="card"><h3>Pagination</h3><p>If an endpoint can return a lot of data, paginate it. A common scheme uses limit and offset, as in <code>/products?limit=25&amp;offset=50</code>. If they aren't given, the server assumes sensible defaults.</p></div>
+<div class="card"><h3>Versioning</h3><p>Versions let an API stay backward compatible: when a release has breaking changes, consumers get time to move to the next version. The simplest way is a prefix before the resource in the URI, as in <code>/api/v3/products</code>.</p></div>
+</div>
+<p style="margin-top:18px">GraphQL and gRPC are other popular options; they are compared with REST in <a href="api-styles.html">SOAP, REST, GraphQL and RPC</a>.</p>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: a product catalog API</h2>
+<p class="lead">Rafael's team runs the catalog API for a chain of hardware stores: the stores' apps list and search products, and the back office creates and updates them. It is the lab's API, with the parts a real one needs.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Versions side by side.</b> v1 and v2 are separate routes in the gateway, served by the same code with a different response shape, until the last v1 client has moved.</li>
+<li><b>Idempotency keys for POST.</b> A create request carries an Idempotency-Key; the first response is stored under that key for 24 hours, and a retry gets the stored response instead of a second product.</li>
+<li><b>Cacheable reads.</b> GET responses are cached at the gateway for a short time, so a busy morning of store apps reading the same products reaches the database far less often.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For any API design question.</p></div>
+<ol class="steps">
+<li><p>Name the resources as nouns and give each a URI.</p></li>
+<li><p>Map operations to verbs, and say which are idempotent.</p></li>
+<li><p>Return proper status codes: 201 with a Location for creates, 404, 409, 429, 503.</p></li>
+<li><p>Keep the server stateless; put session data in a token or a shared store.</p></li>
+<li><p>Paginate every list; version from day one.</p></li>
+<li><p>Make retries safe: idempotency keys for POST.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why is /getAllProducts a poor URI?</summary><div><p>It puts the verb in the URI. The resource is products; the verb comes from the HTTP method, GET.</p></div></details>
+<details class="qa"><summary>Which of POST, GET, PUT and DELETE are idempotent?</summary><div><p>GET, PUT and DELETE. Repeating them leaves the same state. POST usually creates a new resource each time.</p></div></details>
+<details class="qa"><summary>A request fails with 503. Should the client retry?</summary><div><p>It may, with backoff, if the request is idempotent or carries an idempotency key. For a plain POST, retrying could create a duplicate.</p></div></details>
+<details class="qa"><summary>What does stateless mean for scaling?</summary><div><p>No server keeps per-client state between requests, so any server can take any request, and servers can be added or removed freely.</p></div></details>
+<details class="qa"><summary>Why version an API?</summary><div><p>So breaking changes don't break existing clients: they keep using the old version until they move.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/why-is-restful-api-so-popular">“Why is RESTful API so popular?”</a> (Aug 25, 2022), ByteByteGo newsletter, and the slides in it. Diagrams, examples and the simulator drawn for this blog; the lab's API runs in your browser and stores nothing.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: request and response */
+Flow($('#f-main'),{w:1000,h:420,minw:820,label:'A REST request and response: the client sends POST /v1/products with a JSON body through the REST API to a server, which inserts the product and returns 201 Created; a later GET with limit and offset can be answered by any server, because REST is stateless',
+nodes:{cl:{x:110,y:210,w:170,h:64,k:'app',t:'Client',s:'web or mobile app'},api:{x:420,y:210,w:200,h:64,k:'svc',t:'REST API',s:'/api/v1/products'},
+s1:{x:690,y:110,w:150,t:'Server 1'},s2:{x:690,y:310,w:150,t:'Server 2'},db:{x:900,y:210,w:150,k:'db',t:'Products'}},
+edges:{rq:{a:'cl',b:'api',o:-14,t:'request',ly:-12},rs:{a:'api',b:'cl',o:-14,t:'response',ly:16},a1:{a:'api',b:'s1',t:'any server',lx:-10,ly:-10},a2:{a:'api',b:'s2'},b1:{a:'s1',b:'db',t:'insert',lx:20,ly:-6},b2:{a:'s2',b:'db',t:'select',lx:20,ly:8}},
+steps:[{e:['rq'],n:['api'],t:'The request line',d:'The client calls the resource\'s endpoint over HTTP. The first line is the verb and the URI: <code>POST /v1/products HTTP/1.1</code>. The verb says what to do; the URI says to what.',p:'POST'},
+{e:['a1','b1'],n:['s1','db'],t:'The body',d:'A POST carries a JSON payload, such as <code>{"name": "Desk lamp", "price": 18.00}</code>. The server validates it and creates the product.',p:'JSON'},
+{e:['rs'],n:['cl'],t:'The response',d:'The first line of the response is the status code: <code>HTTP/1.1 201 Created</code>, with the new product in the body, usually JSON.',p:'201'},
+{e:['rq','a2','b2'],n:['s2'],t:'Stateless',d:'The next request, <code>GET /v1/products?limit=25&amp;offset=0</code>, goes to another server. Nothing about the client is kept between requests, so any server can answer.',p:'GET'},
+{e:['rs'],n:['cl'],t:'A page of results',d:'<code>200 OK</code> with the first 25 products and a link to the next page. Lists are paginated, and the URI carries the version.',p:'200'}]});
+
+/* REST API lab */
+{
+let P,next,keys,last,lastKey,sent,lastEffect,rdup;
+const seed=()=>({1:{id:1,name:'Hammer',price:12.5},2:{id:2,name:'Drill',price:89},3:{id:3,name:'Ladder',price:120}});
+function reset(){P=seed();next=4;keys={};last=null;sent=0;lastEffect='';rdup=0;draw(null,null,'Three products to start with. Send a request.')}
+const REASON={200:'OK',201:'Created',204:'No Content',400:'Bad Request',404:'Not Found',405:'Method Not Allowed'};
+const shape=(p,v)=>v===2?{id:p.id,name:p.name,price:{amount:+p.price.toFixed(2),currency:'USD'}}:{id:p.id,name:p.name,price:p.price};
+function handle(m,url,body,key){
+  const [path,qs]=url.split('?'),seg=path.split('/').filter(Boolean),q=new URLSearchParams(qs||''),h={'Content-Type':'application/json'};
+  const vm=(seg[0]||'').match(/^v(\d+)$/);if(!vm)return {c:404,h,b:{error:'Start the path with a version, such as /v1/products.'}};
+  const v=+vm[1];if(v!==1&&v!==2)return {c:404,h,b:{error:'Unknown version v'+v+'. This API has v1 and v2.'}};
+  if(seg[1]!=='products')return {c:404,h,b:{error:'No resource "'+(seg[1]||'')+'".'+(/^(get|create|update|delete|add|remove|list)/i.test(seg[1]||'')?' URIs name resources, as nouns; the action is the HTTP method. Try GET /v'+v+'/products.':' Try /v'+v+'/products.')}};
+  const id=seg[2]!==undefined?+seg[2]:null;
+  if(seg[2]!==undefined&&!Number.isInteger(id))return {c:404,h,b:{error:'No product "'+seg[2]+'".'}};
+  if(id===null){
+    if(m==='GET'){const all=Object.values(P),limit=Math.min(+(q.get('limit')||10),100),offset=+(q.get('offset')||0),page=all.slice(offset,offset+limit);
+      return {c:200,h,b:{data:page.map(p=>shape(p,v)),limit,offset,total:all.length,next:offset+limit<all.length?'/v'+v+'/products?limit='+limit+'&offset='+(offset+limit):null},note:(q.has('limit')?'':'No limit given, so the server uses its default of 10. ')}}
+    if(m==='POST'){if(key&&keys[key])return Object.assign({},keys[key],{replayed:true});
+      let j;try{j=JSON.parse(body||'')}catch(e){return {c:400,h,b:{error:'The body isn\'t valid JSON.'}}}
+      const pr=v===2?(j.price&&typeof j.price==='object'?j.price.amount:undefined):j.price;
+      if(v===2&&typeof j.price==='number')return {c:400,h,b:{error:'v2 expects price as {"amount": 18.0, "currency": "USD"}. That change is why it is a new version.'}};
+      if(!j.name||typeof pr!=='number')return {c:400,h,b:{error:'A product needs a name and a numeric price.'}};
+      const p={id:next++,name:j.name,price:pr};P[p.id]=p;const r={c:201,h:Object.assign({},h,{Location:'/v'+v+'/products/'+p.id}),b:shape(p,v)};if(key)keys[key]=r;return r}
+    return {c:405,h:Object.assign({},h,{Allow:'GET, POST'}),b:{error:m+' isn\'t allowed on the whole collection.'}}}
+  const p=P[id];
+  if(m==='GET')return p?{c:200,h,b:shape(p,v)}:{c:404,h,b:{error:'No product '+id+'.'}};
+  if(m==='PUT'){if(!p)return {c:404,h,b:{error:'No product '+id+'.'}};let j;try{j=JSON.parse(body||'')}catch(e){return {c:400,h,b:{error:'The body isn\'t valid JSON.'}}}
+    const pr=v===2?(j.price&&typeof j.price==='object'?j.price.amount:undefined):j.price;if(!j.name||typeof pr!=='number')return {c:400,h,b:{error:'PUT replaces the whole product: send a name and a price'+(v===2?' as {amount, currency}':'')+'.'}};
+    P[id]={id,name:j.name,price:pr};return {c:200,h,b:shape(P[id],v)}}
+  if(m==='DELETE'){if(!p)return {c:404,h,b:{error:'No product '+id+'.'}};delete P[id];return {c:204,h:{},b:null}}
+  return {c:405,h:Object.assign({},h,{Allow:'GET, PUT, DELETE'}),b:{error:'POST goes to the collection, /v'+v+'/products.'}}}
+function send(again){
+  let m,u,b,key;
+  if(again){if(!last){draw(null,null,'Send something first.');return}({m,u,b,key}=last)}
+  else{m=$('#r-m').value;u=$('#r-u').value.trim();b=$('#r-b').value;key=m==='POST'&&$('#r-k').checked?'k-'+Math.random().toString(36).slice(2,10):null;last={m,u,b,key}}
+  const before=JSON.stringify(P),r=handle(m,u,(m==='POST'||m==='PUT')?b:'',key),after=JSON.stringify(P);sent++;
+  const rq=m+' /api'+u+' HTTP/1.1\nHost: example.com\nAccept: application/json'+((m==='POST'||m==='PUT')?'\nContent-Type: application/json':'')+(key?'\nIdempotency-Key: '+key:'')+((m==='POST'||m==='PUT')?'\n\n'+b:'');
+  const hd=Object.entries(r.h||{}).map(([k,v])=>k+': '+v).concat(r.replayed?['Idempotent-Replayed: true']:[]);
+  const rs='HTTP/1.1 '+r.c+' '+REASON[r.c]+(hd.length?'\n'+hd.join('\n'):'')+(r.b!==null&&r.b!==undefined?'\n\n'+JSON.stringify(r.b,null,2):'');
+  let t=r.note||'';
+  if(again){const changed=before!==after;if(m==='POST'&&!r.replayed&&r.c===201)rdup++;
+    if(m==='GET')t+='Sent again: a read changes nothing, so it is always safe to retry.';
+    else if(m==='POST')t+=r.replayed?'Sent again with the same Idempotency-Key: the server returns the response it stored the first time, and no second product is created.':changed?'Sent again without a key: a second product was created. POST isn\'t idempotent, which is why a client shouldn\'t blindly retry it.':'Sent again: the request failed both times, so nothing changed.';
+    else if(m==='PUT')t+='Sent again: the product is replaced with the same values, so the state is the same as after one PUT. Idempotent.';
+    else t+=r.c===404?'Sent again: this time 404, because it is already gone, but the state is the same as after the first DELETE. The effect is idempotent even though the response differs.':'Sent again.'}
+  else t+=r.c===201?'Created, with a Location header pointing at the new product. Now press "Send again" to retry it.':r.c===204?'Deleted; 204 means success with no body.':r.c>=400?'The 400-level code says the request was at fault; retrying it unchanged won\'t help.':'';
+  draw(rq,rs,t.trim(),r.c)}
+function draw(rq,rs,t,c){
+  $('#r-rq').textContent=rq||'(nothing sent yet)';$('#r-rs').textContent=rs||'';$('#r-txt').textContent=t;
+  const dup=rdup;
+  $('#r-kv').innerHTML='<div><b>'+Object.keys(P).length+'</b><span>products stored</span></div><div><b>'+(c||'none')+'</b><span>last status</span></div><div><b>'+sent+'</b><span>requests sent</span></div><div><b>'+dup+'</b><span>products created by a retry</span></div>';
+  const st=$('#r-st');st.className='st '+(!c?'ok':c>=400?'wait':'ok')+(dup?' bad':'');if(dup)st.className='st bad';st.textContent=dup?dup+' duplicate'+(dup>1?'s':'')+' from retries':c?c+' '+REASON[c]:'ready'}
+const BODY={POST:'{"name": "Desk lamp", "price": 18.00}',PUT:'{"name": "Cordless drill", "price": 99}'};
+$$('[data-rx]').forEach(bt=>bt.addEventListener('click',()=>{const [m,u]=bt.dataset.rx.split(' ');$('#r-m').value=m;$('#r-u').value=u;if(BODY[m])$('#r-b').value=u.startsWith('/v2')?'{"name": "Desk lamp", "price": {"amount": 18.0, "currency": "USD"}}':BODY[m];send(false)}));
+$('#r-go').addEventListener('click',()=>send(false));$('#r-again').addEventListener('click',()=>send(true));$('#r-reset').addEventListener('click',reset);
+reset();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1060,h:500,minw:880,label:{aws:'A product catalog API on AWS: store apps call Amazon API Gateway with v1 and v2 routes and a response cache, Lambda handlers read and write products in DynamoDB, and a DynamoDB table with a TTL stores idempotency keys',az:'A product catalog API on Azure: store apps call Azure API Management with v1 and v2 versions and a response cache, Azure Functions handlers read and write products in Cosmos DB, and a Cosmos DB container with a TTL stores idempotency keys'},
+nodes:{apps:{x:70,y:230,k:'user',any:['Store apps','and back office','the store apps']},
+gw:{x:320,y:250,w:190,h:60,k:'svc',aws:['API Gateway','REST API · v1, v2 · cache','Amazon API Gateway'],az:['API Management','versions · cache','Azure API Management'],r:'Gateway',n:'Caches GET responses for 60 s.'},
+fn:{x:600,y:250,w:180,h:56,k:'dark',aws:['Catalog handlers','Lambda','the catalog handlers on Lambda'],az:['Catalog handlers','Azure Functions','the catalog handlers on Azure Functions'],r:'Handlers'},
+db:{x:880,y:250,w:170,k:'db',aws:['Products','DynamoDB','the products table in DynamoDB'],az:['Products','Cosmos DB','the products container in Cosmos DB'],r:'Products'},
+idem:{x:600,y:420,w:190,k:'db',aws:['Idempotency keys','DynamoDB · TTL 24 h','an idempotency table in DynamoDB, which the Powertools for AWS Lambda idempotency utility can manage'],az:['Idempotency keys','Cosmos DB · TTL 24 h','an idempotency container in Cosmos DB'],r:'Idempotency store'}},
+edges:{e1:{a:'apps',b:'gw',o:-12,t:'HTTPS',ly:-12},e5:{a:'gw',b:'apps',o:-12,t:'response',ly:16},e2:{a:'gw',b:'fn',t:'/v1, /v2',ly:-12},e3:{a:'fn',b:'db',t:'read, write',ly:-12},e4:{a:'fn',b:'idem',t:'key → response',lx:56}},
+steps:[{e:['e1','e2','e3','e5'],n:['gw','fn','db'],t:'List a page',d:'A store app asks for <code>GET /v1/products?limit=25</code>. {fn} reads a page from {db}, and the response, marked cacheable, comes back through {gw}.',p:'GET'},
+{e:['e1','e5'],n:['gw'],t:'Served from the cache',d:'The next store app asking for the same page within 60 seconds is answered by {gw} from its cache; the handlers and the database never see it.',p:'cached'},
+{e:['e1','e2','e4','e3'],n:['idem'],t:'Create, with a key',d:'The back office sends <code>POST /v1/products</code> with an Idempotency-Key. The key is new, so the handler creates the product, stores the 201 response under the key in {idem}, and returns it.',p:'POST'},
+{e:['e1','e2','e4','e5'],n:['idem'],t:'The retry',d:'The response was lost to a timeout, and the back office retries with the same key. The handler finds the key and returns the stored 201. One product, not two.',p:'retry'},
+{e:['e1','e2','e3','e5'],n:['fn'],t:'Version 2',d:'A newer app calls <code>/v2/products</code>. The same handlers answer, with price as an amount and a currency; v1 clients see no change.',p:'v2'}]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

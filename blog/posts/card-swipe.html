@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What happens when you swipe a credit card?</title>
+<meta name="description" content="The authorization flow and the capture and settlement flow of a card payment, a lab on why the card network nets payments, scan-to-pay with a QR code, flash sale principles, a message queue exercise with a lab, and a QR payment service on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#n-svg,#m-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+</style>
+</head>
+<body data-root="../" data-post="card-swipe">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>09</span></nav>
+<h1>What happens when you swipe a credit card?</h1>
+<p class="lead">How does Visa work when you swipe a card at a shop? There are two flows: authorization, when you swipe, and capture and settlement, when the merchant collects the money at the end of the day. This page animates both and shows with a lab why the card network sits in the middle. Then it covers paying by scanning a QR code, the principles of a flash sale system, and the issue's exercise: design a message queue. It ends with a QR payment service on AWS and Azure.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Netting lab</span><span class="chip">Message queue lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep15-what-happens-when-you-swipe">Original post · Jul 16, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="flows"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Two flows</p>
+<h2 id="flows-h" data-toc="Authorization, then settlement">Authorization, then capture and settlement</h2>
+<p class="lead">Visa, Mastercard and American Express act as card networks for clearing and settling funds. The bank that serves the merchant, the acquiring bank, and the bank that issued the card, the issuing bank, can be different, and often are.</p>
+<div class="cols">
+<div class="prose">
+<h3>Authorization: the customer gets an answer in real time</h3>
+<ol start="0">
+<li>The card issuing bank issues credit cards to its customers.</li>
+<li>The card holder swipes the card at the point-of-sale (POS) terminal in the merchant's shop.</li>
+<li>The POS terminal sends the transaction to the acquiring bank, which provided the terminal.</li>
+<li>The acquirer sends the transaction to the card network, also called the card scheme.</li>
+<li>The card network sends it to the issuing bank for approval. <b>4.1</b> If the transaction is approved, the issuer freezes the money. <b>4.2</b> The approval or rejection goes back to the acquirer, <b>4.3</b> and to the POS terminal.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>Capture and settlement: the merchant gets the money at the end of the day</h3>
+<ol>
+<li>The merchant presses "capture" on the POS terminal, and the day's transactions go to the acquirer in a batch.</li>
+<li>The acquirer sends the batch file to the card network.</li>
+<li>The card network clears the transactions collected from different acquirers and sends clearing files to the issuing banks. Clearing nets offsetting transactions against each other, so there are fewer transfers in total.</li>
+<li>The issuing banks confirm the clearing files are correct and transfer money to the acquiring banks.</li>
+<li>The acquiring bank transfers the money to the merchant's bank.</li>
+</ol>
+</div>
+</div>
+<div class="callout" style="margin-top:20px"><p><b>Over to you: is this too complicated?</b> Every party is there for a reason. The acquirer takes on the merchant, the issuer takes on the card holder's credit, and the network spares every bank a connection to every other bank, for a fee. Account-to-account schemes such as <a href="learn-payments.html#systems">fast payment systems</a> skip some of the parties, which is one way payments may change.</p></div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Netting lab">Netting lab: why the network sits in the middle</h2>
+<p class="lead">If banks settled card transactions one by one without an intermediary, each bank would have to settle with every other bank. That is inefficient. Pick a number of banks and a day of card payments between their customers and merchants, and compare.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One day of card payments</span><span id="n-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Banks <b id="n-bv">8</b></span><input type="range" id="n-b" min="3" max="16" step="1" value="8"></label>
+<label class="rng"><span>Card payments in the day <b id="n-tv">2,000</b></span><input type="range" id="n-t" min="0" max="5" step="1" value="3"></label>
+<div class="ctl" role="group" aria-label="How banks settle"><span class="muted">Settle</span><button type="button" class="tb" data-nm="bi" aria-pressed="false">Bank to bank</button><button type="button" class="tb" data-nm="net" aria-pressed="true">Through the card network</button></div>
+<svg id="n-svg" viewBox="0 0 1000 330" role="img" aria-label="Banks and the connections and transfers between them"></svg>
+<div class="kv" id="n-kv"></div>
+<p id="n-txt"></p>
+<p class="muted">Each payment goes from a card holder's issuing bank to a merchant's acquiring bank, and every bank in the lab is both. The payments and their amounts are random but fixed, so you can compare settings.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="qr"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Scan to pay</p>
+<h2 id="qr-h" data-toc="Paying with a QR code">How you pay from a digital wallet by scanning a QR code</h2>
+<p class="lead">Wallets such as Paytm, PayPal and Venmo let you pay by scanning a QR code. The process has two parts: the merchant generates a QR code and shows it, then the consumer scans it and pays.</p>
+<figure id="f-qr"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>Generating the code: steps 1 to 7</h3>
+<ol>
+<li>The cashier adds up the goods, for example $123.45 for order SN129803, and clicks "checkout".</li>
+<li>The cashier's computer sends the order ID and the amount to the payment service provider (PSP).</li>
+<li>The PSP saves them to its database and generates a QR code URL.</li>
+<li>The PSP's payment gateway reads the QR code URL.</li>
+<li>The gateway returns the QR code URL to the merchant's computer.</li>
+<li>The merchant's computer sends the URL, or the image, to the checkout counter.</li>
+<li>The checkout counter shows the QR code.</li>
+</ol>
+<p>These seven steps take less than a second.</p>
+</div>
+<div class="prose">
+<h3>Paying: steps 8 to 12</h3>
+<ol start="8">
+<li>The consumer opens their digital wallet app and scans the QR code.</li>
+<li>After checking the amount, they tap "pay".</li>
+<li>The wallet app tells the PSP that the consumer has paid this QR code.</li>
+<li>The PSP's gateway marks the QR code as paid and returns success to the wallet app.</li>
+<li>The gateway tells the merchant that the consumer has paid this QR code.</li>
+</ol>
+<h3>Over to you: how does a static QR code work?</h3>
+<p>The steps above use a dynamic QR code, generated fresh for each order. A static QR code is printed once and stuck on the counter, so it can't carry an order ID. It identifies the merchant's account instead. The customer scans it, types the amount, and approves; the PSP pays the merchant and notifies them, on the merchant's phone or on a small speaker that announces each payment. Because there is no order to match, the merchant checks the payment by amount and time, which is why static codes suit small shops.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="more"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="more-h" data-toc="Flash sales and VMs">Flash sales, and bare metal, VMs and containers</h2>
+<div class="cols">
+<div class="prose">
+<h3>Flash sale system</h3>
+<p>A system with very high concurrency, high availability and quick responses has to be designed all the way from frontend to backend. The post's design principles:</p>
+<ul>
+<li><b>Less is more:</b> fewer elements on the web page, fewer database queries, fewer web requests, fewer system dependencies.</li>
+<li><b>Short critical path:</b> fewer hops between services, or merge them into one service.</li>
+<li><b>Async:</b> use message queues to handle high TPS.</li>
+<li><b>Isolation:</b> separate static and dynamic content, and give rare items their own processes and databases.</li>
+<li><b>Overselling is bad:</b> when and how you manage the inventory matters.</li>
+<li><b>User experience matters:</b> don't tell users they placed an order and later tell them the item isn't available.</li>
+</ul>
+<p>The full design, with a lab, is in <a href="flash-sale.html">How to design a flash sale system</a>.</p>
+</div>
+<div class="card">
+<h3>Bare metal, virtual machines and containers</h3>
+<p>The issue linked a video on how to choose between them when deploying an application stack. The walkthrough, with a packing lab, is in <a href="vm-vs-containers.html">Bare metal, VMs and containers</a>.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="mq"><div class="in">
+<p class="eyebrow"><span class="tri"></span>System design exercise</p>
+<h2 id="mq-h" data-toc="Exercise: a message queue">Exercise: design a distributed message queue</h2>
+<div class="cols">
+<div class="prose">
+<p>In an interview you are asked to design a distributed message queue with these requirements:</p>
+<ul>
+<li>Producers send messages to a message queue.</li>
+<li>Consumers consume messages from the queue.</li>
+<li>Messages can be consumed repeatedly, or only once.</li>
+</ul>
+<p>The post sketches a naive design in five steps: define the message format for transmission (producer ID, timestamp, CRC, header, record); define the format for persistence (offset, message size, record); define the format for consumption; define each component's functions (the producer's publishMsg(), the queue's onMsgReceived() and replayFrom(), the consumer's pullMsg()); and draw a sequence diagram for publish and subscribe. It notes that messages must not be lost, so they are stored before consumers can pull them.</p>
+<p>The questions: is it correct, does it meet all the requirements, and what is missing?</p>
+</div>
+<div class="prose">
+<h3>Some answers</h3>
+<ul>
+<li><b>Repeated or once needs offsets, not deletes.</b> If the queue deletes a message once someone reads it, no one can read it again. Keep messages in an append-only log and let each consumer group remember its own offset: a new group can read from the start, and replayFrom() moves a group's offset back.</li>
+<li><b>Once means committing the offset carefully.</b> Commit after processing and a crash causes a repeat (at least once); commit before and a crash loses one (at most once). See <a href="delivery-semantics.html">delivery semantics</a>.</li>
+<li><b>Distributed means partitions and replicas.</b> One log on one machine is neither scalable nor durable. Split topics into partitions, replicate each partition, and acknowledge a write only once enough replicas have it.</li>
+<li><b>Storage can't grow forever.</b> Add a retention policy by time or size.</li>
+<li><b>Consumers need a way to share work.</b> Assign partitions to the consumers in a group, and rebalance when one joins or leaves.</li>
+</ul>
+</div>
+</div>
+<div class="sim" style="margin-top:24px">
+<div class="sim-h"><span class="label">One queue, two consumer groups</span><span id="m-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Queue design"><span class="muted">Design</span><button type="button" class="tb" data-mm="del" aria-pressed="false">Naive: delete when read</button><button type="button" class="tb" data-mm="log" aria-pressed="true">Log with offsets</button></div>
+<div class="ctl"><button type="button" class="tb pri" id="m-p">Produce a message</button><button type="button" class="tb pri" id="m-a">Group A: pull</button><button type="button" class="tb pri" id="m-b">Group B: pull</button><button type="button" class="tb" id="m-r">Group B: replay from 0</button><button type="button" class="tb" id="m-x">Reset</button></div>
+<svg id="m-svg" viewBox="0 0 1000 190" role="img" aria-label="The messages in the queue and where each consumer group is"></svg>
+<div class="kv" id="m-kv"></div>
+<p id="m-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: a QR payment service</h2>
+<p class="lead">Ifeoma's team runs a small PSP for market stalls and cafés. Merchants show a dynamic QR code at checkout; customers pay from the PSP's wallet app. This is the scan-to-pay flow from above, with the parts the diagram leaves out: paying a code only once, letting old codes expire, and paying the merchant out at night.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>A code is paid once.</b> Marking a code as paid is a conditional write: it only succeeds if the code is still unpaid. Two phones that scan the same code at once can't both pay it.</li>
+<li><b>Codes expire.</b> Each code carries an expiry time, so a photo of yesterday's checkout screen pays nothing.</li>
+<li><b>The ledger is separate.</b> Wallet balances move in a relational ledger with double entries; the code table only tracks the state of each code.</li>
+<li><b>Settlement looks like the card flow.</b> Payments are final for the customer at once, but the merchant is paid out in a nightly batch, just as in capture and settlement.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For card, wallet and queue questions.</p></div>
+<ol class="steps">
+<li><p>Name the four parties: card holder, merchant, acquirer, issuer, and the network between the banks.</p></li>
+<li><p>Separate authorization (real time, a hold) from capture, clearing and settlement (batch, money moves).</p></li>
+<li><p>Explain netting: one net transfer per bank instead of one per pair.</p></li>
+<li><p>For QR payments, make "mark as paid" conditional and give codes an expiry.</p></li>
+<li><p>For a message queue, keep a log with per-group offsets; partition and replicate it.</p></li>
+<li><p>Say how a consumer gets exactly the delivery it needs: at most once, at least once, or effectively once with idempotency.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>When does money actually move in a card payment?</summary><div><p>Not at the swipe. Authorization only freezes the money at the issuer. It moves in settlement: the issuers pay the acquirers after clearing, and the acquirer pays the merchant's bank.</p></div></details>
+<details class="qa"><summary>What does the card network do in clearing?</summary><div><p>It collects transactions from different acquirers, nets offsetting transactions so fewer transfers are needed, and sends clearing files to the issuers.</p></div></details>
+<details class="qa"><summary>Why not settle bank to bank?</summary><div><p>Each bank would need a connection to, and a settlement with, every other bank: n(n−1)/2 pairs. Through the network each bank has one connection and makes one net transfer.</p></div></details>
+<details class="qa"><summary>What does the PSP store when a dynamic QR code is created?</summary><div><p>The order ID, the amount and the QR code URL, so that when a wallet pays the code it knows which order and how much.</p></div></details>
+<details class="qa"><summary>How is a static QR code different?</summary><div><p>It is printed once and identifies the merchant, not an order. The customer types the amount, and the merchant matches the payment by amount and time.</p></div></details>
+<details class="qa"><summary>Why does "delete when read" break the message queue requirements?</summary><div><p>A deleted message can't be consumed again, and a second consumer group never sees what the first one took. A log with per-group offsets supports both repeated and one-time consumption.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep15-what-happens-when-you-swipe">“EP15: What happens when you swipe a credit card? Also…”</a> (Jul 16, 2022), ByteByteGo newsletter, with the items on how Visa works, bare metal, VMs and containers, scan-to-pay with a digital wallet, the flash sale system, and the message queue exercise. Diagrams, examples and the simulators drawn for this blog; the netting lab's payments are made up.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const mb=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+
+/* hero: authorization, then capture and settlement */
+Flow($('#f-main'),{w:1080,h:600,minw:900,label:'A card payment: the issuer issues the card; at the swipe the POS terminal sends the transaction to the acquiring bank, the card network and the issuing bank, which holds the money and answers back; at the end of the day the merchant captures a batch, the network clears it and sends clearing files to the issuers, the issuers pay the acquirer, and the acquirer pays the merchant\'s bank',
+regions:[{x:800,y:110,w:220,h:360,t:'Issuing banks'}],
+nodes:{holder:{x:110,y:80,k:'user',t:'Card holder'},pos:{x:110,y:270,w:170,h:56,k:'app',t:'Merchant',s:'POS terminal'},acq:{x:110,y:450,w:170,t:'Acquiring bank'},
+mb:{x:390,y:520,w:170,t:'Merchant\'s bank'},net:{x:480,y:300,w:200,h:70,k:'svc',t:'Card network',s:'Visa · Mastercard · AmEx'},
+iA:{x:910,y:200,w:170,t:'Issuing bank A'},iB:{x:910,y:380,w:170,t:'Issuing bank B'},isb:{x:910,y:470,k:'txt',t:''}},
+edges:{i0:{a:'iA',b:'holder',ap:[997,200],via:[[1045,200],[1045,36],[150,36]],bp:[150,62],t:'0 · issue the card',lx:-560,ly:-8},
+a1:{a:'holder',b:'pos',ap:[136,96],bp:[150,240],t:'1 · swipe',lx:34},
+a2:{a:'pos',b:'acq',o:-14,t:'2 · transaction',lx:58,ly:-14},a43:{a:'acq',b:'pos',o:-14,t:'4.3 answer',lx:-48},
+a3:{a:'acq',b:'net',o:-10,t:'3 · transaction',lx:46,ly:-14},a42:{a:'net',b:'acq',o:-10,t:'4.2 answer',ly:18},
+a4:{a:'net',b:'iA',o:-10,t:'4 · for approval',ly:-16},r41:{a:'iA',b:'net',o:-10,t:'answer',ly:16},
+s3b:{a:'net',b:'iB',t:'clearing file',ly:16},
+s4:{a:'isb',b:'acq',via:[[910,575],[110,575]],bp:[110,478],t:'4 · issuers pay the acquirer',lx:-300,ly:-10},
+s5:{a:'acq',b:'mb',t:'5 · pay the merchant',ly:-14}},
+notes:[{x:910,y:250,t:'4.1 hold the money',c:'b'}],
+steps:[{e:['i0'],n:['holder','iA'],t:'0 · Cards issued',d:'The card issuing bank issues credit cards to its customers.',p:'card'},
+{e:['a1'],n:['pos'],t:'1 · Swipe',d:'The card holder wants to buy a product and swipes the card at the merchant\'s point-of-sale terminal.',p:'swipe'},
+{e:['a2'],n:['acq'],t:'2 · To the acquirer',d:'The POS terminal sends the transaction to the acquiring bank, which provided the terminal.',p:'txn'},
+{e:['a3','a4'],n:['net','iA'],t:'3, 4 · Through the network',d:'The acquirer sends the transaction to the card network, the card scheme, which sends it to the issuing bank for approval.',p:'txn'},
+{e:['r41','a42'],n:['iA','acq'],t:'4.1, 4.2 · Approve and hold',d:'If the transaction is approved, the issuer freezes the money on the card holder\'s account. The approval or rejection goes back to the acquirer.',p:'OK'},
+{e:['a43'],n:['pos'],t:'4.3 · The answer at the till',d:'The answer reaches the POS terminal. The customer has a decision in real time, but no money has moved yet.',p:'OK'},
+{e:['a2','a3'],n:['acq','net'],t:'End of day · Capture',d:'The merchant presses "capture" on the POS terminal. The day\'s transactions go to the acquirer in a batch, and the acquirer sends the batch file to the card network.',p:'batch'},
+{e:['a4','s3b'],n:['iA','iB'],t:'3 · Clearing',d:'The card network clears the transactions from different acquirers, netting offsetting transactions so there are fewer transfers, and sends a clearing file to each issuer.',p:'file'},
+{e:['s4'],n:['acq'],t:'4 · Settlement',d:'The issuing banks confirm the clearing files are correct and transfer the money to the acquiring banks.',p:'money'},
+{e:['s5'],n:['mb'],t:'5 · The merchant is paid',d:'The acquiring bank transfers the money to the merchant\'s bank. The card network handled the talking to every bank, and takes service fees in return.',p:'money'}]});
+
+/* netting lab */
+{
+const TS=[100,500,1000,2000,5000,10000];
+let mode='net';
+function gen(n,T){const r=mb(7),P=[];for(let k=0;k<T;k++){const i=Math.floor(r()*n);let j=Math.floor(r()*(n-1));if(j>=i)j++;P.push([i,j,5+Math.floor(r()*195)])}return P}
+function draw(){
+  const n=+$('#n-b').value,NT=TS[+$('#n-t').value];$('#n-bv').textContent=n;$('#n-tv').textContent=fmt(NT);
+  const P=gen(n,NT),gross=P.reduce((a,p)=>a+p[2],0),pair={},pos=Array(n).fill(0);
+  P.forEach(([i,j,v])=>{const k=i<j?i+'-'+j:j+'-'+i,s=i<j?1:-1;pair[k]=(pair[k]||0)+s*v;pos[i]-=v;pos[j]+=v});
+  const pv=Object.values(pair),biT=pv.filter(v=>v).length,biM=pv.reduce((a,v)=>a+Math.abs(v),0),biC=n*(n-1)/2;
+  const nT=pos.filter(v=>v).length,nM=pos.reduce((a,v)=>a+(v>0?v:0),0);
+  const cx=500,cy=165,R=128,pt=i=>[cx+R*Math.sin(2*Math.PI*i/n),cy-R*Math.cos(2*Math.PI*i/n)];
+  let s='';
+  if(mode==='bi'){for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){const a=pt(i),b=pt(j),v=pair[i+'-'+j]||0;s+='<line x1="'+a[0].toFixed(1)+'" y1="'+a[1].toFixed(1)+'" x2="'+b[0].toFixed(1)+'" y2="'+b[1].toFixed(1)+'" stroke="'+(v?'var(--blue)':'var(--rule)')+'" stroke-width="'+(v?1.2:1)+'" opacity="'+(v?.55:1)+'"/>'}}
+  else{s+='<rect x="'+(cx-70)+'" y="'+(cy-22)+'" width="140" height="44" fill="var(--tint)" stroke="var(--blue)"/>'+T(cx,cy+5,'Card network','font:600 12px var(--fm);fill:var(--ink)','middle');
+    for(let i=0;i<n;i++){const a=pt(i),dx=a[0]-cx,dy=a[1]-cy,L=Math.hypot(dx,dy),k=Math.min(70/Math.abs(dx||1e-9),22/Math.abs(dy||1e-9)),e=[cx+dx*k,cy+dy*k],m=[cx+dx*(L-20)/L,cy+dy*(L-20)/L];
+      s+='<line x1="'+e[0].toFixed(1)+'" y1="'+e[1].toFixed(1)+'" x2="'+m[0].toFixed(1)+'" y2="'+m[1].toFixed(1)+'" stroke="var(--blue)" stroke-width="1.4"/>'}}
+  for(let i=0;i<n;i++){const a=pt(i),v=pos[i];s+='<circle cx="'+a[0].toFixed(1)+'" cy="'+a[1].toFixed(1)+'" r="17" fill="#fff" stroke="var(--ink)"/>'+T(a[0].toFixed(1),(a[1]+4).toFixed(1),'B'+(i+1),'font:600 11px var(--fm);fill:var(--ink)','middle');
+    if(mode==='net'){const ox=a[0]>cx+5?26:a[0]<cx-5?-26:0,an=ox>0?'start':ox<0?'end':'middle',oy=ox?4:(a[1]<cy?-24:32);s+=T((a[0]+ox).toFixed(1),(a[1]+oy).toFixed(1),(v>0?'+':v<0?'−':'')+fmt(Math.abs(v)),'font:11px var(--fm);fill:'+(v<0?'var(--red)':'var(--green-deep)'),an)}}
+  s+=T(20,24,mode==='bi'?'every pair of banks settles':'each bank settles its net position','font:11px var(--fm);fill:var(--muted)');
+  $('#n-svg').innerHTML=s;
+  const C=mode==='bi'?biC:n,X=mode==='bi'?biT:nT,M=mode==='bi'?biM:nM;
+  $('#n-kv').innerHTML='<div><b>'+fmt(C)+'</b><span>connections to keep</span></div><div><b>'+fmt(X)+'</b><span>settlement transfers</span></div><div><b>'+fmt(M)+'</b><span>money moved</span></div><div><b>'+fmt(gross)+'</b><span>value of the card payments</span></div>';
+  let t='';
+  if(!NT)t='No payments, nothing to settle.';
+  else if(mode==='bi')t='Bank to bank, each of the '+n+' banks needs an agreement and a connection with every other: '+fmt(biC)+' pairs. Each pair nets what it owes the other, which takes '+fmt(biT)+' transfers moving '+fmt(biM)+' to settle '+fmt(gross)+' of card payments. Switch to the network to compare.';
+  else t='Through the card network, each bank keeps one connection and settles one net amount: '+fmt(nT)+' transfers moving '+fmt(nM)+', against '+fmt(biT)+' transfers and '+fmt(biM)+' bank to bank. Red banks pay in, green banks receive. The network takes on the burden of talking to every bank, and charges service fees for it.';
+  $('#n-txt').textContent=t;
+  const st=$('#n-st');st.className='st '+(mode==='bi'?'wait':'ok');st.textContent=fmt(C)+' connections · '+fmt(X)+' transfers';
+}
+$$('[data-nm]').forEach(bt=>bt.addEventListener('click',()=>{mode=bt.dataset.nm;press('[data-nm]',bt);draw()}));
+['#n-b','#n-t'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* scan to pay */
+Flow($('#f-qr'),{w:1000,h:570,minw:860,label:'Scan to pay: the cashier\'s computer sends the order ID and amount to the PSP gateway, which saves them and returns a QR code URL; the checkout counter shows the code; the consumer scans it with a wallet app and pays; the gateway marks the code paid and tells both the wallet and the merchant',
+regions:[{x:20,y:20,w:250,h:520,t:'Digital wallet app'},{x:320,y:20,w:420,h:320,t:'Merchant'},{x:320,y:375,w:660,h:165,t:'Payment service provider'}],
+nodes:{wal:{x:145,y:455,w:170,h:56,k:'app',t:'Wallet app',s:'on the consumer\'s phone'},
+counter:{x:600,y:100,w:180,h:56,k:'app',t:'Checkout counter',s:'shows the QR code'},
+pc:{x:470,y:255,w:200,h:64,t:'Cashier\'s computer',s:'$123.45 · SN129803'},
+gw:{x:560,y:455,w:180,k:'svc',t:'PSP gateway'},db:{x:850,y:455,w:190,k:'db',t:'Orders',s:'SN129803 → QR URL'}},
+edges:{q2:{a:'pc',b:'gw',o:-14,t:'2 · order ID, amount',lx:-112,ly:-48},q5:{a:'gw',b:'pc',o:-14,t:'5 · QR code URL',lx:84,ly:-48},q12:{a:'gw',b:'counter',ap:[650,440],via:[[715,440],[715,100]],bp:[692,100],t:'12 · paid',lx:-40,ly:-150},
+q3:{a:'gw',b:'db',o:-10,t:'3 · save',ly:-14},q4:{a:'db',b:'gw',o:-10,t:'4 · QR URL',ly:16},
+q6:{a:'pc',b:'counter',t:'6 · show it',lx:44},q8:{a:'wal',b:'counter',ap:[145,427],via:[[145,100]],bp:[508,100],t:'8 · scan',lx:250,ly:-10},
+q10:{a:'wal',b:'gw',o:-12,t:'10 · paid this code',ly:-12},q11:{a:'gw',b:'wal',o:-12,t:'11 · success',ly:14}},
+notes:[{x:600,y:148,t:'7',c:'b'},{x:145,y:505,t:'9 · tap "pay"',c:'b'},{x:850,y:520,t:'store:202207-SN129803',c:'m'}],
+steps:[{e:['q2'],n:['pc','gw'],t:'1, 2 · Checkout',d:'The cashier totals the goods, $123.45 for order SN129803, and clicks "checkout". The computer sends the order ID and the amount to the PSP.',p:'SN129803'},
+{e:['q3','q4'],n:['db'],t:'3, 4 · A QR code URL',d:'The PSP saves the order to its database and generates a QR code URL for it. The payment gateway reads the URL back.',p:'URL'},
+{e:['q5','q6'],n:['counter'],t:'5 to 7 · Show the code',d:'The gateway returns the QR code URL to the merchant\'s computer, which sends it, or the image, to the checkout counter, and the counter shows the code. All seven steps take less than a second.',p:'QR'},
+{e:['q8'],n:['wal'],t:'8 · Scan',d:'The consumer opens their digital wallet app and scans the code on the counter.',p:'scan'},
+{e:['q10'],n:['gw'],t:'9, 10 · Pay',d:'After checking the amount, the consumer taps "pay", and the wallet app tells the PSP it has paid this QR code.',p:'pay'},
+{e:['q11','q12'],n:['wal','counter'],t:'11, 12 · Done',d:'The gateway marks the QR code as paid, returns success to the wallet app, and tells the merchant the consumer has paid.',p:'paid'}]});
+
+/* message queue lab */
+{
+let mode='log',msgs,next,off,queue,got,last;
+function reset(){msgs=[];next=0;off={A:0,B:0};queue=[];got={A:[],B:[]};last='Six messages produced. Pull with each group.';for(let i=0;i<6;i++)produce(true)}
+function produce(q){const m='m'+next++;msgs.push(m);queue.push(m);if(!q)last='Produced '+m+'.'}
+function pull(g){
+  if(mode==='log'){if(off[g]<msgs.length){const m=msgs[off[g]++];got[g].push(m);last='Group '+g+' reads '+m+' and moves its offset to '+off[g]+'.'}else last='Group '+g+' is caught up: nothing new.'}
+  else{if(queue.length){const m=queue.shift();got[g].push(m);last='Group '+g+' takes '+m+', and the queue deletes it.'}else last='The queue is empty for group '+g+'.'}}
+function replay(){if(mode==='log'){off.B=0;last='Group B moves its offset back to 0 and will read everything again.'}else last='Group B can\'t replay: the messages were deleted when they were read.'}
+function draw(){
+  let s='';const X=i=>40+i*66;
+  msgs.slice(0,14).forEach((m,i)=>{const gone=mode==='del'&&!queue.includes(m);s+='<rect x="'+X(i)+'" y="60" width="58" height="44" fill="'+(gone?'var(--soft)':'#fff')+'" stroke="'+(gone?'var(--rule)':'var(--ink)')+'"'+(gone?' stroke-dasharray="4 3"':'')+'/>'+T(X(i)+29,87,gone?'deleted':m,'font:'+(gone?'10.5px':'600 12px')+' var(--fm);fill:'+(gone?'var(--muted)':'var(--ink)'),'middle')+T(X(i)+29,122,'offset '+i,'font:10px var(--fm);fill:var(--muted)','middle')});
+  if(msgs.length>14)s+=T(X(14)+10,87,'+'+(msgs.length-14),'font:12px var(--fm);fill:var(--muted)');
+  if(mode==='log'){[['A',44,'var(--blue)'],['B',160,'var(--green-deep)']].forEach(([g,y,c])=>{const x=X(Math.min(off[g],14))+(off[g]>=msgs.length?0:29);s+='<path d="M'+x+' '+(y===44?y+6:y-26)+' l-6 '+(y===44?-10:10)+' h12 z" fill="'+c+'"/>'+T(x,y===44?y-8:y,'group '+g+' · offset '+off[g],'font:11px var(--fm);fill:'+c,'middle')})}
+  else s+=T(40,30,'One queue: whoever pulls first takes the message away.','font:11px var(--fm);fill:var(--muted)');
+  $('#m-svg').innerHTML=s;
+  $('#m-kv').innerHTML='<div><b>'+msgs.length+'</b><span>produced</span></div><div><b>'+got.A.length+'</b><span>read by group A</span></div><div><b>'+got.B.length+'</b><span>read by group B</span></div><div><b>'+(mode==='log'?msgs.length:queue.length)+'</b><span>still stored</span></div>';
+  const missB=mode==='del'&&got.A.length>0;
+  let t=last+' ';
+  if(mode==='del')t+=missB?'Group B will never see what group A took, and nothing can be read twice: the "consumed repeatedly" requirement fails.':'Try pulling with both groups.';
+  else t+='Every group has its own offset over the same stored log, so each reads every message, once in order, and any group can go back.';
+  $('#m-txt').textContent=t;
+  const st=$('#m-st');st.className='st '+(missB?'bad':mode==='del'?'wait':'ok');st.textContent=missB?'requirement fails':mode==='del'?'delete on read':'both requirements met';
+  $('#m-r').disabled=false}
+$$('[data-mm]').forEach(bt=>bt.addEventListener('click',()=>{mode=bt.dataset.mm;press('[data-mm]',bt);reset();draw()}));
+$('#m-p').addEventListener('click',()=>{produce();draw()});$('#m-a').addEventListener('click',()=>{pull('A');draw()});$('#m-b').addEventListener('click',()=>{pull('B');draw()});
+$('#m-r').addEventListener('click',()=>{replay();draw()});$('#m-x').addEventListener('click',()=>{reset();draw()});
+reset();draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1120,h:600,minw:920,label:{aws:'QR payments on AWS: the merchant till and the wallet app call a PSP API on API Gateway and Lambda, QR codes live in DynamoDB with conditional writes and TTL, wallet balances in an Aurora PostgreSQL ledger, the till hears about payments over an API Gateway WebSocket API, and a nightly EventBridge Scheduler job pays merchants out',az:'QR payments on Azure: the merchant till and the wallet app call a PSP API on API Management and Functions, QR codes live in Cosmos DB with ETag checks and TTL, wallet balances in an Azure SQL Database ledger, the till hears about payments through Azure Web PubSub, and a nightly timer Function pays merchants out'},
+nodes:{till:{x:110,y:120,w:160,h:56,k:'app',any:['Merchant till','checkout screen','the merchant\'s checkout screen']},
+wal:{x:110,y:430,k:'user',any:['Customer','wallet app','the customer\'s wallet app']},
+ws:{x:400,y:80,w:180,aws:['Live updates','API Gateway WebSocket','an API Gateway WebSocket API'],az:['Live updates','Web PubSub','Azure Web PubSub'],r:'Push to the till'},
+api:{x:400,y:290,w:180,h:56,k:'svc',aws:['PSP API','API Gateway · Lambda','the PSP API on API Gateway and Lambda'],az:['PSP API','APIM · Functions','the PSP API on API Management and Azure Functions'],r:'Payment gateway'},
+codes:{x:680,y:170,w:180,k:'db',aws:['QR codes','DynamoDB · TTL','the QR code table in DynamoDB'],az:['QR codes','Cosmos DB · TTL','the QR code container in Cosmos DB'],r:'Code table',n:'Order ID, amount, QR URL, status, expiry.'},
+led:{x:680,y:410,w:180,k:'db',aws:['Wallet ledger','Aurora PostgreSQL','the wallet ledger in Aurora PostgreSQL'],az:['Wallet ledger','Azure SQL Database','the wallet ledger in Azure SQL Database'],r:'Ledger',n:'Double entries; the code ID is the idempotency key.'},
+pay:{x:950,y:410,w:170,k:'dark',aws:['Payouts','Scheduler · Lambda','the nightly payout job on EventBridge Scheduler and Lambda'],az:['Payouts','timer Function','the nightly payout job, a timer-triggered Function'],r:'Merchant payouts'},
+bank:{x:950,y:545,w:170,k:'ext',any:['Merchant banks','','the merchants\' banks']}},
+edges:{c1:{a:'till',b:'api',o:-12,t:'order, amount',lx:-30,ly:-4},c3:{a:'api',b:'till',o:-12,t:'QR URL',lx:26,ly:14},
+c2:{a:'api',b:'codes',t:'write',lx:-6,ly:-12},c4:{a:'wal',b:'till',ap:[110,388],bp:[110,150],t:'scan',lx:24},
+c5:{a:'wal',b:'api',t:'pay this code',lx:-10,ly:14},c7:{a:'api',b:'led',t:'debit, credit',lx:6,ly:14},
+c8:{a:'api',b:'ws',t:'paid',lx:22},c9:{a:'ws',b:'till',t:'paid',ly:-12},c10:{a:'led',b:'pay',t:'day totals',ly:-12},c11:{a:'pay',b:'bank',t:'payout',lx:30}},
+steps:[{e:['c1','c2','c3'],n:['api','codes'],t:'Checkout',d:{aws:'The till sends order SN129803 and $123.45 to {api}. It writes a row to {codes}: status unpaid, an expiry ten minutes away, and the QR URL, which goes back to the till to show.',az:'The till sends order SN129803 and $123.45 to {api}. It writes an item to {codes}: status unpaid, an expiry ten minutes away, and the QR URL, which goes back to the till to show.'},p:'SN129803'},
+{e:['c4'],n:['wal'],t:'Scan',d:'The customer scans the code with {wal}, which looks up the order and shows $123.45 to confirm.',p:'scan'},
+{e:['c5','c2'],n:['codes'],t:'Pay, once',d:{aws:'The customer taps pay. {api} marks the code paid with a DynamoDB conditional update that succeeds only if the status is still unpaid and the code hasn\'t expired. A second phone paying the same code gets a clear refusal.',az:'The customer taps pay. {api} marks the code paid with a Cosmos DB replace that carries the item\'s ETag, so it fails if anyone changed the code first, and checks the status and expiry. A second phone paying the same code gets a clear refusal.'},p:'pay'},
+{e:['c7'],n:['led'],t:'Move the money',d:'{led} debits the customer\'s wallet and credits the merchant\'s balance in one transaction, keyed by the code ID so a retry can\'t book it twice.',p:'123.45'},
+{e:['c8','c9'],n:['ws','till'],t:'Tell both sides',d:'The wallet gets its success response, and {ws} pushes "paid" to the till, which prints the receipt.',p:'paid'},
+{e:['c10','c11'],n:['pay','bank'],t:'Nightly payout',d:'At night {pay} sums each merchant\'s balance from the ledger and pays it to {bank}: settlement in a batch, just like the card flow.',p:'payout'}],
+extra:[['Code expiry','DynamoDB TTL, plus an expiry check when paying','Cosmos DB TTL, plus an expiry check when paying','Deletion by TTL runs in the background, so the API checks the expiry itself.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

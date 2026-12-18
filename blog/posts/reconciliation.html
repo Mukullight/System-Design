@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reconciliation and the double-entry ledger</title>
+<meta name="description" content="How payment systems prove every cent: double-entry bookkeeping, PSP settlement files, matching and fixing mismatches.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="reconciliation">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>04</span></nav>
+<h1>Reconciliation and the double-entry ledger</h1>
+<p class="lead">Reconciliation might be the most painful process in a payment system. It compares records kept by different systems to make sure the amounts match. The original post uses one purchase as its example: a $200 watch bought with PayPal. That single purchase leaves three records: the shop's purchase order, PayPal's transaction record, and the ledger. A follow-up post added problems a reader ran into with payment providers in the middle.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Ledger and matching simulators</span><a class="chip" href="https://blog.bytebytego.com/p/payment-reconciliation">Original post · Jan 11, 2022</a> <a class="chip" href="https://blog.bytebytego.com/p/painful-payment-reconciliation">Original post · Jan 17, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="three-views" data-toc="Three views of the truth">Three records of one payment</h2>
+<div class="cols">
+<div class="prose">
+<p>Your ledger says you charged $100. The PSP's settlement file says it captured $100 and kept $3.20 in fees. Your bank statement shows a $96.80 deposit, tomorrow. Three records of one event, kept by three organizations, written at different times. Reconciliation is the daily job that proves they agree, and explains every case where they don't.</p>
+<p>Differences are normal and come from predictable places:</p>
+<ul>
+<li><b>Timing.</b> A payment at 23:59 lands in tonight's ledger but in tomorrow's settlement file.</li>
+<li><b>Fees and FX.</b> The PSP deducts fees and converts currencies at its own rates.</li>
+<li><b>Actions outside your system.</b> Refunds from the PSP dashboard, chargebacks from the card network.</li>
+<li><b>Lost messages.</b> A webhook that never arrived, so the ledger never heard about a charge.</li>
+<li><b>Bugs.</b> A deploy that wrote amounts in the wrong currency for an hour.</li>
+</ul>
+</div>
+<div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>3-way</b><span>Ledger · PSP · bank</span></div>
+<div class="stat"><b>T+1</b><span>When settlement files arrive</span></div>
+<div class="stat"><b>&gt;99%</b><span>Lines that should match automatically</span></div>
+<div class="stat"><b>0</b><span>Unexplained differences allowed</span></div>
+</div>
+<div class="callout"><span class="label">Why the ledger matters</span><p>The ledger is what everything else gets compared with, so it has to be reliable. A double-entry, append-only ledger can't lose money without its totals going out of balance.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="double-entry"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Double-entry bookkeeping</p>
+<h2 id="ledger" data-toc="Double-entry ledger">Double-entry ledger</h2>
+<div class="cols">
+<div class="prose">
+<p>Double-entry bookkeeping has been used for about 500 years, and it works just as well in software. Each transaction is recorded as at least two <b>entries</b> on different <b>accounts</b>: debits on one side, credits on the other, with equal totals. If the totals of all debits and all credits ever differ, the books are broken, and you know immediately.</p>
+<p>"Debit" and "credit" don't mean "minus" and "plus". Whether a debit increases an account depends on its type:</p>
+</div>
+<div class="tw"><table class="stack"><thead><tr><th>Account type</th><th>Example</th><th>Increased by</th></tr></thead><tbody>
+<tr><td>Asset</td><td>Cash held at PSP, bank account</td><td>Debit</td></tr>
+<tr><td>Expense</td><td>PSP fees</td><td>Debit</td></tr>
+<tr><td>Liability</td><td>Money owed to sellers</td><td>Credit</td></tr>
+<tr><td>Revenue</td><td>Commission earned</td><td>Credit</td></tr>
+<tr><td>Equity</td><td>Owner's capital</td><td>Credit</td></tr>
+</tbody></table></div>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Ledger simulator · post transactions, watch the trial balance</span><span id="lg-st"></span></div>
+<div class="sim-b">
+<div class="ctl" id="lg-ctl">
+<button type="button" class="tb pri" data-t="sale">Buyer pays $100</button>
+<button type="button" class="tb" data-t="fee">PSP fee $3.20</button>
+<button type="button" class="tb" data-t="settle">PSP settles to bank</button>
+<button type="button" class="tb" data-t="payout">Pay seller $90</button>
+<button type="button" class="tb" data-t="refund">Refund the buyer</button>
+<button type="button" class="tb" data-t="bug">Buggy single entry</button>
+<span class="gap"></span><button type="button" class="tb" data-t="reset">Reset</button>
+</div>
+<div class="cols">
+<div><p class="label">Journal (append-only)</p><div class="tw" style="max-height:300px;overflow:auto;margin-top:6px"><table><thead><tr><th>#</th><th>Account</th><th>Debit</th><th>Credit</th></tr></thead><tbody id="lg-j"></tbody></table></div></div>
+<div><p class="label">Trial balance</p><div class="tw" style="margin-top:6px"><table><thead><tr><th>Account</th><th>Balance</th></tr></thead><tbody id="lg-tb"></tbody></table></div></div>
+</div>
+</div>
+</div>
+<div class="callout"><span class="label">Append-only</span><p>Ledger entries are never updated or deleted. A wrong entry is corrected by posting a reversing entry plus the right one. The history of mistakes is part of the audit trail.</p></div>
+</div></section>
+
+<section class="sec" id="settlement"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Settlement files</p>
+<h2 id="settlement-file" data-toc="Settlement files">Settlement files</h2>
+<p>After the day's cut-off, the PSP produces a settlement report, usually a CSV over SFTP or an API export, listing every transaction it settled: charges, refunds, chargebacks, fees, currency conversions, and the net amount paid into your bank account.</p>
+<p>The fields that matter for matching are the <b>PSP reference</b> (which you stored when you made the call), your own <b>merchant reference</b> (the payment order ID), <b>gross</b>, <b>fee</b> and <b>net</b> amounts, <b>currency</b>, <b>type</b> and <b>dates</b>.</p>
+</div>
+<div>
+<pre class="code"><span class="c"># settlement_2026-12-15.csv</span>
+psp_ref,merchant_ref,type,ccy,gross,fee,net,booked
+<span class="s">ch_9a1</span>,PO-101,CHARGE,USD,100.00,3.20,96.80,2026-12-15
+<span class="s">ch_9a2</span>,PO-102,CHARGE,USD,45.50,1.62,43.88,2026-12-15
+<span class="s">ch_9a3</span>,PO-103,CHARGE,USD,19.99,0.88,19.11,2026-12-15
+<span class="s">re_1b7</span>,PO-088,REFUND,USD,-25.00,0.00,-25.00,2026-12-15
+<span class="s">cb_4c2</span>,PO-071,CHARGEBACK,USD,-80.00,15.00,-95.00,2026-12-15
+<span class="c"># total net deposited: 39.79</span></pre>
+<p class="muted">Each format differs per PSP, so a normalization step converts every file into one internal schema before matching.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="problems"><div class="in">
+<p class="eyebrow"><span class="tri"></span>From the original posts</p>
+<h2 id="painful" data-toc="Why it is painful">Why it is painful</h2>
+<p>The first post names three problems and how to deal with each.</p>
+<table class="stack"><thead><tr><th>Problem</th><th>Example</th><th>How to handle it</th></tr></thead><tbody>
+<tr><td><b>Data normalization</b></td><td>The same date is <code>2022/01/01</code> in one system and <code>Jan 1, 2022</code> in another.</td><td>Put a format conversion layer in front of the comparison.</td></tr>
+<tr><td><b>Massive data volume</b></td><td>Every transaction from every source, every day.</td><td>Big data tools: Flink for near real-time checks, Hadoop for end-of-day batch jobs.</td></tr>
+<tr><td><b>Cut-off time</b></td><td>The daily cut-off is 00:00:00. A payment is logged at 23:59:55 in the shop's system and at 00:00:30 by PayPal, so it falls on different days.</td><td>Mark it as a temporary break and check it again against PayPal's records for the next day.</td></tr>
+</tbody></table>
+<h3>More problems, from a reader</h3>
+<p>The follow-up post shared notes from a reader who works on this (they asked to stay anonymous). Most of the trouble comes from the payment providers between the shop and the bank:</p>
+<ul>
+<li><b>Foreign currency.</b> Conversion is one more step, and each provider handles it differently.</li>
+<li><b>Several events for one purchase.</b> The provider is an intermediary, so a single purchase creates at least four events, including the later payout to the shop's bank. If money moves through JPY, USD and EUR, each conversion can leave a small difference.</li>
+<li><b>Buyer-side surprises.</b> PayPal's "shadow transactions" are one example: one transaction can partly pay for another.</li>
+</ul>
+<h3>Following one payment by its IDs</h3>
+<ol class="steps">
+<li><p>The shop gives the purchase an order number.</p></li>
+<li><p>The order number is passed to the payment provider.</p></li>
+<li><p>The provider creates its own internal ID and keeps it on all of its transactions for that payment.</p></li>
+<li><p>The payment ID is used again when the provider pays out to the shop's bank, or several payments are bundled into one payout.</p></li>
+<li><p>Ideally the invoicing tool is connected to both the provider and the shop and carries the order ID (sometimes the payment ID too), so it can be matched against accounts receivable or payable.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="matching"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="match" data-toc="Matching, line by line">Matching</h2>
+<p class="lead">The job joins ledger rows and settlement rows on the reference, compares amounts, then classifies every line that doesn't match. Press Run to step through it.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Daily reconciliation · 2026-12-15</span><span class="ctl" style="margin:0"><button type="button" class="tb" id="rc-new">New scenario</button><button type="button" class="tb pri" id="rc-run">Run reconciliation</button></span></div>
+<div class="sim-b">
+<div class="tw"><table class="stack"><thead><tr><th>Reference</th><th>Ledger</th><th>Settlement</th><th>Result</th><th>Action</th></tr></thead><tbody id="rc-body"></tbody></table></div>
+<div class="kv" id="rc-kv"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="fixes"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Fixing mismatches</p>
+<h2 id="mismatch" data-toc="Classifying mismatches">Classifying mismatches</h2>
+<div class="cols3">
+<div class="card"><span class="label">Classifiable, automatable</span><h4>Fix with a program</h4><p>The cause is known and the fix is mechanical: a sub-cent rounding difference, a charge that missed the cut-off and will appear tomorrow, a lost webhook that can be backfilled from the PSP's API. Engineers write the rule once; it posts the adjusting entry every time.</p></div>
+<div class="card"><span class="label">Classifiable, manual</span><h4>Queue for finance</h4><p>The cause is known but needs judgement or contact with someone outside: a chargeback to dispute, a duplicate settlement to claw back. These go to a work queue with all the evidence attached.</p></div>
+<div class="card"><span class="label">Unclassifiable</span><h4>Investigate</h4><p>Nobody knows why yet. These go to a special queue for finance and engineering. Each one investigated usually becomes a new automatable rule, so the manual queue shrinks over time.</p></div>
+</div>
+<h3>How a reconciliation pipeline is built</h3>
+<ol class="steps">
+<li><p><b>Ingest.</b> Pull settlement files and bank statements (SFTP, APIs, the bank's statement format). Keep the raw files forever.</p></li>
+<li><p><b>Normalise.</b> Convert each PSP's format to one schema: reference, type, currency, gross, fee, net, dates.</p></li>
+<li><p><b>Match.</b> Join on reference; compare amounts and currency; allow a date tolerance for cut-offs. Typically a batch job (SQL or Spark) over millions of rows.</p></li>
+<li><p><b>Classify.</b> Run rules over unmatched lines: timing, rounding, fees, refunds, chargebacks, duplicates.</p></li>
+<li><p><b>Adjust and report.</b> Post adjusting ledger entries for automatable cases; queue the rest; publish a daily report of what's still open.</p></li>
+</ol>
+<div class="callout"><span class="label">Make the job idempotent</span><p>Re-running reconciliation for a day must not post adjustments twice. Key every adjustment by (date, reference, rule), the same idempotency idea as in the <a href="double-payment.html">double-payment post</a>.</p></div>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A batch pipeline for the end-of-day checks, and a stream for the near real-time ones, as the post suggests. The example is the same $200 watch, plus one payment that crosses the midnight cut-off.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Keep raw files untouched.</b> S3 Object Lock or an immutable Blob container. When a parser bug is found, every past day can be run again from the originals.</li>
+<li><b>Make re-runs safe.</b> Key each break by date, reference and rule, so running the same day twice updates rows instead of adding new ones.</li>
+<li><b>Bank formats.</b> US banks often send BAI2 files; elsewhere ISO 20022 camt.053 is common. Both get their own parser in the normalize step.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Reconciliation is the answer to "what if all your retries and idempotency still miss something?"</p></div>
+<ol class="steps">
+<li><p>Name the three sources: internal ledger, PSP settlement file, bank statement.</p></li>
+<li><p>Explain double-entry and why the ledger is append-only.</p></li>
+<li><p>Describe matching keys: store the PSP reference when you call the PSP.</p></li>
+<li><p>Classify mismatches: automatable, manual, unknown.</p></li>
+<li><p>Mention timing windows, idempotent adjustments and keeping raw files.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A charge is in the ledger at 23:58 but missing from today's settlement file. Is that an error?</summary><div><p>Probably not. It most likely missed the PSP's cut-off and will appear in tomorrow's file. Mark it "pending, timing", carry it forward, and only escalate if it is still unmatched after the expected window (say two business days).</p></div></details>
+<details class="qa"><summary>Why can't you just UPDATE a wrong ledger row?</summary><div><p>Because the ledger is the audit trail. An update erases what was believed at the time and breaks every report already produced from it. Post a reversing entry and a correct one instead: the balance ends up right and the history is preserved.</p></div></details>
+<details class="qa"><summary>What single field makes matching cheap?</summary><div><p>A shared reference. Send your payment order ID to the PSP as the merchant reference, and store the PSP's transaction ID when it responds. Then matching is a join, not fuzzy matching on amount and time.</p></div></details>
+<details class="qa"><summary>The trial balance is off by exactly $50. What happened?</summary><div><p>Some code wrote only one side of a transaction: a $50 debit with no matching credit (or vice versa). The double-entry invariant caught it. Find the transaction whose entries don't sum to zero, then post the missing side.</p></div></details>
+<details class="qa"><summary>Why keep the raw settlement files after parsing them?</summary><div><p>Parsers have bugs and PSPs change formats. With raw files you can re-run normalization and matching for any past day, and auditors can trace every number back to the source document.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/payment-reconciliation">“Payment reconciliation”</a> (Jan 11, 2022) and <a href="https://blog.bytebytego.com/p/painful-payment-reconciliation">“Painful payment reconciliation”</a> (Jan 17, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:560,minw:780,label:'Reconciliation in a payment system',
+regions:[{x:16,y:100,w:600,h:446,t:'Inside · payment system'},{x:640,y:100,w:344,h:446,t:'Outside · PSP and banks'}],
+nodes:{buyer:{x:200,y:34,k:'user',t:'Buyer'},pay:{x:200,y:170,w:170,h:56,k:'svc',t:'Payment service'},exec:{x:470,y:170,w:150,h:56,k:'svc',t:'Executor'},
+ledger:{x:110,y:290,w:130,t:'Ledger'},wallet:{x:290,y:290,w:130,t:'Wallet'},ldb:{x:110,y:420,w:120,k:'db',t:'Ledger DB'},
+recon:{x:440,y:360,w:180,h:56,k:'pink',t:'Reconciliation'},auto:{x:330,y:490,w:160,h:48,t:'Auto adjust'},fin:{x:530,y:490,w:150,h:48,t:'Finance queue'},
+psp:{x:810,y:170,w:180,h:60,k:'ext',t:'PayPal',s:'PSP'},card:{x:810,y:270,w:180,h:52,k:'ext',t:'Card schemes'},file:{x:810,y:380,w:170,h:56,k:'doc',t:'Settlement file'},bank:{x:810,y:490,w:170,h:52,k:'ext',t:'Bank statement'}},
+edges:{a:{a:'buyer',b:'pay',t:'payment event'},b:{a:'pay',b:'ledger',t:'entries'},b2:{a:'ledger',b:'ldb'},w:{a:'pay',b:'wallet'},c:{a:'pay',b:'exec'},d:{a:'exec',b:'psp',t:'charge'},e:{a:'psp',b:'card'},
+f:{a:'psp',b:'file',via:[[945,200],[945,380]],t:'nightly',lx:-12,ly:90},g:{a:'file',b:'recon',t:'parse'},h:{a:'ldb',b:'recon',t:'ledger rows'},i:{a:'bank',b:'recon',c:-40,t:'deposits'},
+j:{a:'recon',b:'auto',t:'rule'},k:{a:'recon',b:'fin',t:'manual'}},
+steps:[{e:['a'],t:'1. Buy a $200 watch',d:'The buyer pays for a $200 watch with PayPal. The shop records a purchase order.',p:'$200'},
+{e:['b','b2','w'],t:'2. The ledger records it',d:'Double-entry bookkeeping: a $200 debit for the buyer and a $200 credit for the seller.',p:'Dr/Cr'},
+{e:['c','d','e'],t:'3. PayPal keeps its own record',d:'The executor calls PayPal, which stores a $200 transaction record of its own. Saving PayPal\'s transaction ID with the order makes the later match a simple join.',p:'$200'},
+{e:['f'],t:'4. The settlement file arrives',d:'After its daily cut-off at 00:00:00, PayPal sends the day\'s transactions with fees and net amounts.',p:'file'},
+{e:['i'],t:'5. The bank statement',d:'The bank shows what actually arrived: PayPal\'s payout, often one amount for many payments.',p:'deposit'},
+{e:['g','h'],t:'6. Normalize, then compare',d:'Dates and amounts are converted to one format first (<code>2022/01/01</code> vs <code>Jan 1, 2022</code>). Then the three records are compared: $200, $200 and $200.',p:'match?'},
+{e:['j'],t:'7. Temporary breaks',d:'A payment logged at 23:59:55 by the shop and at 00:00:30 by PayPal falls on different days. It is marked as a temporary break and checked again with the next day\'s file.',p:'tomorrow'},
+{e:['k'],t:'8. Real mismatches go to finance',d:'Whatever still doesn\'t match after that goes to a queue for the finance team, with the records attached.',p:'review'}],
+cap:'The two numbered points in the original diagram: the ledger write during the payment (1), and reconciliation against the PSP settlement file (2).'});
+
+/* ledger simulator */
+const ACC={cash:['Cash at PSP','D'],bank:['Bank','D'],sel:['Seller payable','C'],rev:['Commission revenue','C'],fee:['PSP fees expense','D']};
+const TX={sale:[['cash',100,0],['sel',0,90],['rev',0,10]],fee:[['fee',3.2,0],['cash',0,3.2]],settle:[['bank',96.8,0],['cash',0,96.8]],payout:[['sel',90,0],['bank',0,90]],refund:[['sel',90,0],['rev',10,0],['cash',0,100]],bug:[['cash',50,0]]};
+let J=[],n=0;
+const m=v=>v?v.toFixed(2):'';
+function lg(){
+  $('#lg-j').innerHTML=J.map(r=>`<tr${r.bug?' style="background:#FFE7E7"':''}><td>${r.n}</td><td>${ACC[r.a][0]}</td><td>${m(r.d)}</td><td>${m(r.c)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No entries yet. Post a transaction.</td></tr>';
+  let td=0,tc=0;const bal={};J.forEach(r=>{td+=r.d;tc+=r.c;bal[r.a]=(bal[r.a]||0)+(ACC[r.a][1]==='D'?r.d-r.c:r.c-r.d)});
+  $('#lg-tb').innerHTML=Object.keys(ACC).map(k=>`<tr><td>${ACC[k][0]} <span class="label">${ACC[k][1]==='D'?'debit-normal':'credit-normal'}</span></td><td>${(bal[k]||0).toFixed(2)}</td></tr>`).join('')+`<tr><td><b>Total debits / credits</b></td><td><b>${td.toFixed(2)} / ${tc.toFixed(2)}</b></td></tr>`;
+  const diff=Math.round((td-tc)*100)/100;
+  $('#lg-st').innerHTML=diff?`<span class="st bad">Out of balance by $${Math.abs(diff).toFixed(2)}</span>`:`<span class="st ok">Balanced</span>`;
+}
+$('#lg-ctl').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(!b)return;const t=b.dataset.t;if(t==='reset'){J=[];n=0}else{n++;TX[t].forEach(([a,d,c])=>J.push({n,a,d,c,bug:t==='bug'}))}lg();const w=$('#lg-j').closest('.tw');w.scrollTop=w.scrollHeight});
+lg();
+
+/* reconciliation simulator */
+const BASE=[
+['PO-101 · ch_9a1','100.00','100.00'],['PO-102 · ch_9a2','45.50','45.50'],['PO-103 · ch_9a3','20.00','19.99'],['PO-104 · ch_9a4','75.00',''],
+['— · ch_9a5','','30.00'],['PO-106 · ch_9a6','60.00','60.00 ×2'],['PO-071 · cb_4c2','80.00','−80.00 chargeback'],['PO-108 · ch_9a8','12.00','12.00']];
+const RES={match:['Matched','ok','None'],round:['Amount differs by $0.01','wait','Auto: rounding adjustment'],timing:['Missing in settlement','wait','Auto: carry to tomorrow (cut-off)'],lost:['Missing in ledger','wait','Auto: backfill from PSP API (lost webhook)'],dup:['Settled twice','bad','Manual: claw back duplicate'],cb:['Chargeback','bad','Manual: dispute with evidence'],odd:['Amount differs by $5.00','bad','Investigate: no rule matches']};
+let rows=[],rt=[];
+function classify(r){if(!r[1])return'lost';if(!r[2])return'timing';if(r[2].includes('×2'))return'dup';if(r[2].includes('chargeback'))return'cb';const a=parseFloat(r[1]),b=parseFloat(r[2]);if(a===b)return'match';return Math.abs(a-b)<=.05?'round':'odd'}
+function scen(rand){rows=BASE.map(r=>r.slice());if(rand){rows.forEach(r=>{if(Math.random()<.35&&r[1]&&r[2]&&!r[2].includes('×')&&!r[2].includes('charge')){const k=Math.random();r[2]=k<.4?(parseFloat(r[1])+.01).toFixed(2):k<.7?(parseFloat(r[1])-5).toFixed(2):''}});rows.sort(()=>Math.random()-.5)}
+  $('#rc-body').innerHTML=rows.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1]||'—')}</td><td>${esc(r[2]||'—')}</td><td></td><td></td></tr>`).join('');$('#rc-kv').innerHTML='';B.stack()}
+function run(){rt.forEach(clearTimeout);rt=[];const trs=$$('#rc-body tr');const cnt={ok:0,wait:0,bad:0};
+  trs.forEach(tr=>{tr.cells[3].innerHTML='';tr.cells[4].textContent=''});
+  rows.forEach((r,i)=>rt.push(setTimeout(()=>{const c=RES[classify(r)];cnt[c[1]]++;trs[i].cells[3].innerHTML=`<span class="st ${c[1]}">${c[0]}</span>`;trs[i].cells[4].textContent=c[2];
+    if(i===rows.length-1)$('#rc-kv').innerHTML=[[cnt.ok,'Matched'],[cnt.wait,'Fixed by rules'],[cnt.bad,'Need a human'],[Math.round(cnt.ok/rows.length*100)+'%','Auto-match rate']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')},B.rm?0:i*420)))}
+$('#rc-run').addEventListener('click',run);$('#rc-new').addEventListener('click',()=>{scen(true)});
+scen(false);
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:600,minw:900,label:{aws:'Reconciliation on AWS',az:'Reconciliation on Azure'},
+regions:[{x:195,y:40,w:890,h:550,t:{aws:'AWS region',az:'Azure region'}}],
+nodes:{paypal:{x:90,y:150,w:140,k:'ext',any:['PayPal','settlement file','PayPal settlement report'],r:'PSP records',n:'Delivered over SFTP after the daily cut-off.'},
+bank:{x:90,y:300,w:140,k:'ext',any:['Bank','statement','Bank statement (BAI2 or camt.053)'],r:'Bank statement',n:'Shows the payouts that actually arrived.'},
+sftp:{x:310,y:210,w:150,k:'svc',aws:['Transfer Family','SFTP endpoint','AWS Transfer Family (SFTP)'],az:['Blob SFTP','SFTP endpoint','Azure Blob Storage SFTP'],r:'File intake',n:'Partners upload; nothing is pulled by hand.'},
+raw:{x:520,y:210,w:150,k:'doc',aws:['S3 raw','kept as received','Amazon S3 with Object Lock'],az:['Blob raw','kept as received','Azure Blob Storage, immutable container'],r:'Raw files',n:'Never edited.'},
+norm:{x:735,y:210,w:150,k:'svc',aws:['Glue job','normalize','AWS Glue Spark job'],az:['Data Factory','normalize','Azure Data Factory data flow'],r:'Data normalization',n:'One schema and one date format for every source.'},
+sched:{x:955,y:210,w:170,k:'svc',aws:['EventBridge','next-day re-check','Amazon EventBridge Scheduler'],az:['Logic Apps','next-day re-check','Azure Logic Apps recurrence trigger'],r:'Cut-off time',n:'Re-checks temporary breaks with the next day\'s file.'},
+ledger:{x:310,y:380,w:140,k:'db',aws:['Aurora','ledger','Amazon Aurora PostgreSQL'],az:['SQL Database','ledger','Azure SQL Database'],r:'Ledger',n:'Exported nightly for the batch match.'},
+match:{x:735,y:380,w:170,k:'pink',aws:['EMR Spark','match (batch)','Amazon EMR Serverless (Spark)'],az:['Databricks','match (batch)','Azure Databricks job'],r:'Large volume: batch',n:'The end-of-day job; Hadoop in the post, Spark here.'},
+breaks:{x:955,y:380,w:150,k:'db',aws:['DynamoDB','breaks','Amazon DynamoDB'],az:['Cosmos DB','breaks','Azure Cosmos DB'],r:'List of mismatches',n:'Temporary or real, with the records that caused them.'},
+ev:{x:310,y:530,w:150,k:'queue',aws:['MSK','payment events','Amazon MSK (Kafka)'],az:['Event Hubs','payment events','Azure Event Hubs'],r:'Event stream',n:'Payment events and PSP webhooks.'},
+stream:{x:530,y:530,w:170,k:'svc',aws:['Managed Flink','near real-time','Amazon Managed Service for Apache Flink'],az:['Stream Analytics','near real-time','Azure Stream Analytics'],r:'Large volume: near real-time',n:'Flink in the post. Flags payments with no PSP confirmation.'},
+fin:{x:955,y:530,w:170,k:'app',aws:['SNS','to finance','Amazon SNS to email and Slack'],az:['Logic Apps','to finance','Azure Logic Apps to Teams and email'],r:'Finance team',n:'Only breaks still open after the re-check.'}},
+edges:{u1:{a:'paypal',b:'sftp',t:'SFTP',ly:-12},u2:{a:'bank',b:'sftp',t:'SFTP',ly:12},u3:{a:'sftp',b:'raw'},u4:{a:'raw',b:'norm'},u5:{a:'norm',b:'match',t:'clean rows',lx:40},
+u6:{a:'ledger',b:'match',t:'ledger export',ly:-12},u7:{a:'match',b:'breaks'},u8:{a:'sched',b:'match',t:'re-run',lx:30,ly:-8},u9:{a:'ledger',b:'ev',t:'events',lx:30},u10:{a:'ev',b:'stream'},u11:{a:'stream',b:'breaks',t:'alerts',lx:20,ly:12},u12:{a:'breaks',b:'fin'}},
+steps:[{e:['u1','u3'],t:'1. PayPal\'s file arrives',d:'After PayPal\'s cut-off at 00:00:00, its report for 1 January is uploaded to {sftp} and stored as received in {raw}. The $200 watch is on it.',p:'file'},
+{e:['u2','u3'],t:'2. The bank statement arrives',d:'The bank sends its statement the same way. It shows PayPal\'s payout to the shop.',p:'statement'},
+{e:['u4'],t:'3. Normalize',d:'{norm} turns each file into one schema. PayPal writes <code>Jan 1, 2022</code>, the ledger has <code>2022/01/01</code>; both become the same date type. Amounts become integer cents.',p:'clean'},
+{e:['u6','u5'],t:'4. Match with the ledger',d:'{match} joins the clean rows with the ledger export from {ledger} on the order number and PayPal\'s transaction ID. The watch matches: $200 debit, $200 credit, $200 at PayPal.',p:'join'},
+{e:['u7'],t:'5. Record the breaks',d:'One payment doesn\'t match. The shop logged it at 23:59:55 on 1 January; PayPal at 00:00:30 on 2 January. {match} writes it to {breaks} as a temporary break.',p:'break'},
+{e:['u8','u7'],t:'6. Check again the next day',d:'{sched} runs the check again when the 2 January file arrives. The payment is there, and the break is closed.',p:'closed'},
+{e:['u9','u10','u11'],t:'7. Near real-time checks',d:'During the day, payment events go through {ev} to {stream}, which flags any payment without a PSP confirmation after 30 minutes. This is the Flink path from the post; the nightly batch is the other path.',p:'events'},
+{e:['u12'],t:'8. What reaches finance',d:'Breaks that are still open after the re-check go to the finance team through {fin}, with the source records attached.',p:'review'}],
+extra:[['Ad-hoc questions','Amazon Athena over the S3 files','Azure Databricks SQL or Synapse serverless SQL','Lets finance query any past day without a new job.']]});
+}
+</script>
+</body>
+</html>

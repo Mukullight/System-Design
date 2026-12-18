@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System design interview tip: don't optimize prematurely</title>
+<meta name="description" content="The four-step interview framework, why caching and sharding are red flags in step 2, what to table instead, and an interview clock to try both ways.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.ideas{display:grid;gap:6px;margin:4px 0 16px}
+.idea{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--rule);background:#fff}
+.idea>span:first-child{font-weight:600}
+.idea .ctl{margin:0}
+.tline{margin:8px 0 14px}
+.tline .track{display:flex;height:34px;border:1px solid var(--rule-strong);background:#fff}
+.tline .track span{display:flex;align-items:center;justify-content:center;font:500 11px var(--fm);color:#fff;overflow:hidden;white-space:nowrap;border-right:1px solid #fff}
+.tline .a{background:#6b7cff}.tline .b{background:var(--blue)}.tline .x{background:var(--red)}.tline .c{background:var(--green-deep)}.tline .d{background:#7a7a7a}
+.tline .ticks{display:flex;justify-content:space-between;font:500 11px var(--fm);color:var(--muted);margin-top:4px}
+.sig{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+.sig li{padding:8px 10px;border-left:3px solid var(--rule-strong);background:#fff;font-size:14px}
+.sig li.g{border-color:var(--green-deep)}.sig li.r{border-color:var(--red)}.sig li.y{border-color:var(--amber)}.sig li.d{color:var(--muted)}
+</style>
+</head>
+<body data-root="../" data-post="premature-optimization">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Interview prep</span><span>/</span><span>71</span></nav>
+<h1>System design interview tip: don't optimize prematurely</h1>
+<p class="lead">The second step of ByteByteGo's four-step interview framework is "Propose high-level design and get buy-in." The original post warns about a common way to fail it: getting carried away with caching, sharding and other optimizations before the interviewer has even agreed on the basic design. This page walks through the framework, shows what to do with optimization ideas instead (put them on a list), and lets you spend a 45-minute interview both ways. It ends with the same URL shortener built twice: the simple version first, then the optimizations once numbers justify them.</p>
+<div class="meta"><span class="chip">12 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Interview clock</span><a class="chip" href="https://blog.bytebytego.com/p/system-design-interview-tip-dont">Original post · Apr 8, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="framework"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The framework</p>
+<h2 id="steps" data-toc="Four steps">Four steps in 45 minutes</h2>
+<p>The framework comes from the System Design Interview book, which suggests rough times for a 45-minute session:</p>
+<table class="stack">
+<thead><tr><th>Step</th><th>Goal</th><th>Time</th></tr></thead>
+<tbody>
+<tr><td><b>1. Understand the problem and establish design scope</b></td><td>Questions, requirements, back-of-the-envelope numbers</td><td>3–10 min</td></tr>
+<tr><td><b>2. Propose high-level design and get buy-in</b></td><td>A diagram of the main components, agreed with the interviewer</td><td>10–15 min</td></tr>
+<tr><td><b>3. Design deep dive</b></td><td>The components that matter most, bottlenecks, trade-offs</td><td>10–25 min</td></tr>
+<tr><td><b>4. Wrap up</b></td><td>Summary, errors and edge cases, next steps</td><td>3–5 min</td></tr>
+</tbody>
+</table>
+<p>The post focuses on step 2. Its objective is to come up with a high-level design diagram for the problem and to establish common ground for further exploration. The post says this step should take about 15 minutes.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The red flag</p>
+<h2 id="flag" data-toc="Why it is a red flag">Why it is a red flag</h2>
+<p>The post's argument, point by point:</p>
+<ul>
+<li><b>Optimizations are complicated and expensive.</b> They need solid justification for the complexity they add.</li>
+<li><b>Early justifications are hand-wavy.</b> In step 2 nobody has looked closely at where the load goes, so "we'll need a cache" is a guess.</li>
+<li><b>Complexity distracts the interviewer.</b> Extra boxes and caveats make the basic design harder to follow and harder to agree on.</li>
+</ul>
+<p>The fix is just as short. Focus on the task at hand. When an optimization idea comes up, table it: add it to a list of ideas to revisit in the deep dive, and keep the high-level design simple.</p>
+<div class="callout"><span class="label">What to say</span><p>"A cache will probably help the redirect path. Let me note that and come back to it once we've agreed on the basic flow." One sentence shows you thought of it, and the session keeps moving.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="tabled"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="list" data-toc="What else to table">What else can be tabled?</h2>
+<p class="lead">The post ends by asking which other premature optimizations can wait. Each of these sounds smart in step 2 but needs numbers or a specific bottleneck before it earns a place in the design.</p>
+<div class="cols3">
+<div class="card"><h3>Caching and sharding</h3><p>The two the post names. Both depend on read and write rates and data size, which step 1 estimates but step 2 hasn't tied to any one component yet.</p></div>
+<div class="card"><h3>Picking a specific database</h3><p>"Relational or key-value" is enough for the first diagram. Vendor choice and tuning depend on access patterns found in the deep dive.</p></div>
+<div class="card"><h3>Splitting into many services</h3><p>A few clear components are easier to agree on. Service boundaries can be refined once the main flows are settled.</p></div>
+<div class="card"><h3>Multi-region active-active</h3><p>Brings conflict resolution and replication lag into the conversation. Worth it only if the requirements call for it.</p></div>
+<div class="card"><h3>Queues everywhere</h3><p>A message queue helps where work can be deferred or smoothed. Added to every arrow, it hides the request flow.</p></div>
+<div class="card"><h3>Custom formats and protocols</h3><p>Binary encodings, compression and connection tuning save bytes and milliseconds that rarely decide a design at this stage.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="clock" data-toc="Interview clock">Interview clock</h2>
+<p class="lead">The question is "Design a URL shortener" with 100 million new URLs a day, as in the book. Step 1 has produced the numbers. In step 2, five optimization ideas come to mind. For each one, discuss it now or put it on the list, and see what happens to the rest of the 45 minutes.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">45-minute interview</span><span id="i-st" class="st ok"></span></div>
+<div class="sim-b">
+<div id="i-ideas" class="ideas"></div>
+<div id="i-time" class="tline"></div>
+<div class="cols">
+<div><h3>Interviewer's view</h3><ul id="i-sig" class="sig"></ul></div>
+<div><h3>Deep dive, from the list</h3><ul id="i-dd" class="sig"></ul></div>
+</div>
+<p class="muted">Minutes per idea are illustrative. Step 1 takes 7 minutes, the core of step 2 takes 12, and the wrap-up 4. The deep dive starts with 8 minutes on the data model and redirect flow, then takes items from the list.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The same advice applies after the interview. Yuki builds the URL shortener for real. Version 1 is the agreed high-level design and nothing more. The cache and the CDN from the list are added later, each when a metric shows it is needed.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The list survives the interview.</b> In a real project it becomes the backlog of optimizations, each with the metric that would trigger it.</li>
+<li><b>Numbers decide.</b> The cache went in when database read capacity, not a hunch, showed the hot set. The CDN went in when redirect latency for far-away users became the complaint.</li>
+<li><b>Some optimizations change behavior.</b> Caching redirects at the edge means the API stops seeing some clicks. That trade-off is a product decision, and it is easier to discuss when the basic design is already agreed.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For step 2 of any design question.</p></div>
+<ol class="steps">
+<li><p>Draw the main components and the data flow first.</p></li>
+<li><p>Walk through one or two core use cases on the diagram.</p></li>
+<li><p>Ask for agreement before adding detail.</p></li>
+<li><p>Write optimization ideas on a visible list instead of discussing them.</p></li>
+<li><p>Keep step 2 to about 15 minutes.</p></li>
+<li><p>In the deep dive, justify each listed idea with numbers from step 1, or drop it.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What is the objective of step 2 in the framework?</summary><div><p>To come up with a high-level design diagram for the problem and establish common ground with the interviewer for further exploration.</p></div></details>
+<details class="qa"><summary>Which two optimizations does the post name as typical early distractions?</summary><div><p>Caching and sharding.</p></div></details>
+<details class="qa"><summary>Why are optimizations a red flag in step 2 specifically?</summary><div><p>They add complexity that needs solid justification, the justification is usually hand-wavy that early, and the extra detail keeps the interviewer from understanding the high-level design.</p></div></details>
+<details class="qa"><summary>What should you do with an optimization idea that comes up in step 2?</summary><div><p>Table it: add it to a list of ideas to revisit in the deep dive, then go back to the high-level design.</p></div></details>
+<details class="qa"><summary>In the URL shortener, what number justifies a cache in the deep dive?</summary><div><p>About 11,600 reads per second (a 10:1 read-to-write ratio on about 1,160 writes per second), with popular URLs read far more than the rest.</p></div></details>
+<details class="qa"><summary>How long should step 2 take, according to the post?</summary><div><p>About 15 minutes.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/system-design-interview-tip-dont">“System design interview tip: Don’t optimize prematurely”</a> (Apr 8, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/large-scale-deduplication-system">Episode 2</a> (Apr 9, 2022). The step times and URL shortener estimates follow the System Design Interview book. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the four steps and the list of tabled ideas */
+Flow($('#f-main'),{w:1000,h:440,minw:780,label:'The four-step interview framework, with optimization ideas from step 2 parked on a list for the deep dive',
+regions:[{x:250,y:215,w:300,h:185,t:'Step 2 diagram'}],
+nodes:{s1:{x:120,y:100,w:170,t:'1. Understand',s:'3–10 min'},s2:{x:370,y:100,w:170,t:'2. High-level design',s:'10–15 min'},
+s3:{x:625,y:100,w:170,t:'3. Deep dive',s:'10–25 min'},s4:{x:875,y:100,w:170,t:'4. Wrap up',s:'3–5 min'},
+cl:{x:300,y:300,k:'app',w:80,t:'Client'},api:{x:400,y:300,w:90,t:'API'},db:{x:500,y:300,k:'db',w:80,t:'DB'},
+lot:{x:700,y:310,k:'doc',w:170,h:96,t:'The list',s:'cache · shard · …'}},
+edges:{f1:{a:'s1',b:'s2'},f2:{a:'s2',b:'s3',t:'buy-in',ly:-12},f3:{a:'s3',b:'s4'},
+d1:{a:'cl',b:'api'},d2:{a:'api',b:'db'},
+t1:{a:'s2',b:'lot',t:'table it',lx:6,ly:-14},t2:{a:'lot',b:'s3',t:'revisit',lx:30}},
+notes:[{x:400,y:385,t:'simple enough to agree on',c:'m'}],
+steps:[{e:['f1'],t:'Step 1: understand the problem',d:'Ask questions, agree on scope and estimate scale. These numbers are what will later justify an optimization, or rule it out.',p:'scope'},
+{e:['d1','d2'],n:['s2'],t:'Step 2: propose a high-level design',d:'Draw the main components and the data flow. The objective is a diagram the interviewer understands and agrees with, as common ground for the rest of the session.',p:'request'},
+{e:['t1'],t:'An idea: "add a cache"',d:'Caching is one of the post\'s two examples of premature optimization. Instead of discussing it now, put it on the list and go back to the diagram.',p:'cache?'},
+{e:['t1'],t:'Another: "shard the database"',d:'Sharding is the other. Same move: one line on the list.',p:'shard?'},
+{e:['f2'],t:'Buy-in after about 15 minutes',d:'The design is simple, so the interviewer can follow it and agree. The post\'s time budget for this step is about 15 minutes.',p:'agreed'},
+{e:['t2'],n:['s3'],t:'Step 3: revisit the list',d:'Now each idea can be weighed against real numbers from step 1 and either justified or dropped. Optimizations are complicated and expensive, so each needs a reason.',p:'why?'},
+{e:['f3'],t:'Step 4: wrap up',d:'Summarize the design, name its bottlenecks, and mention what you would improve next, including list items there was no time for.',p:'summary'}],
+cap:'An original diagram of the framework the post refers to. The post itself has no figure.'});
+
+/* interview clock */
+{
+const T=45,S1=7,S2=12,S4=4,CORE=8;
+const I=[{id:'cache',t:'Cache in front of the database',now:6,later:4,j:'Reads are about 11,600 a second against 1,160 writes, and a small set of popular links gets most of them.'},
+{id:'shard',t:'Shard the database',now:8,later:5,j:'100 million URLs a day for 10 years is 365 billion rows, about 36.5 TB at 100 bytes each: more than one server should hold.'},
+{id:'bloom',t:'Bloom filter for existing short codes',now:5,later:3,j:'Only useful with the hash-and-check approach; a unique ID converted to base 62 never collides.'},
+{id:'cdn',t:'CDN in front of redirects',now:4,later:3,j:'Raises the 301 versus 302 choice: a cached 301 cuts load but hides clicks from analytics.'},
+{id:'kgs',t:'Pre-generated key service',now:5,later:4,j:'Trades a new component for avoiding coordination on ID generation; compare with a distributed ID generator.'}];
+const st={cache:'now',shard:'now',bloom:'list',cdn:'list',kgs:'list'};
+function draw(){
+  $('#i-ideas').innerHTML=I.map(x=>`<div class="idea"><span>${x.t}</span><span class="ctl" role="group" aria-label="${esc(x.t)}"><button type="button" class="tb" data-i="${x.id}" data-c="now" aria-pressed="${st[x.id]==='now'}">Discuss now</button><button type="button" class="tb" data-i="${x.id}" data-c="list" aria-pressed="${st[x.id]==='list'}">Table it</button></span></div>`).join('');
+  $$('#i-ideas [data-i]').forEach(b=>b.addEventListener('click',()=>{st[b.dataset.i]=b.dataset.c;draw()}));
+  const now=I.filter(x=>st[x.id]==='now'),list=I.filter(x=>st[x.id]==='list');
+  const s2=S2+now.reduce((a,x)=>a+x.now,0),dd=Math.max(0,T-S1-s2-S4),agree=S1+s2;
+  let left=dd-CORE;const done=[],miss=[];list.forEach(x=>{if(left>=x.later){done.push(x);left-=x.later}else miss.push(x)});
+  const seg=[['1',S1,'a'],['2',S2,'b'],...now.map(x=>['+',x.now,'x']),['3',dd,'c'],['4',S4,'d']];
+  $('#i-time').innerHTML=`<div class="track">${seg.filter(s=>s[1]>0).map(s=>`<span class="${s[2]}" style="width:${s[1]/T*100}%" title="${s[1]} min">${s[1]>=3?s[0]==='+'?'opt.':'Step '+s[0]:''}</span>`).join('')}</div><div class="ticks"><span>0</span><span>15</span><span>30</span><span>45 min</span></div>`;
+  const sig=[];
+  sig.push(s2<=15?`<li class="g">High-level design agreed at minute ${agree}, after ${s2} minutes on step 2.</li>`:`<li class="r">Step 2 ran ${s2} minutes, ${s2-15} over the post's budget. Agreement only at minute ${agree}.</li>`);
+  if(now.length)sig.push(`<li class="y">Talked about ${now.map(x=>x.t.toLowerCase()).join(', ')} before the base design was settled, with justification still hand-wavy.</li>`);
+  else sig.push('<li class="g">The diagram stayed simple enough to follow.</li>');
+  sig.push(dd>=CORE?`<li class="${dd>=15?'g':'y'}">${dd} minutes left for the deep dive.</li>`:`<li class="r">Only ${dd} minutes left for the deep dive: not even the core data model and redirect flow fit.</li>`);
+  $('#i-sig').innerHTML=sig.join('');
+  $('#i-dd').innerHTML=(dd>=CORE?'<li class="g">Data model and redirect flow (8 min).</li>':'')+done.map(x=>`<li class="g"><b>${x.t}</b> (${x.later} min): ${x.j}</li>`).join('')+miss.map(x=>`<li class="d">${x.t}: no time left; mention it in the wrap-up.</li>`).join('')+(list.length?'':'<li class="d">The list is empty: every idea was spent in step 2.</li>');
+  const s=$('#i-st');s.className='st '+(s2>15||dd<CORE?'bad':now.length?'wait':'ok');s.textContent=s2>15||dd<CORE?'step 2 overran':now.length?'some early detours':'design agreed on time';
+  B.stack&&B.stack()}
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:440,minw:880,label:{aws:'A URL shortener on AWS: version 1 plus the optimizations added later',az:'A URL shortener on Azure: version 1 plus the optimizations added later'},
+nodes:{u:{x:70,y:220,k:'user',any:['Visitors','browser']},
+edge:{x:270,y:220,w:160,k:'svc',aws:['CloudFront','added month 3','Amazon CloudFront'],az:['Front Door','added month 3','Azure Front Door'],r:'CDN (from the list)'},
+api:{x:480,y:220,w:160,k:'svc',aws:['API Gateway','HTTP API','Amazon API Gateway'],az:['API Management','Consumption tier','Azure API Management'],r:'API front door'},
+app:{x:700,y:220,w:160,k:'svc',aws:['Lambda','shorten · redirect','AWS Lambda'],az:['Functions','shorten · redirect','Azure Functions'],r:'Application'},
+db:{x:950,y:220,w:160,k:'db',aws:['DynamoDB','urls table','Amazon DynamoDB'],az:['Cosmos DB','urls container','Azure Cosmos DB'],r:'URL store',n:'Partitioned by short code from day one, so "sharding" needed no project.'},
+cache:{x:700,y:380,w:180,k:'db',aws:['ElastiCache','added month 2','Amazon ElastiCache'],az:['Azure Managed Redis','added month 2','Azure Managed Redis'],r:'Cache (from the list)'},
+mon:{x:950,y:70,w:170,k:'svc',aws:['CloudWatch','p99 · reads','Amazon CloudWatch'],az:['Azure Monitor','p99 · reads','Azure Monitor'],r:'Metrics that trigger list items'}},
+edges:{u1:{a:'u',b:'edge',t:'GET /aB3x',ly:-12},e1:{a:'edge',b:'api',ly:-12},a1:{a:'api',b:'app',ly:-12},w1:{a:'app',b:'db',t:'get · put',ly:-12},
+c1:{a:'app',b:'cache',o:10,t:'hot links',lx:52},m1:{a:'db',b:'mon',t:'metrics',lx:34}},
+steps:[{e:['a1','w1','-w1','-a1'],t:'Version 1: shorten',d:'The agreed design and nothing more. POST /shorten goes through {api} to {app}, which takes a unique ID, converts it to base 62 and stores the mapping in {db}.',p:'POST'},
+{e:['e1','a1','w1','-w1','-a1','-e1'],t:'Version 1: redirect',d:'GET /aB3x looks up the long URL and answers 302, so every click reaches the API and can be counted. The CDN in front only passes requests through at first.',p:'302'},
+{e:['m1'],t:'Watch the numbers',d:'{mon} tracks reads per second and p99 latency per operation. The list from the design review says what each number would trigger.',p:'p99'},
+{e:['a1','c1','-c1','-a1'],t:'Month 2: the cache earns its place',d:'Reads reach about 11,600 a second, and a few hundred links get most of them. {cache} now sits in front of {db} for redirects, with a TTL, and database read costs drop.',p:'hit'},
+{e:['u1','-u1'],t:'Month 3: the CDN, and a trade-off',d:'Visitors far from the region see slow redirects. {edge} now caches redirect responses for a short time. Those clicks no longer reach the API, so analytics move to the CDN\'s logs: the 301 versus 302 trade-off, decided with the product team.',p:'cached'}],
+extra:[['Still on the list','Bloom filter, key generation service','Bloom filter, key generation service','No metric has called for them yet.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

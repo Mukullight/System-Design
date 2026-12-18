@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What are database isolation levels?</title>
+<meta name="description" content="The four isolation levels animated, an isolation lab that runs dirty reads, non-repeatable reads and phantoms at every level, the post's MVCC example step by step, CDC, and log parsing.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.itl{border:1px solid var(--rule);background:#fff;margin:14px 0 0;font-size:13px}
+.itl .ih,.itl .ir{display:grid;grid-template-columns:34px 1fr 1fr;border-bottom:1px solid var(--rule)}
+.itl .ih{font:500 11px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--tint)}
+.itl .ih span,.itl .ir span{padding:7px 10px;min-width:0}
+.itl .ir span:first-child{font:500 12px var(--fm);color:var(--muted)}
+.itl .ir span+span{border-left:1px solid var(--rule)}
+.itl code{display:block;font:500 12px/1.45 var(--fm);white-space:pre-wrap;word-break:break-word;background:none;padding:0;border:0}
+.itl em{display:block;font:400 12px/1.4 var(--fm);font-style:normal;color:var(--muted);margin-top:2px}
+.itl .ir.pre code{color:var(--muted)}
+.itl .ir.wait{background:#FFF6DD}.itl .ir.wait em{color:#8a5a00}
+.itl .ir.resume em{color:var(--green-deep)}
+.itl .ir:last-child{border-bottom:0}
+table.imx{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
+table.imx th,table.imx td{padding:8px 10px;border:1px solid var(--rule);text-align:left}
+table.imx th{font:500 11px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:#fff}
+table.imx td:first-child{font-weight:600;background:#fff}
+table.imx td.ok{background:#EBFFEC;color:var(--green-deep)}
+table.imx td.bad{background:#FFF1F1;color:var(--red)}
+table.imx td.sel{outline:2.5px solid var(--ink);outline-offset:-2.5px;font-weight:700}
+table.imx caption{caption-side:bottom;text-align:left;font-size:13px;color:var(--muted);padding-top:8px}
+#m-svg{width:100%;height:auto;display:block;margin:10px 0 4px}
+.mtxt{min-height:4.6em;margin:6px 0 10px;font-size:15px}
+pre.code.wrap{white-space:pre-wrap;font-size:12.5px;min-height:1.6em}
+#g-pat{min-width:16em;font-family:var(--fm)}
+</style>
+</head>
+<body data-root="../" data-post="isolation-levels">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>50</span></nav>
+<h1>What are database isolation levels?</h1>
+<p class="lead">Database isolation lets a transaction run as if no other transaction were running at the same time. Episode 8 lays out the four standard isolation levels, what each one lets through, and how MVCC and locks provide them, with Repeatable Read as the worked example. This page animates the levels, runs dirty reads, non-repeatable reads and phantoms against all four in an isolation lab, and steps through the post's MVCC example row by row. It then builds a gift-card wallet with change data capture on AWS and Azure. The issue's items on change data capture and log parsing are covered too, with a log lab whose outputs come from real runs.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Isolation lab</span><a class="chip" href="https://blog.bytebytego.com/p/what-are-database-isolation-levels">Original post · May 21, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="levels"><div class="in">
+<div class="cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The levels</p>
+<h2 id="four" data-toc="Four isolation levels">Four isolation levels</h2>
+<p>A database runs many transactions at once. Isolation decides how much one of them can see of the others while they are still in flight. The post lists four levels, from the highest down.</p>
+<ul>
+<li><b>Serializable</b> is the highest isolation level. Concurrent transactions are guaranteed to be executed in sequence.</li>
+<li><b>Repeatable Read.</b> Data read during the transaction stays the same as it was when the transaction started.</li>
+<li><b>Read Committed.</b> A data modification can only be read after the transaction that made it commits.</li>
+<li><b>Read Uncommitted.</b> A data modification can be read by other transactions before the transaction that made it commits.</li>
+</ul>
+<p>The isolation is guaranteed by MVCC (multi-version concurrency control) and locks. Moving up a level closes off another kind of anomaly, and the price is more waiting or more retries.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>What can go wrong</p>
+<h2 id="anomalies" data-toc="Three anomalies">Three anomalies</h2>
+<p>The post's diagram marks each level against three read anomalies. Each one is a way for another transaction's work to leak into ours.</p>
+<ul>
+<li><b>Dirty read.</b> We read a change another transaction hasn't committed. If it rolls back, we acted on a value that never existed.</li>
+<li><b>Non-repeatable read.</b> We read the same row twice and get two different values, because another transaction updated it and committed in between.</li>
+<li><b>Phantom read.</b> We run the same query twice and get a different set of rows, because another transaction inserted or deleted matching rows and committed.</li>
+</ul>
+<p>A balance of 100 that briefly reads 200 is a dirty read. A balance that reads 100 and then 200 within one transfer is a non-repeatable read. A count of accounts that goes from 2 to 3 within one report is a phantom.</p>
+</div>
+</div>
+<table class="stack" style="margin-top:28px">
+<thead><tr><th>Level</th><th>Dirty read</th><th>Non-repeatable read</th><th>Phantom read</th><th>Reads</th><th>Writes</th></tr></thead>
+<tbody>
+<tr><td><b>Serializable</b></td><td>Impossible</td><td>Impossible</td><td>Impossible</td><td>S lock</td><td>X lock</td></tr>
+<tr><td><b>Repeatable Read</b></td><td>Impossible</td><td>Impossible</td><td>Possible</td><td>MVCC: read data as of the start of the transaction</td><td>X lock</td></tr>
+<tr><td><b>Read Committed</b></td><td>Impossible</td><td>Possible</td><td>Possible</td><td>MVCC: read the latest committed data</td><td>X lock</td></tr>
+<tr><td><b>Read Uncommitted</b></td><td>Possible</td><td>Possible</td><td>Possible</td><td>No lock</td><td>X lock</td></tr>
+</tbody>
+</table>
+<div class="cols" style="margin-top:28px">
+<div class="card"><span class="label">S lock (shared)</span><p>If transaction A locks some data, transaction B can only read the data, but cannot modify it. Many readers can hold S locks on the same row at once.</p></div>
+<div class="card"><span class="label">X lock (exclusive)</span><p>If an X lock is applied to some data, other transactions can neither read nor change it. Every level takes X locks for writes, so two writers of one row always queue. Under MVCC, a plain read skips the lock and reads an older version instead.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="isolab" data-toc="Isolation lab">Isolation lab</h2>
+<p class="lead">Two transactions share an accounts table. Transaction A writes, transaction B reads twice. Pick an anomaly and a level and run it: the engine keeps row versions, read views and S and X locks, and shows who waited for whom.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">accounts: (123, 100), (124, 300)</span><span id="i-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Anomaly"><span class="muted">Anomaly</span><button type="button" class="tb" data-sc="dirty" aria-pressed="true">Dirty read</button><button type="button" class="tb" data-sc="nonrep" aria-pressed="false">Non-repeatable read</button><button type="button" class="tb" data-sc="phantom" aria-pressed="false">Phantom read</button></div>
+<div class="ctl" role="group" aria-label="Isolation level"><span class="muted">Level</span><button type="button" class="tb" data-lv="RU" aria-pressed="true">Read Uncommitted</button><button type="button" class="tb" data-lv="RC" aria-pressed="false">Read Committed</button><button type="button" class="tb" data-lv="RR" aria-pressed="false">Repeatable Read</button><button type="button" class="tb" data-lv="SER" aria-pressed="false">Serializable</button></div>
+<label class="chk"><input type="checkbox" id="i-lock"> B's second read is a locking read (<code>FOR UPDATE</code>), as MySQL InnoDB runs it</label>
+<div class="itl" id="i-tl" aria-live="polite"></div>
+<div class="kv" id="i-kv"></div>
+<p class="muted" id="i-why"></p>
+</div>
+</div>
+<h3 style="margin-top:36px">Every combination, run through the same engine</h3>
+<p class="muted">Each cell runs one script at one level. The post's table marks what the SQL standard allows; the engine shows what a multi-version database with these locking rules actually does. The marked cells are where the two differ.</p>
+<div style="overflow-x:auto"><table class="imx" id="i-mx"></table></div>
+</div></section>
+
+<section class="sec" id="mvcc"><div class="in">
+<div class="cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>How Repeatable Read works</p>
+<h2 id="mvcc-h" data-toc="MVCC, step by step">MVCC, step by step</h2>
+<p>The post takes Repeatable Read as the example. Every row has two hidden columns: <code>transaction_id</code>, the transaction that wrote this version, and <code>roll_pointer</code>, a link to the version it replaced.</p>
+<ol>
+<li>Transaction A starts and a new read view is created with <code>transaction_id=201</code>. Shortly afterward transaction B starts, with a read view for <code>transaction_id=202</code>.</li>
+<li>A modifies the balance to 200. A new version of the row is written to the log, and its roll pointer points to the old version.</li>
+<li>Before A commits, B reads the balance. B finds that transaction 201 is not committed, so it follows the roll pointer to the next committed version, written by transaction 200.</li>
+<li>Even after A commits, B keeps reading through the read view it created when it started. So B always reads balance=100.</li>
+</ol>
+<p>Switch the stepper to Read Committed and the last step changes: B builds a fresh read view for every statement, sees 201 as committed, and reads 200. That single difference is the whole gap between the two levels.</p>
+<div class="callout"><span class="label">When the read view is made</span><p>The post creates the read view when each transaction starts. MySQL InnoDB actually establishes the snapshot at the transaction's first consistent read, and PostgreSQL takes it at the first statement in the transaction. In the post's example B reads first thing, so all three give the same answer.</p></div>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">Row user_id=123</span><span id="m-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Level"><span class="muted">B runs at</span><button type="button" class="tb" data-ml="RR" aria-pressed="true">Repeatable Read</button><button type="button" class="tb" data-ml="RC" aria-pressed="false">Read Committed</button></div>
+<svg id="m-svg" viewBox="0 0 520 380" role="img" aria-label="Versions of row 123 with transaction IDs and roll pointers, and the read views of transactions A and B"></svg>
+<p id="m-txt" class="mtxt"></p>
+<div class="ctl"><button type="button" class="tb" id="m-back">Back</button><button type="button" class="tb pri" id="m-next">Next</button><span class="gap"></span><span class="muted" id="m-n"></span></div>
+</div>
+</div>
+</div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div class="card"><span class="label">The post's table vs. real databases</span><p>The table is the SQL standard's minimum, and real databases often do better. PostgreSQL's documentation lists dirty reads at Read Uncommitted and phantoms at Repeatable Read as "allowed, but not in PG": its Read Uncommitted behaves like Read Committed, and its Repeatable Read reads one snapshot for the whole transaction. MySQL InnoDB's plain reads at Repeatable Read also come from one snapshot, so they don't see new rows either.</p></div>
+<div class="card"><span class="label">Where it still goes wrong</span><p>InnoDB's locking reads (<code>FOR UPDATE</code>, <code>FOR SHARE</code>), <code>UPDATE</code> and <code>DELETE</code> work on the latest data, not the snapshot, so mixing them with plain reads brings back both changed values and phantoms. PostgreSQL's Repeatable Read instead fails the second writer with "could not serialize access due to concurrent update", and the application must retry.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Farah runs the gift-card wallet for a chain of bookshops. A card can be spent from the till and the app at the same moment, so redemptions must never double-spend a balance. Finance also wants every balance change in the data lake for daily reconciliation, without querying the wallet database.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Pick the level per transaction.</b> PostgreSQL defaults to Read Committed. Only the redemption runs at Repeatable Read, so reports and lookups don't pay for retries they don't need.</li>
+<li><b>Retry is part of the design.</b> At Repeatable Read and Serializable, PostgreSQL reports conflicts as serialization failures with SQLSTATE 40001. The service retries the whole transaction a few times with backoff, never just the failed statement.</li>
+<li><b>Logical replication needs a restart.</b> Aurora needs <code>rds.logical_replication = 1</code> and a writer reboot; the Azure server needs <code>wal_level = logical</code> and a restart. Plan it for a maintenance window.</li>
+<li><b>Watch the replication slot.</b> If the connector stops, PostgreSQL keeps the WAL the slot hasn't consumed, and storage grows until it resumes. Alert on slot lag.</li>
+</ul>
+</div></section>
+
+<section class="sec" id="cdc"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="cdc-h" data-toc="Change data capture">How change data capture works</h2>
+<p class="lead">Data stored in a database is interesting to many other systems, such as analytics and AI. With thousands of data systems, do we have to write thousands of converters? No. Change data capture (CDC) reads the database's own transaction log and streams the changes out.</p>
+<figure class="hero-fig" id="f-cdc"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<ol>
+<li>Data is written to the database normally.</li>
+<li>The database records the modifications in its transaction log.</li>
+<li>CDC software uses a source connector to connect to the database and read the transaction log.</li>
+<li>The source connector publishes the log to a message queue.</li>
+<li>CDC software uses its sink connector to consume the log.</li>
+<li>The sink connector writes the log content to the destination.</li>
+</ol>
+<p>Every step except the first is invisible to the user. Popular CDC tools such as Debezium have connectors for most databases (MySQL, PostgreSQL, DB2, Oracle and more), so we only set up the link between two databases and the data flows to the destination on its own.</p>
+<p><b>The post asks:</b> can CDC work with NoSQL and NewSQL systems such as Redis, Cassandra, MongoDB and Elasticsearch? It works where the store keeps a durable change log a connector can read. MongoDB has change streams, and Debezium has a MongoDB connector. Cassandra can write CDC logs from its commit log. Redis keyspace notifications go out over Pub/Sub, fire and forget, so a disconnected reader misses events.</p>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">Wiring count</span></div>
+<div class="sim-b">
+<label class="rng"><span>Source databases <b id="w-n">5</b></span><input type="range" id="w-ni" min="1" max="60" value="5"></label>
+<label class="rng"><span>Systems that want the data <b id="w-m">8</b></span><input type="range" id="w-mi" min="1" max="60" value="8"></label>
+<div class="kv" id="w-kv"></div>
+<p class="muted" id="w-txt"></p>
+</div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="logs"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="logs-h" data-toc="Log parsing commands">Log parsing commands</h2>
+<p class="lead">The issue shares a log parsing cheat sheet by Thomas Roccia. These commands search patterns in text files, analyze network packets, parse fields from delimited logs, replace strings, sort files, and compare files line by line.</p>
+<table class="stack">
+<thead><tr><th>Command</th><th>What it does</th><th>Flags worth knowing</th></tr></thead>
+<tbody>
+<tr><td><code>grep</code></td><td>Search for a pattern in files. <code>zgrep</code> does the same inside gzip files.</td><td><code>-n</code> line numbers, <code>-i</code> ignore case, <code>-v</code> invert, <code>-E</code> extended regex, <code>-c</code> count matching lines, <code>-l</code> list matching files</td></tr>
+<tr><td><code>ngrep</code></td><td>grep for network packets, live or from a capture file.</td><td><code>-d</code> interface, <code>-i</code> ignore case, <code>-x</code> hex dump, <code>-t</code> timestamps, <code>-I</code> read a pcap file</td></tr>
+<tr><td><code>cut</code></td><td>Pull fields out of delimited lines.</td><td><code>-d</code> delimiter, <code>-f</code> field numbers, <code>-c</code> character positions</td></tr>
+<tr><td><code>sed</code></td><td>Stream editor: replace, delete or print lines as they pass.</td><td><code>s/old/new/g</code> substitute, <code>d</code> delete, <code>w file</code> write to a file, <code>-n</code> print only what's asked, <code>-e</code> add a script</td></tr>
+<tr><td><code>sort</code></td><td>Sort lines.</td><td><code>-n</code> numeric, <code>-r</code> reverse, <code>-k</code> by field, <code>-u</code> drop duplicates, <code>-f</code> ignore case, <code>-h</code> human sizes (2K, 1G), <code>-c</code> check order, <code>-o</code> output file</td></tr>
+<tr><td><code>uniq</code></td><td>Collapse repeated adjacent lines, so sort first.</td><td><code>-c</code> count, <code>-d</code> only duplicated lines, <code>-i</code> ignore case</td></tr>
+<tr><td><code>diff</code></td><td>Show line-by-line differences between two files.</td><td>Output like <code>2c2</code>: <code>a</code> add, <code>c</code> change, <code>d</code> delete; <code>&lt;</code> first file, <code>&gt;</code> second</td></tr>
+<tr><td><code>awk</code></td><td>A small language for column data.</td><td><code>-F:</code> field separator, <code>{print $1}</code> first field, <code>NR</code> line number</td></tr>
+</tbody>
+</table>
+<div class="sim" style="margin-top:28px">
+<div class="sim-h"><span class="label">Log lab · app.log, 14 lines</span><span class="muted" style="font:500 12px var(--fm)">fields: time ip method path status ms</span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Pipeline" id="g-pre"></div>
+<pre class="code wrap" id="g-cmd"></pre>
+<pre class="code wrap" id="g-out"></pre>
+<p class="muted" id="g-why"></p>
+<div class="ctl" style="margin-top:14px"><span class="muted">Try grep -E</span><input type="text" id="g-pat" value="POST.* 50[0-9] " aria-label="grep pattern" spellcheck="false"><label class="chk"><input type="checkbox" id="g-i"> -i</label><label class="chk"><input type="checkbox" id="g-v"> -v</label><label class="chk"><input type="checkbox" id="g-c"> -c</label><label class="chk"><input type="checkbox" id="g-n"> -n</label></div>
+<pre class="code wrap" id="g-res"></pre>
+<details class="qa"><summary>Show app.log</summary><div><pre class="code wrap" id="g-log"></pre></div></details>
+</div>
+</div>
+<p class="muted" style="margin-top:18px">The issue also announced a free PDF of the author's earlier threads and linked to the author's books. Both are promotional and left out here.</p>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "what are isolation levels, and which would you use?"</p></div>
+<ol class="steps">
+<li><p>Name the four levels and the three anomalies each one allows.</p></li>
+<li><p>Writes take X locks at every level; the levels differ in how reads work.</p></li>
+<li><p>MVCC: version chains with transaction IDs and roll pointers, read through a read view.</p></li>
+<li><p>Read Committed: a new read view per statement. Repeatable Read: one per transaction.</p></li>
+<li><p>Know your database's default: PostgreSQL Read Committed, MySQL InnoDB Repeatable Read.</p></li>
+<li><p>Higher levels mean waits or serialization failures, so plan retries.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Which is the lowest level that prevents dirty reads?</summary><div><p>Read Committed. A change can only be read after the transaction that made it commits.</p></div></details>
+<details class="qa"><summary>A transaction reads a row twice and gets 100, then 200. Which anomaly is that, and which level stops it?</summary><div><p>A non-repeatable read. Repeatable Read stops it by reading through one read view for the whole transaction (or Serializable, by locking).</p></div></details>
+<details class="qa"><summary>In the post's MVCC example, why does B read 100 while A's update to 200 exists?</summary><div><p>The newest version was written by transaction 201, which B's read view does not count as committed. B follows the roll pointer to the version written by 200.</p></div></details>
+<details class="qa"><summary>What changes in that example at Read Committed?</summary><div><p>After A commits, B's next statement builds a new read view, sees 201 as committed and reads 200.</p></div></details>
+<details class="qa"><summary>Why does the post put an S lock under Serializable reads?</summary><div><p>With shared locks held until commit, a writer has to wait for the reader to finish (and the other way round), so the transactions behave as if they ran one after another.</p></div></details>
+<details class="qa"><summary>In CDC, what does the source connector read?</summary><div><p>The database's transaction log, not the tables. That is why writers don't have to change anything.</p></div></details>
+<details class="qa"><summary>Why does <code>uniq -c</code> usually follow <code>sort</code>?</summary><div><p>uniq only merges identical lines that are next to each other.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/what-are-database-isolation-levels">“What are database isolation levels (Episode 8)”</a> (May 21, 2022) by Alex Xu, ByteByteGo newsletter, including its items on change data capture and the log parsing cheat sheet by Thomas Roccia. How real databases differ from the standard table is from the <a href="https://www.postgresql.org/docs/current/transaction-iso.html">PostgreSQL</a> and <a href="https://dev.mysql.com/doc/refman/8.0/en/innodb-consistent-read.html">MySQL</a> manuals. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const LOGF={"app.log": "2022-05-21T10:00:01 10.0.0.5 GET /api/cart 200 41\n2022-05-21T10:00:02 10.0.0.7 POST /api/checkout 500 912\n2022-05-21T10:00:02 10.0.0.5 GET /api/items 200 38\n2022-05-21T10:00:03 10.0.0.9 GET /api/cart 200 44\n2022-05-21T10:00:04 10.0.0.7 POST /api/checkout 500 887\n2022-05-21T10:00:05 10.0.0.12 GET /login 302 12\n2022-05-21T10:00:05 10.0.0.5 POST /api/cart 201 63\n2022-05-21T10:00:06 10.0.0.9 GET /api/items 404 9\n2022-05-21T10:00:07 10.0.0.7 POST /api/checkout 200 140\n2022-05-21T10:00:08 10.0.0.5 GET /api/cart 200 39\n2022-05-21T10:00:09 10.0.0.12 GET /api/items 200 36\n2022-05-21T10:00:10 10.0.0.9 POST /api/payment 503 1503\n2022-05-21T10:00:11 10.0.0.5 GET /api/items 200 40\n2022-05-21T10:00:12 10.0.0.7 GET /api/cart 200 47", "yesterday.txt": "/api/checkout\n/api/items\n/api/search", "today.txt": "/api/checkout\n/api/payment\n/api/search"};
+const PRE=[{"l": "Count 500s", "c": "grep -c ' 500 ' app.log", "o": "2", "w": "-c prints how many lines match instead of the lines. The spaces around 500 keep it from matching a latency of 500 ms."}, {"l": "Find, with line numbers", "c": "grep -n checkout app.log", "o": "2:2022-05-21T10:00:02 10.0.0.7 POST /api/checkout 500 912\n5:2022-05-21T10:00:04 10.0.0.7 POST /api/checkout 500 887\n9:2022-05-21T10:00:07 10.0.0.7 POST /api/checkout 200 140", "w": "-n puts the line number in front of each match, handy for jumping to it in an editor."}, {"l": "Everything but 200", "c": "grep -v ' 200 ' app.log", "o": "2022-05-21T10:00:02 10.0.0.7 POST /api/checkout 500 912\n2022-05-21T10:00:04 10.0.0.7 POST /api/checkout 500 887\n2022-05-21T10:00:05 10.0.0.12 GET /login 302 12\n2022-05-21T10:00:05 10.0.0.5 POST /api/cart 201 63\n2022-05-21T10:00:06 10.0.0.9 GET /api/items 404 9\n2022-05-21T10:00:10 10.0.0.9 POST /api/payment 503 1503", "w": "-v inverts the match: every line that is not a 200."}, {"l": "Requests per IP", "c": "cut -d' ' -f2 app.log | sort | uniq -c | sort -rn", "o": "      5 10.0.0.5\n      4 10.0.0.7\n      3 10.0.0.9\n      2 10.0.0.12", "w": "cut takes field 2, the IP. uniq -c only merges lines that sit next to each other, so sort comes first; sort -rn puts the biggest count on top."}, {"l": "Failing endpoints", "c": "awk '$5 >= 500 {print $4, $5}' app.log | sort | uniq -c", "o": "      2 /api/checkout 500\n      1 /api/payment 503", "w": "awk splits on spaces, so $5 is the status and $4 the path. It prints only the lines whose condition holds."}, {"l": "Average latency", "c": "awk '{s += $6} END {printf \"%.1f ms over %d requests\\n\", s/NR, NR}' app.log", "o": "272.2 ms over 14 requests", "w": "The block runs for every line and END runs once at the end. NR is the number of lines read. Three slow requests pull the mean far above the median of 42.5 ms."}, {"l": "Three slowest", "c": "sort -k6,6 -nr app.log | head -3", "o": "2022-05-21T10:00:10 10.0.0.9 POST /api/payment 503 1503\n2022-05-21T10:00:02 10.0.0.7 POST /api/checkout 500 912\n2022-05-21T10:00:04 10.0.0.7 POST /api/checkout 500 887", "w": "-k6,6 sorts on field 6 only, -n compares it as a number, -r reverses."}, {"l": "Mask IPs", "c": "sed 's/10\\.0\\.0\\.[0-9]*/x.x.x.x/' app.log | head -3", "o": "2022-05-21T10:00:01 x.x.x.x GET /api/cart 200 41\n2022-05-21T10:00:02 x.x.x.x POST /api/checkout 500 912\n2022-05-21T10:00:02 x.x.x.x GET /api/items 200 38", "w": "s/old/new/ substitutes the first match on each line. Add g to replace every match on a line."}, {"l": "Distinct paths", "c": "cut -d' ' -f4 app.log | sort -u", "o": "/api/cart\n/api/checkout\n/api/items\n/api/payment\n/login", "w": "sort -u sorts and drops duplicates in one step."}, {"l": "diff two lists", "c": "diff yesterday.txt today.txt", "o": "2c2\n< /api/items\n---\n> /api/payment", "w": "2c2 means line 2 of the first file changed into line 2 of the second. Lines with < come from the first file and > from the second."}, {"l": "Only in today.txt", "c": "awk 'FNR==NR {a[$0]++; next} !($0 in a)' yesterday.txt today.txt", "o": "/api/payment", "w": "While reading the first file, FNR equals NR, so awk stores each line and skips to the next. For the second file it prints lines it never stored."}];
+const {$,$$,esc}=B;
+
+/* hero: the post's table of levels, read methods and write locks */
+Flow($('#f-main'),{w:1000,h:430,minw:860,label:'Four isolation levels, how each one reads, the X lock every level uses for writes, and the anomalies each level allows',
+nodes:{lv1:{x:170,y:85,w:200,t:'Serializable'},lv2:{x:170,y:175,w:200,t:'Repeatable Read'},lv3:{x:170,y:265,w:200,t:'Read Committed'},lv4:{x:170,y:355,w:200,t:'Read Uncommitted'},
+rd1:{x:470,y:85,w:240,k:'svc',t:'S lock'},rd2:{x:470,y:175,w:240,k:'svc',t:'MVCC\nread data as of the start'},rd3:{x:470,y:265,w:240,k:'svc',t:'MVCC\nread latest committed data'},rd4:{x:470,y:355,w:240,k:'svc',t:'No lock'},
+wr:{x:715,y:220,w:110,h:322,k:'dark',t:'X lock'},
+an1:{x:890,y:85,w:170,k:'txt',t:'none'},an2:{x:890,y:175,w:170,k:'txt',t:'phantom'},an3:{x:890,y:265,w:170,k:'txt',t:'non-repeatable,\nphantom'},an4:{x:890,y:355,w:170,k:'txt',t:'dirty, non-repeatable,\nphantom'}},
+edges:{l1:{a:'lv1',b:'rd1'},l2:{a:'lv2',b:'rd2'},l3:{a:'lv3',b:'rd3'},l4:{a:'lv4',b:'rd4'},
+w1:{a:'rd1',b:'wr',bp:[660,85]},w2:{a:'rd2',b:'wr',bp:[660,175]},w3:{a:'rd3',b:'wr',bp:[660,265]},w4:{a:'rd4',b:'wr',bp:[660,355]}},
+notes:[{x:170,y:30,t:'ISOLATION LEVEL'},{x:470,y:30,t:'READS'},{x:715,y:30,t:'WRITES'},{x:890,y:30,t:'ANOMALIES POSSIBLE'},{x:34,y:85,t:'high'},{x:34,y:355,t:'low'}],
+steps:[{e:['l1','w1'],n:['lv1','rd1','an1'],t:'Serializable',d:'The highest level: concurrent transactions are guaranteed to be executed in sequence. Reads take shared (S) locks and writes take exclusive (X) locks, so a writer waits for the readers of the same data and the other way round. None of the three anomalies gets through.',p:'S lock'},
+{e:['l2','w2'],n:['lv2','rd2','an2'],t:'Repeatable Read',d:'Data read during the transaction stays the same as when the transaction started. Reads go through MVCC with a read view made at the start, so they take no locks. Writes still take X locks. The standard still allows phantom rows.',p:'snapshot'},
+{e:['l3','w3'],n:['lv3','rd3','an3'],t:'Read Committed',d:'A change can only be read after its transaction commits. Every read sees the latest committed data, so a row read twice can change between the two reads, and new rows can appear.',p:'committed'},
+{e:['l4','w4'],n:['lv4','rd4','an4'],t:'Read Uncommitted',d:'Reads take no lock and can see changes another transaction has not committed yet. That is a dirty read, on top of everything the higher levels allow.',p:'no lock'},
+{e:['w1','w2','w3','w4'],n:['wr'],t:'Writes take X locks at every level',d:'Whatever the level, a write takes an exclusive lock that other writers must wait for. The levels differ only in how reads work: S locks, a snapshot from the start, the latest committed version, or nothing.',p:'X lock'}]});
+
+/* isolation engine: row versions, read views, S and X locks, waits */
+const LV={RU:'Read Uncommitted',RC:'Read Committed',RR:'Repeatable Read',SER:'Serializable'};
+const SCN={
+dirty:[['B','read',123],['A','update',123,200],['B','read2',123],['A','rollback'],['B','commit']],
+nonrep:[['B','read',123],['A','update',123,200],['A','commit'],['B','read2',123],['B','commit']],
+phantom:[['B','count'],['A','insert',125,150],['A','commit'],['B','count2'],['B','commit']]};
+const SCNAME={dirty:'Dirty read',nonrep:'Non-repeatable read',phantom:'Phantom read'};
+function runIso(sc,lv,lk){
+const ID={A:201,B:202},other=t=>t==='A'?'B':'A';
+const rows={123:[{v:100,tx:200}],124:[{v:300,tx:200}]};
+const committed=new Set([200]),S={},X={},preds=[],view={};
+const out=[],reads=[],waits=[];
+const vis=(t,ver,mode)=>ver.tx===ID[t]||mode==='latest'||(mode==='committed'?committed.has(ver.tx):view[t].has(ver.tx));
+const pick=(t,k,mode)=>{const vs=rows[k]||[];for(let i=vs.length-1;i>=0;i--)if(vis(t,vs[i],mode))return vs[i];return null};
+const sHeld=(t,k)=>[...(S[k]||[])].find(o=>o!==t);
+function lockable(t,k,type){
+  if(X[k]&&X[k]!==t)return {by:X[k],what:'an X lock on row '+k};
+  if(type==='X'){const o=sHeld(t,k);if(o)return {by:o,what:'an S lock on row '+k}}
+  return null}
+function take(t,k,type){if(type==='X'){X[k]=t}else{(S[k]=S[k]||new Set()).add(t)}}
+const locking=op=>lk&&(op==='read2'||op==='count2');
+function modeFor(t,op){
+  if(locking(op)||lv==='SER')return 'committed';
+  if(lv==='RU')return 'latest';
+  if(lv==='RC')return 'committed';
+  if(!view[t])view[t]=new Set(committed);
+  return 'view'}
+function note(t,ver,op){
+  if(locking(op))return 'latest committed, X lock';
+  if(lv==='SER')return 'S lock';
+  if(lv==='RU')return committed.has(ver.tx)?'newest version':'not committed yet';
+  if(lv==='RC')return 'latest committed';
+  return 'read view from the first read'}
+function release(t){for(const k in X)if(X[k]===t)delete X[k];for(const k in S)S[k].delete(t);for(let i=preds.length-1;i>=0;i--)if(preds[i].t===t)preds.splice(i,1)}
+function apply(t,o){
+  const op=o[1];
+  if(op==='read'||op==='read2'){
+    const k=o[2],need=locking(op)?'X':lv==='SER'?'S':null;
+    if(need){const b=lockable(t,k,need);if(b)return {wait:b};take(t,k,need)}
+    const mode=modeFor(t,op),ver=pick(t,k,mode);reads.push(ver.v);
+    return {res:'→ '+ver.v+' ('+note(t,ver,op)+')'}}
+  if(op==='count'||op==='count2'){
+    const need=locking(op)?'X':lv==='SER'?'S':null,keys=Object.keys(rows);
+    if(need){for(const k of keys){const b=lockable(t,k,need);if(b)return {wait:b}}
+      for(const k of keys){const top=rows[k][rows[k].length-1];if(committed.has(top.tx)&&top.v>=100||top.tx===ID[t])take(t,k,need)}
+      if(lv==='SER')preds.push({t,f:v=>v>=100})}
+    const mode=modeFor(t,op);let n=0;for(const k of keys){const ver=pick(t,k,mode);if(ver&&ver.v>=100)n++}
+    reads.push(n);
+    const extra=lv==='RU'&&!locking(op)?(keys.some(k=>!committed.has(rows[k][rows[k].length-1].tx))?'includes uncommitted rows':'newest versions'):locking(op)?'latest committed, X locks':lv==='SER'?'S locks + range lock':lv==='RR'?'read view from the first read':'latest committed';
+    return {res:'→ '+n+' ('+extra+')'}}
+  if(op==='update'){const k=o[2],b=lockable(t,k,'X');if(b)return {wait:b};take(t,k,'X');rows[k].push({v:o[3],tx:ID[t]});return {res:'row '+k+' X-locked; new version by '+ID[t]}}
+  if(op==='insert'){const k=o[2],v=o[3];const p=preds.find(p=>p.t!==t&&p.f(v));if(p)return {wait:{by:p.t,what:'a range lock on balance >= 100'}};
+    rows[k]=[{v,tx:ID[t]}];take(t,k,'X');return {res:'row '+k+' added by '+ID[t]+', X-locked'}}
+  if(op==='commit'){committed.add(ID[t]);release(t);return {res:ID[t]+' committed, locks released'}}
+  if(op==='rollback'){for(const k in rows){rows[k]=rows[k].filter(v=>v.tx!==ID[t]);if(!rows[k].length)delete rows[k]}release(t);return {res:ID[t]+'\'s changes undone, locks released'}}
+}
+const q={A:[],B:[]},blocked={A:null,B:null};
+function advance(t){
+  for(;;){
+    const wasB=!!blocked[t],o=wasB?blocked[t]:q[t].shift();if(!o)return;
+    const r=apply(t,o);
+    if(r.wait){if(!wasB){blocked[t]=o;waits.push({t,by:r.wait.by});out.push({t,o,res:'waits: '+r.wait.by+' holds '+r.wait.what,k:'wait'})}return}
+    blocked[t]=null;out.push({t,o,res:r.res,k:wasB?'resume':'ok'});
+    if(o[1]==='commit'||o[1]==='rollback')advance(other(t));
+  }}
+for(const o of SCN[sc]){q[o[0]].push(o);advance(o[0])}
+const stuck=!!(blocked.A||blocked.B);
+const anomaly=sc==='dirty'?reads[1]===200:reads[0]!==reads[1];
+return {out,reads,waits,anomaly,stuck}}
+function sqlOf(o,lv,lk){
+  const fu=(o[1]==='read2'||o[1]==='count2')&&lk?' FOR UPDATE':'';
+  switch(o[1]){case 'read':case 'read2':return 'SELECT balance FROM accounts WHERE user_id = '+o[2]+fu+';';
+  case 'count':case 'count2':return 'SELECT COUNT(*) FROM accounts WHERE balance >= 100'+fu+';';
+  case 'update':return 'UPDATE accounts SET balance = '+o[3]+' WHERE user_id = '+o[2]+';';
+  case 'insert':return 'INSERT INTO accounts VALUES ('+o[2]+', '+o[3]+');';
+  case 'commit':return 'COMMIT;';case 'rollback':return 'ROLLBACK;'}}
+function whyIso(sc,lv,lk,r){
+  const w=r.waits.map(x=>x.t+' waited for '+x.by).join('; ');
+  if(sc==='dirty'){
+    if(r.anomaly)return 'Read Uncommitted reads take no lock and return the newest version, committed or not. B acted on 200, a value that A then rolled back and that never existed.';
+    if(r.waits.length)return r.waits[0].by==='B'?w+'. B\'s shared lock made A\'s update wait until B committed, so there was never an unfinished change for B to see. B read 100.':w+'. B\'s locking read had to wait for A\'s X lock. Once A rolled back, it read 100.';
+    return 'B\'s read only counts committed transactions, so it skips A\'s uncommitted version and follows the roll pointer back to 100.'}
+  if(sc==='nonrep'){
+    if(r.waits.length&&!r.anomaly)return w+'. B\'s shared lock on row 123 made A\'s update wait until B finished, so B read 100 both times. This is how Serializable puts the two in sequence.';
+    if(r.anomaly&&lk&&lv!=='RU'&&lv!=='RC')return 'The first read used B\'s snapshot, but a locking read always reads the latest committed version. Mixing the two in one transaction gave 100, then 200, even at Repeatable Read.';
+    if(r.anomaly)return 'Each read sees the latest data at that moment. A committed 200 between B\'s two reads, so B got two different answers.';
+    return 'B made a read view at its first read, when 201 was not committed. The second read uses the same view and follows the roll pointer back to 100.'}
+  if(r.waits.length&&!r.anomaly)return w+'. B\'s range lock on balance >= 100 kept A from inserting a matching row until B committed, so both counts were 2.';
+  if(r.anomaly&&lk&&lv==='RR')return 'A locking read counts the latest committed rows, not the snapshot, so the row A inserted showed up: 2, then 3. This is the phantom the post\'s table warns about at Repeatable Read.';
+  if(r.anomaly)return 'The second count sees the row A inserted, so the same query returned 2, then 3.';
+  return 'Both counts came from the read view made at B\'s first read, which does not include A\'s row 125. The SQL standard allows a phantom here; a snapshot doesn\'t show one.'}
+{
+let sc='dirty',lv='RU';
+const lk=()=>$('#i-lock').checked;
+function draw(){
+  const L=lk(),r=runIso(sc,lv,L);
+  let h='<div class="ih"><span>#</span><span>A · txn 201 (writer)</span><span>B · txn 202 (reader)</span></div>';
+  h+='<div class="ir pre"><span></span><span><code>SET TRANSACTION ISOLATION LEVEL '+LV[lv].toUpperCase()+'; BEGIN;</code></span><span><code>SET TRANSACTION ISOLATION LEVEL '+LV[lv].toUpperCase()+'; BEGIN;</code></span></div>';
+  r.out.forEach((x,i)=>{const cell='<code>'+esc(sqlOf(x.o,lv,L))+'</code><em>'+esc(x.res)+(x.k==='resume'?' · after the wait':'')+'</em>';
+    h+='<div class="ir '+x.k+'"><span>'+(i+1)+'</span><span>'+(x.t==='A'?cell:'')+'</span><span>'+(x.t==='B'?cell:'')+'</span></div>'});
+  $('#i-tl').innerHTML=h;
+  const unit=sc==='phantom'?' rows':'';
+  $('#i-kv').innerHTML='<div><b>'+r.reads[0]+unit+'</b><span>B\'s first read</span></div><div><b>'+r.reads[1]+unit+'</b><span>B\'s second read</span></div><div><b>'+r.waits.length+'</b><span>lock waits</span></div>';
+  const st=$('#i-st');st.className='st '+(r.anomaly?'bad':'ok');
+  st.textContent=r.anomaly?SCNAME[sc]+' happened':'No '+SCNAME[sc].toLowerCase();
+  $('#i-why').textContent=whyIso(sc,lv,L,r);
+  matrix(L)}
+const POST={SER:[0,0,0],RR:[0,0,1],RC:[0,1,1],RU:[1,1,1]};
+function matrix(L){
+  const scs=['dirty','nonrep','phantom'];
+  let h='<thead><tr><th>Level</th>'+scs.map(s=>'<th>'+SCNAME[s]+'</th>').join('')+'</tr></thead><tbody>';
+  for(const l of ['SER','RR','RC','RU']){h+='<tr><td>'+LV[l]+'</td>';scs.forEach((s,j)=>{const r=runIso(s,l,L),p=POST[l][j];
+    const how=r.anomaly?'happened':r.waits.length?'prevented · waited':'prevented · MVCC';
+    const diff=r.anomaly!==!!p?(r.anomaly?' ‡':' †'):'';
+    h+='<td class="'+(r.anomaly?'bad':'ok')+(l===lv&&s===sc?' sel':'')+'">'+how+diff+'</td>'});h+='</tr>'}
+  h+='</tbody><caption>† stricter than the post\'s table (the standard allows it, this engine prevents it). ‡ the post\'s table says impossible, but mixing a snapshot read with a locking read lets it through.</caption>';
+  $('#i-mx').innerHTML=h}
+$$('[data-sc]').forEach(b=>b.addEventListener('click',()=>{sc=b.dataset.sc;$$('[data-sc]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+$$('[data-lv]').forEach(b=>b.addEventListener('click',()=>{lv=b.dataset.lv;$$('[data-lv]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+$('#i-lock').addEventListener('change',draw);
+draw();
+}
+
+/* the post's MVCC example as a stepper */
+{
+let i=0,ml='RR';
+const N=7,svg=$('#m-svg');
+const T=['The row starts with balance 100, written by transaction 200, which has committed.',
+'Transaction A starts, and a new read view is created with transaction_id=201.',
+'Shortly afterward transaction B starts, with a read view for transaction_id=202. At that moment 201 is still active.',
+'A modifies the balance to 200. A new version is written with transaction_id=201, and its roll_pointer points to the old version.',
+'Before A commits, B reads the balance. The newest version belongs to 201, which is not committed, so B follows the roll pointer to the version from 200 and reads 100.',
+'A commits. Version 201 is now committed.',
+{RR:'B reads again through the read view it created when it started, where 201 was still active. It follows the roll pointer again and reads balance=100.',RC:'At Read Committed, B builds a new read view for this statement. 201 is committed now, so B reads 200 straight from the newest version.'}];
+const cell=(x,y,w,t,o={})=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="34" style="fill:'+(o.f||'#fff')+';stroke:'+(o.s||'var(--ink)')+';stroke-width:1.2'+(o.d?';stroke-dasharray:5 4':'')+'"/><text x="'+(x+w/2)+'" y="'+(y+22)+'" text-anchor="middle" style="fill:var(--ink);font:'+(o.b?'600':'400')+' 13px var(--fm)">'+t+'</text>';
+function row(y,v,tx,rp,o){return cell(40,y,90,'123',o)+cell(130,y,90,v,o)+cell(220,y,130,tx,Object.assign({},o,{b:1}))+cell(350,y,110,rp,o)}
+function draw(){
+  const has201=i>=3,c201=i>=5,bRead=i===4?200:i>=6?(ml==='RR'?200:201):0;
+  let h='';
+  ['user_id','balance','transaction_id','roll_pointer'].forEach((t,j)=>{const xs=[40,130,220,350],ws=[90,90,130,110];h+='<rect x="'+xs[j]+'" y="14" width="'+ws[j]+'" height="28" style="fill:var(--tint);stroke:var(--ink);stroke-width:1.2"/><text x="'+(xs[j]+ws[j]/2)+'" y="33" text-anchor="middle" style="fill:var(--muted);font:500 11px var(--fm)">'+t+'</text>'});
+  if(has201){h+=row(50,'200','201','',{f:c201?'#fff':'#FFF6DD',s:c201?'var(--ink)':'var(--amber)',d:!c201});
+    h+='<path d="M405 70 C 470 80, 470 120, 405 128" style="fill:none;stroke:var(--blue);stroke-width:1.6" marker-end="url(#m-ar)"/><text x="478" y="102" style="fill:var(--blue);font:500 11px var(--fm)">roll</text>';
+    h+='<text x="20" y="72" text-anchor="middle" style="fill:var(--muted);font:500 10px var(--fm)">'+(c201?'':'new')+'</text>'}
+  h+=row(112,'100','200','',{});
+  if(bRead){const y=bRead===201?50:112;h+='<rect x="36" y="'+(y-4)+'" width="428" height="42" style="fill:none;stroke:var(--green-deep);stroke-width:3"/>'}
+  const box=(x,title,lines,on)=>'<rect x="'+x+'" y="190" width="200" height="92" style="fill:'+(on?'var(--tint)':'#fff')+';stroke:'+(on?'var(--blue)':'var(--rule-strong)')+';stroke-width:1.4"/><text x="'+(x+12)+'" y="212" style="fill:var(--ink);font:600 13px var(--fb)">'+title+'</text>'+lines.map((l,j)=>'<text x="'+(x+12)+'" y="'+(234+j*18)+'" style="fill:var(--muted);font:400 12px var(--fm)">'+l+'</text>').join('');
+  const aLines=i<1?['not started']:i<5?['read view 201','status: active']:['status: committed'];
+  const bView=i<2?['not started']:ml==='RC'&&i>=6?['new read view','committed: 200, 201']:['read view 202','active then: 201','committed then: 200'];
+  h+=box(40,'Transaction A',aLines,i>=1&&i<5)+box(260,'Transaction B',bView,i>=2);
+  const res=bRead?'B reads balance = '+(bRead===201?200:100):i===5?'B has read 100 so far':i>=2?'B has not read yet':'';
+  h+='<text x="250" y="328" text-anchor="middle" style="fill:'+(bRead===201?'var(--red)':'var(--ink)')+';font:500 22px var(--fd)">'+res+'</text>';
+  h+='<defs><marker id="m-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--blue)"/></marker></defs>';
+  svg.innerHTML=h;
+  const t=T[i];$('#m-txt').textContent=typeof t==='string'?t:t[ml];
+  $('#m-n').textContent='Step '+(i+1)+' of '+N;
+  $('#m-back').disabled=i===0;$('#m-next').textContent=i===N-1?'Start over':'Next';
+  const st=$('#m-st');
+  if(i===N-1){st.className='st '+(ml==='RR'?'ok':'bad');st.textContent=ml==='RR'?'Read 100 both times':'Read 100, then 200'}
+  else{st.className='st wait';st.textContent=ml==='RR'?'Repeatable Read':'Read Committed'}}
+$('#m-next').addEventListener('click',()=>{i=i===N-1?0:i+1;draw()});
+$('#m-back').addEventListener('click',()=>{if(i>0)i--;draw()});
+$$('[data-ml]').forEach(b=>b.addEventListener('click',()=>{ml=b.dataset.ml;$$('[data-ml]').forEach(x=>x.setAttribute('aria-pressed',x===b));draw()}));
+draw();
+}
+
+/* cloud build: gift-card wallet with isolation and CDC */
+Cloud($('#cl-main'),{w:1060,h:520,minw:860,label:{aws:'Gift-card wallet on AWS: ECS service, Aurora PostgreSQL, Debezium on MSK Connect, Amazon MSK, an S3 sink connector, S3 and Athena, plus a Lambda consumer',az:'Gift-card wallet on Azure: Container Apps service, Azure Database for PostgreSQL, Debezium on Kafka Connect, Event Hubs, Event Hubs Capture, Data Lake Storage and Synapse serverless SQL, plus a Functions consumer'},
+regions:[{x:360,y:250,w:690,h:120,t:'CDC solution'}],
+nodes:{usr:{x:60,y:110,k:'user',any:['Till or app','redeem a card']},
+svc:{x:230,y:110,w:150,k:'svc',aws:['ECS on Fargate','wallet service','the wallet service on ECS'],az:['Container Apps','wallet service','the wallet service on Azure Container Apps'],r:'Application',n:'Runs each redemption as one transaction at Repeatable Read and retries on serialization failures.'},
+db:{x:500,y:110,w:190,k:'db',aws:['Aurora PostgreSQL','rds.logical_replication = 1','Aurora PostgreSQL'],az:['PostgreSQL flexible','wal_level = logical','Azure Database for PostgreSQL flexible server'],r:'Source database',n:'Card balances and the ledger; the write-ahead log is its transaction log.'},
+src:{x:500,y:310,w:140,k:'svc',aws:['MSK Connect','Debezium source','a Debezium connector on MSK Connect'],az:['Kafka Connect','Debezium source','a Debezium connector on Kafka Connect'],r:'Source connector',n:'Reads row changes through a replication slot.'},
+mq:{x:725,y:310,w:160,k:'queue',aws:['Amazon MSK','topic per table','Amazon MSK'],az:['Event Hubs','Kafka endpoint','Azure Event Hubs'],r:'Message queue'},
+snk:{x:950,y:310,w:140,k:'svc',aws:['MSK Connect','S3 sink','an S3 sink connector on MSK Connect'],az:['Capture','Parquet','Event Hubs Capture'],r:'Sink connector'},
+lake:{x:950,y:110,w:140,k:'db',aws:['S3','change files','Amazon S3'],az:['Data Lake','change files','Azure Data Lake Storage'],r:'Destination'},
+qry:{x:725,y:110,w:140,k:'svc',aws:['Athena','finance SQL','Amazon Athena'],az:['Synapse SQL','serverless','a Synapse serverless SQL pool'],r:'Queries for finance'},
+fr:{x:725,y:450,w:170,k:'svc',aws:['Lambda','fraud rules','a Lambda function with an MSK trigger'],az:['Functions','fraud rules','a Functions app with an Event Hubs trigger'],r:'Second consumer'}},
+edges:{a1:{a:'usr',b:'svc',t:'redeem',ly:-12},s1:{a:'svc',b:'db',t:'BEGIN…COMMIT',ly:-12},d1:{a:'db',b:'src',t:'WAL changes',lx:48},m1:{a:'src',b:'mq',t:'publish',ly:-12},k1:{a:'mq',b:'snk',t:'consume',ly:-12},
+l1:{a:'snk',b:'lake',t:'write files',lx:44},q1:{a:'qry',b:'lake',t:'read',ly:-12},f1:{a:'mq',b:'fr',t:'own consumer group',lx:70}},
+steps:[{e:['a1','s1'],t:'A redemption, as one transaction',d:'A customer pays 30 with a card holding 50. {svc} opens a transaction at REPEATABLE READ in {db}, reads the balance and checks that it covers the payment.',p:'redeem 30'},
+{e:['s1'],n:['db'],t:'Write and commit',d:'In the same transaction it sets the balance to 20, inserts a ledger row and commits. This is step 1 of the post\'s CDC diagram: data is written to the database normally.',p:'COMMIT'},
+{e:['a1','s1'],n:['svc'],t:'Two tills, one card',d:'A second redemption on the app read 50 from its own snapshot at the same moment. Its UPDATE fails with "could not serialize access due to concurrent update" (SQLSTATE 40001). {svc} retries the whole transaction, now reads 20, and declines the 30 charge. Nothing is spent twice.',p:'retry'},
+{e:['d1'],n:['db'],t:'The transaction log',d:{aws:'PostgreSQL records every change in its write-ahead log, the post\'s step 2. With rds.logical_replication set to 1 in the cluster parameter group, the log can be decoded into row changes.',az:'PostgreSQL records every change in its write-ahead log, the post\'s step 2. With wal_level set to logical, the log can be decoded into row changes.'},p:'WAL'},
+{e:['d1','m1'],t:'Source connector publishes',d:'{src} reads the changes through a replication slot (step 3) and publishes one message per changed row to a topic for each table in {mq} (step 4). The wallet service doesn\'t know it is there.',p:'row change'},
+{e:['k1','l1'],t:'Sink connector writes',d:{aws:'{snk} consumes the messages (step 5) and writes them as files to {lake} (step 6).',az:'{snk} reads the messages (step 5) and writes them to {lake} as Parquet files (step 6). It is set up in the portal\'s no-code editor.'},p:'files'},
+{e:['q1'],n:['qry'],t:'Finance reconciles',d:'Each morning finance runs SQL in {qry} over the change files, totals the ledger by day and matches it against card balances, without a single query against the wallet database.',p:''},
+{e:['f1'],n:['fr'],t:'Another system, no new converter',d:'The fraud team wants the same changes. {fr} reads the topic with its own consumer group. Nothing changes in the wallet service or the database, which is the point of the post\'s question about thousands of converters.',p:'row change'}],
+extra:[['Isolation level','SET TRANSACTION ISOLATION LEVEL REPEATABLE READ per redemption','The same, in Azure Database for PostgreSQL','PostgreSQL defaults to Read Committed.'],
+['Turn on logical decoding','rds.logical_replication = 1 in a custom cluster parameter group, then reboot the writer','wal_level = logical, then restart the server','Both need a restart.']]});
+
+/* CDC: the post's six steps */
+Flow($('#f-cdc'),{w:1060,h:400,minw:860,label:'Change data capture: a write goes to a table, the transaction log records it, a source connector reads the log and publishes to a message queue, and a sink connector writes it to the destination database',
+regions:[{x:20,y:135,w:255,h:220,t:'Source database'},{x:290,y:245,w:580,h:110,t:'CDC solution'}],
+nodes:{usr:{x:170,y:55,k:'user',t:'User'},tbl:{x:170,y:190,k:'doc',t:'Table'},log:{x:170,y:300,k:'db',t:'Transaction log'},
+src:{x:380,y:300,w:130,k:'svc',t:'Source\nconnector'},mq:{x:580,y:300,w:160,k:'queue',t:'Message queue'},snk:{x:780,y:300,w:130,k:'svc',t:'Sink\nconnector'},
+dst:{x:975,y:300,w:150,k:'db',t:'Destination\ndatabase'}},
+edges:{e1:{a:'usr',b:'tbl',t:'1',lx:12,ly:-10},e2:{a:'tbl',b:'log',t:'2',lx:12},e3:{a:'src',b:'log',t:'3',ly:-12},e4:{a:'src',b:'mq',t:'4',ly:-12},e5:{a:'mq',b:'snk',t:'5',ly:-12},e6:{a:'snk',b:'dst',t:'6',ly:-12}},
+steps:[{e:['e1'],n:['tbl'],t:'Step 1 · Write normally',d:'Data is written to the database as usual. This is the only step the user sees.',p:'INSERT'},
+{e:['e2'],n:['log'],t:'Step 2 · The transaction log',d:'The database records the modification in its transaction log.',p:'log entry'},
+{e:['e3'],n:['src'],t:'Step 3 · Source connector reads',d:'The CDC software connects to the database with its source connector and reads the transaction log.',p:'read'},
+{e:['e4'],n:['mq'],t:'Step 4 · Publish',d:'The source connector publishes the log to the message queue.',p:'change'},
+{e:['e5'],n:['snk'],t:'Step 5 · Consume',d:'The sink connector consumes the log from the queue.',p:'change'},
+{e:['e6'],n:['dst'],t:'Step 6 · Write to the destination',d:'The sink connector writes the log content to the destination database. Every step but the first is transparent to the user.',p:'write'}]});
+
+/* wiring count */
+{
+const f=()=>{const n=+$('#w-ni').value,m=+$('#w-mi').value;$('#w-n').textContent=n;$('#w-m').textContent=m;
+  $('#w-kv').innerHTML='<div><b>'+(n*m).toLocaleString('en-US')+'</b><span>point-to-point converters</span></div><div><b>'+(n+m)+'</b><span>connectors with CDC</span></div>';
+  $('#w-txt').textContent='Wiring every source to every system needs one converter per pair, '+n+' × '+m+'. With a queue in the middle each source needs one source connector and each system one sink connector: '+n+' + '+m+'. A new system adds one connector, not '+n+'.'};
+['#w-ni','#w-mi'].forEach(s=>$(s).addEventListener('input',f));f();
+}
+
+/* log lab */
+{
+const pre=$('#g-pre');let cur=0;
+pre.innerHTML=PRE.map((p,j)=>'<button type="button" class="tb" data-g="'+j+'" aria-pressed="'+(j===0)+'">'+esc(p.l)+'</button>').join('');
+function show(){const p=PRE[cur];$('#g-cmd').innerHTML='<span class="c">$</span> '+esc(p.c);$('#g-out').textContent=p.o;$('#g-why').textContent=p.w}
+$$('[data-g]').forEach(b=>b.addEventListener('click',()=>{cur=+b.dataset.g;$$('[data-g]').forEach(x=>x.setAttribute('aria-pressed',x===b));show()}));
+show();
+const lines=LOGF['app.log'].split('\n');
+$('#g-log').textContent=LOGF['app.log']+'\n\n$ cat yesterday.txt\n'+LOGF['yesterday.txt']+'\n\n$ cat today.txt\n'+LOGF['today.txt'];
+function grep(){
+  const pat=$('#g-pat').value,fi=$('#g-i').checked,fv=$('#g-v').checked,fc=$('#g-c').checked,fn=$('#g-n').checked;
+  const flags=(fi?'i':'')+(fv?'v':'')+(fc?'c':'')+(fn?'n':'');
+  const cmd='$ grep -E'+flags+" '"+pat+"' app.log";
+  let re;try{re=new RegExp(pat,fi?'i':'')}catch(e){$('#g-res').textContent=cmd+'\ngrep: invalid regular expression';return}
+  const hit=[];lines.forEach((l,j)=>{if(re.test(l)!==fv)hit.push((fn?(j+1)+':':'')+l)});
+  $('#g-res').textContent=cmd+'\n'+(fc?String(hit.length):hit.join('\n')||'(no lines match)')}
+['#g-pat','#g-i','#g-v','#g-c','#g-n'].forEach(s=>$(s).addEventListener('input',grep));
+grep();
+}
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

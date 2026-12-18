@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtualization (VMware) vs containerization (Docker)</title>
+<meta name="description" content="Four stacks from bare metal to containers on VMs, hypervisor types, what a container is made of, a server packing lab, and the fourth stack on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.prose blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid var(--blue);background:var(--tint);font-style:italic}
+.mem{margin:16px 0 6px;display:grid;gap:8px}
+.mem .row{display:grid;grid-template-columns:96px 1fr 76px;gap:10px;align-items:center}
+.mem .lab{font-weight:600}
+.mem .tr{display:flex;height:30px;border:1px solid var(--rule-strong);background:#fff;overflow:hidden}
+.mem .tr span{display:block;height:100%}
+.mem .h,.mem i.h{background:#7a7a7a}.mem .ap,.mem i.ap{background:var(--blue)}.mem .ov,.mem i.ov{background:var(--red)}.mem i.fr{background:#fff;border:1px solid var(--rule-strong)}
+.mem .v{font:500 12px var(--fm);text-align:right}
+.mem .keys{font:500 12px var(--fm);color:var(--muted);margin:2px 0 0}
+.mem .keys i{display:inline-block;width:11px;height:11px;margin:0 5px 0 12px;vertical-align:-1px}
+.mem .keys i:first-child{margin-left:0}
+</style>
+</head>
+<body data-root="../" data-post="vm-vs-containers">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>55</span></nav>
+<h1>Virtualization (VMware) vs containerization (Docker)</h1>
+<p class="lead">A virtual machine pretends to be a whole computer, with its own operating system. A container is a group of isolated processes that share the host's operating system. The original post compares the two with four layered stacks: bare metal, virtualized, containerized, and containers running inside virtual machines. This page animates those stacks, explains what each layer actually does, lets you pack a server both ways, and shows the fourth stack the way clouds run it today.</p>
+<div class="meta"><span class="chip">14 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Packing lab</span><a class="chip" href="https://blog.bytebytego.com/p/what-are-the-differences-between">Original post · Apr 8, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="defs"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Two definitions</p>
+<h2 id="what" data-toc="Two definitions">What each one is</h2>
+<p>The post quotes two definitions from its sources:</p>
+<blockquote>"Virtualization is a technology that allows you to create multiple simulated environments or dedicated resources from a single, physical hardware system."</blockquote>
+<blockquote>"Containerization is the packaging together of software code with all its necessary components like libraries, frameworks, and other dependencies so that they are isolated in their own container."</blockquote>
+<p>Then the major differences:</p>
+<ul>
+<li>In virtualization, the <b>hypervisor</b> creates an abstraction layer over the hardware, so that multiple operating systems can run alongside each other. The post calls this the first generation of cloud computing.</li>
+<li>Containerization is a lightweight version of virtualization that <b>virtualizes the operating system instead of the hardware</b>. With no hypervisor, containers are provisioned faster, and because code and dependencies are packaged together, the application can run anywhere.</li>
+</ul>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th></th><th>Virtual machine</th><th>Container</th></tr></thead>
+<tbody>
+<tr><td><b>What is virtualized</b></td><td>Hardware: CPU, memory, disks, network cards</td><td>The operating system's view: processes, files, network, users</td></tr>
+<tr><td><b>Kernel</b></td><td>Its own guest kernel</td><td>Shares the host's kernel</td></tr>
+<tr><td><b>Isolation boundary</b></td><td>The hypervisor</td><td>Kernel features: namespaces, cgroups, seccomp</td></tr>
+<tr><td><b>Image</b></td><td>A disk with a whole OS, usually gigabytes</td><td>App and dependencies, usually megabytes to a few hundred</td></tr>
+<tr><td><b>Start</b></td><td>Boots an OS: seconds to minutes</td><td>Starts a process: well under a second to a few seconds</td></tr>
+<tr><td><b>Can run</b></td><td>Any OS the hardware supports</td><td>Programs for the host's kernel (Linux containers on Linux)</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="sec soft" id="layers"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Under the VM</p>
+<h2 id="hyper" data-toc="Hypervisors">Two kinds of hypervisor</h2>
+<p>The post's virtualized stack shows a host operating system under the hypervisor. That is a <b>type 2</b> (hosted) hypervisor, such as VMware Workstation or VirtualBox running on a laptop.</p>
+<p>Data centers mostly use <b>type 1</b> (bare-metal) hypervisors, which run directly on the hardware: VMware ESXi, Microsoft Hyper-V, Xen, and KVM, which turns the Linux kernel itself into a hypervisor. CPUs help with hardware virtualization extensions (Intel VT-x, AMD-V), so guest code runs at nearly native speed.</p>
+<p>The post asks how much performance differs between bare metal, VMs and containers. For CPU-bound work, hardware-assisted virtualization costs little. I/O through emulated devices costs more, which is why cloud providers move networking and storage onto dedicated hardware, such as the AWS Nitro System and Azure Boost. Containers run on the host kernel, so they behave much like bare-metal processes, apart from neighbors competing for the same machine.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Inside the container</p>
+<h2 id="kernel" data-toc="What a container is">What a container really is</h2>
+<p>There is no "container" object in the Linux kernel. A container engine combines a few features:</p>
+<ul>
+<li><b>Namespaces</b> give the processes their own view of process IDs, mounts, network interfaces, hostname, IPC and users.</li>
+<li><b>Control groups (cgroups)</b> limit how much CPU, memory and I/O they may use.</li>
+<li><b>Seccomp and capabilities</b> restrict which system calls and privileges they get.</li>
+<li><b>Layered images</b> (for example with overlayfs) stack read-only layers of the app and its dependencies, with a thin writable layer on top.</li>
+</ul>
+<p>Docker popularized the packaging. Today the image format and runtime are open standards from the Open Container Initiative, and Docker runs containers through containerd and runc.</p>
+<div class="callout"><span class="label">In between</span><p>Because containers share a kernel, a kernel bug can cross between them. For untrusted code, platforms add a VM boundary per workload: Firecracker microVMs under AWS Lambda (see <a href="lambda-internals.html">how Lambda works</a>), Kata Containers, or gVisor's user-space kernel.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="pack" data-toc="Packing lab">Packing lab</h2>
+<p class="lead">Run copies of the same app on one server, as VMs or as containers. Each VM carries a guest operating system; each container carries only a small runtime overhead. The values are adjustable assumptions, not measurements.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One server</span><span id="v-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<div><label class="rng" for="v-ram">Server memory <b id="v-ramv"></b><input type="range" id="v-ram" min="16" max="512" step="16" value="64"></label></div>
+<div><label class="rng" for="v-app">App memory per copy <b id="v-appv"></b><input type="range" id="v-app" min="64" max="4096" step="64" value="512"></label></div>
+<div><label class="rng" for="v-n">Copies wanted <b id="v-nv"></b><input type="range" id="v-n" min="1" max="200" value="60"></label></div>
+<div><label class="rng" for="v-os">Guest OS per VM <b id="v-osv"></b><input type="range" id="v-os" min="256" max="4096" step="128" value="1024"></label></div>
+<div><label class="rng" for="v-boot">VM boot time <b id="v-bootv"></b><input type="range" id="v-boot" min="10" max="180" step="5" value="45"></label></div>
+<div><label class="rng" for="v-cs">Container start time <b id="v-csv"></b><input type="range" id="v-cs" min="0.2" max="10" step="0.2" value="1"></label></div>
+</div>
+<div id="v-bars" class="mem"></div>
+<div class="kv" id="v-kv"></div>
+<p class="muted" id="v-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Diego runs an online shop. Its services are containers on a managed Kubernetes cluster, which is the post's fourth stack. A nightly job runs as a serverless container, and an old ERP system keeps a VM of its own. One sale day uses all three.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Two speeds of scaling.</b> Pods scale in seconds while nodes have room; nodes (VMs) take a minute or more. Keeping a little spare node capacity hides the slow part during a spike.</li>
+<li><b>VMs isolate tenants, containers pack apps.</b> The cloud provider uses VMs to keep customers apart. Inside those VMs, Diego's team packs many containers.</li>
+<li><b>Not everything moves.</b> Software that needs a full operating system, specific drivers or a vendor-certified setup stays on a VM. That is a fine outcome, not a failed migration.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">When "VMs or containers?" comes up.</p></div>
+<ol class="steps">
+<li><p>VMs virtualize hardware; containers virtualize the operating system.</p></li>
+<li><p>Each VM has its own kernel; containers share the host's.</p></li>
+<li><p>Containers: namespaces for isolation, cgroups for limits, layered images.</p></li>
+<li><p>Trade-off: density and start time against isolation strength.</p></li>
+<li><p>Type 1 vs type 2 hypervisors; microVMs in between.</p></li>
+<li><p>In the cloud, the usual answer is both: containers on VMs.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What does a hypervisor do?</summary><div><p>It creates an abstraction layer over the hardware so that several operating systems can run side by side on one physical machine.</p></div></details>
+<details class="qa"><summary>Why do containers start faster than VMs?</summary><div><p>There is no hypervisor and no guest operating system to boot. Starting a container means starting processes on a kernel that is already running.</p></div></details>
+<details class="qa"><summary>Can a Linux container run a Windows application on a Linux host?</summary><div><p>No. Containers share the host kernel, so they run software built for that kernel. A different operating system needs a VM.</p></div></details>
+<details class="qa"><summary>Which kernel features does a container engine combine?</summary><div><p>Namespaces for an isolated view of the system, cgroups for resource limits, and seccomp and capabilities for restricting system calls and privileges.</p></div></details>
+<details class="qa"><summary>What is the fourth stack in the post's diagram, and why is it common?</summary><div><p>Containers running inside VMs. Clouds hand out VMs to keep customers isolated, and customers pack their applications into containers on those VMs.</p></div></details>
+<details class="qa"><summary>Is VMware Workstation a type 1 or a type 2 hypervisor?</summary><div><p>Type 2: it runs on top of a host operating system. VMware ESXi is type 1 and runs on the hardware directly.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/what-are-the-differences-between">“What are the differences between Virtualization (VMware) and Containerization (Docker)?”</a> (Apr 8, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/large-scale-deduplication-system">Episode 2</a> (Apr 9, 2022). The two definitions are quoted from the post’s sources. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the four stacks */
+{
+const N={},X=[125,375,625,875],W=220;
+const base=(i,host)=>{const x=X[i];N['net'+i]={x,y:470,w:W,h:30,t:'Networking'};N['hw'+i]={x,y:432,w:W,h:34,k:'dark',t:'Physical server'};if(host)N['os'+i]={x,y:394,w:W,h:34,t:host}};
+base(0,'Operating system');base(1,'Host OS');base(2,'Host OS');base(3,'Host OS');
+N.a00={x:60,y:352,w:62,h:34,k:'svc',t:'App1'};N.a01={x:125,y:352,w:62,h:34,k:'svc',t:'App2'};N.a02={x:190,y:352,w:62,h:34,k:'svc',t:'App3'};
+N.hy1={x:375,y:356,w:W,h:34,k:'pink',t:'Hypervisor'};
+N.g10={x:318,y:310,w:104,h:34,t:'Guest OS'};N.g11={x:432,y:310,w:104,h:34,t:'Guest OS'};
+N.a10={x:293,y:268,w:50,h:30,k:'svc',t:'App1'};N.a11={x:343,y:268,w:50,h:30,k:'svc',t:'App2'};N.a12={x:432,y:268,w:60,h:30,k:'svc',t:'App3'};
+N.en2={x:625,y:356,w:W,h:34,k:'pink',t:'Container engine'};
+N.c20={x:551,y:306,w:66,h:40,k:'svc',t:'App1',s:'ctr'};N.c21={x:625,y:306,w:66,h:40,k:'svc',t:'App2',s:'ctr'};N.c22={x:699,y:306,w:66,h:40,k:'svc',t:'App3',s:'ctr'};
+N.hy3={x:875,y:356,w:W,h:34,k:'pink',t:'Hypervisor'};
+N.g30={x:818,y:316,w:104,h:30,t:'Guest OS'};N.g31={x:932,y:316,w:104,h:30,t:'Guest OS'};
+N.e30={x:818,y:280,w:104,h:30,k:'pink',t:'Engine'};N.e31={x:932,y:280,w:104,h:30,k:'pink',t:'Engine'};
+N.a30={x:793,y:240,w:50,h:30,k:'svc',t:'App1'};N.a31={x:843,y:240,w:50,h:30,k:'svc',t:'App2'};N.a32={x:932,y:240,w:60,h:30,k:'svc',t:'App3'};
+for(const k in N)N[k].y-=110;
+Flow($('#f-main'),{w:1000,h:392,minw:820,label:'Four stacks: bare metal, virtualized, containerized, and containers inside virtual machines',
+regions:[{x:264,y:132,w:108,h:86,t:''},{x:378,y:132,w:108,h:86,t:''},{x:764,y:104,w:108,h:118,t:''},{x:878,y:104,w:108,h:118,t:''}],
+nodes:N,edges:{},
+notes:[{x:125,y:40,t:'Bare metal',c:'b'},{x:375,y:40,t:'Virtualized',c:'b'},{x:625,y:40,t:'Containerized',c:'b'},{x:875,y:40,t:'Containers on VMs',c:'b'},
+{x:375,y:116,t:'two VMs',c:'m'},{x:875,y:88,t:'two VMs',c:'m'},{x:625,y:160,t:'three containers',c:'m'}],
+steps:[{e:[],n:['os0','a00','a01','a02'],t:'Bare metal',d:'Apps run on one operating system on one physical server. Nothing sits in between, and nothing separates the apps from each other: they share the OS, its libraries and its resources.'},
+{e:[],n:['hy1'],t:'A hypervisor',d:'In virtualization, the hypervisor creates an abstraction layer over the hardware so several operating systems can run side by side. The post calls this the first generation of cloud computing.'},
+{e:[],n:['g10','g11','a10','a11','a12'],t:'Each VM brings its own OS',d:'Every virtual machine boots a full guest operating system with its own kernel. That isolates well, but each copy costs memory, disk and boot time.'},
+{e:[],n:['en2'],t:'A container engine',d:'Containerization virtualizes the operating system instead of the hardware. Containers are processes on the host kernel, isolated with namespaces and limited with cgroups.'},
+{e:[],n:['c20','c21','c22'],t:'Everything packaged together',d:'Each container image holds the code and all its dependencies, so it runs the same anywhere. With no hypervisor and no guest OS to boot, containers are provisioned quickly.'},
+{e:[],n:['hy3','g30','g31','e30','e31','a30','a31','a32'],t:'Containers on VMs',d:'The fourth stack is how most clouds run containers: a managed cluster schedules containers onto virtual machines. VMs keep customers apart; containers pack apps densely inside them.'}],
+cap:'Redrawn from the post\'s diagram. In the virtualized stacks the hypervisor sits on a host OS, as a type 2 hypervisor does.'});
+}
+
+/* packing lab */
+{
+const HOST=2048;
+const gb=mb=>mb>=1024?(mb/1024).toFixed(mb%1024?1:0)+' GB':mb+' MB';
+function run(){
+  const ram=+$('#v-ram').value*1024,app=+$('#v-app').value,n=+$('#v-n').value,os=+$('#v-os').value,boot=+$('#v-boot').value,cs=+$('#v-cs').value,ov=30;
+  $('#v-ramv').textContent=gb(ram);$('#v-appv').textContent=gb(app);$('#v-nv').textContent=n;$('#v-osv').textContent=gb(os);$('#v-bootv').textContent=boot+' s';$('#v-csv').textContent=cs.toFixed(1)+' s';
+  const avail=ram-HOST,fv=Math.floor(avail/(app+os)),fc=Math.floor(avail/(app+ov)),rv=Math.min(n,fv),rc=Math.min(n,fc);
+  const row=(lab,k,per,over)=>{const a=k*app/ram*100,o=k*per/ram*100,h=HOST/ram*100;return`<div class="row"><span class="lab">${lab}</span><span class="tr"><span class="h" style="width:${h}%"></span><span class="ap" style="width:${a}%"></span><span class="ov" style="width:${o}%"></span></span><span class="v">${k} of ${n}</span></div>`};
+  $('#v-bars').innerHTML=row('VMs',rv,os)+row('Containers',rc,ov)+'<p class="keys"><i class="h"></i>host OS <i class="ap"></i>apps <i class="ov"></i>guest OS or runtime overhead <i class="fr"></i>free</p>';
+  const hv=Math.ceil(n/Math.max(1,fv)),hc=Math.ceil(n/Math.max(1,fc));
+  $('#v-kv').innerHTML=[[fv,'VMs that fit'],[fc,'Containers that fit'],[gb(rv*os),'Memory on guest OS copies'],[hv+' vs '+hc,'Servers needed for '+n],[boot+' s vs '+cs.toFixed(1)+' s','New copy ready']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#v-st');if(fv<n&&fc>=n){st.className='st wait';st.textContent='containers fit, VMs don\'t'}else if(fc<n){st.className='st bad';st.textContent='neither fits on one server'}else{st.className='st ok';st.textContent='both fit'}
+  $('#v-note').textContent=`Each VM needs ${gb(app)} for the app plus ${gb(os)} for its own operating system; each container needs the app plus about 30 MB. With ${gb(avail)} left after the host OS, that is ${fv} VMs or ${fc} containers. `+(rv?`Running ${rv} VMs spends ${gb(rv*os)} on copies of an operating system. `:'')+`A new VM is ready after its OS boots (${boot} s); a container after its process starts (${cs.toFixed(1)} s), which is what makes containers good at absorbing a spike.`}
+['#v-ram','#v-app','#v-n','#v-os','#v-boot','#v-cs'].forEach(s=>$(s).addEventListener('input',run));run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:470,minw:880,label:{aws:'An online shop on AWS: containers on EKS nodes, Fargate for a nightly job, and an ERP on its own EC2 instance',az:'An online shop on Azure: containers on AKS node pools, Container Instances for a nightly job, and an ERP on its own VM'},
+nodes:{ci:{x:110,y:80,w:150,k:'svc',any:['CI pipeline','build once','the CI pipeline']},
+reg:{x:370,y:80,w:160,k:'db',aws:['ECR','image registry','Amazon ECR'],az:['ACR','image registry','Azure Container Registry'],r:'Image registry'},
+job:{x:660,y:80,w:180,k:'svc',aws:['Fargate','nightly export','AWS Fargate'],az:['Container Instances','nightly export','Azure Container Instances'],r:'Serverless containers'},
+shop:{x:70,y:260,k:'user',any:['Shoppers','web, app']},
+lb:{x:300,y:260,w:150,k:'svc',aws:['ALB','HTTPS','an Application Load Balancer'],az:['App Gateway','HTTPS','Azure Application Gateway'],r:'Load balancer'},
+k8s:{x:590,y:260,w:200,k:'dark',aws:['EKS','pods on EC2 nodes','Amazon EKS'],az:['AKS','pods on VM node pools','Azure Kubernetes Service'],r:'Containers on VMs'},
+auto:{x:590,y:410,w:190,k:'svc',aws:['Karpenter','adds EC2 nodes','Karpenter'],az:['Cluster autoscaler','adds VMs to pools','the AKS cluster autoscaler'],r:'Node autoscaling'},
+erp:{x:930,y:260,w:170,k:'svc',aws:['EC2 instance','ERP, Windows','an EC2 instance running the ERP'],az:['Azure VM','ERP, Windows','an Azure VM running the ERP'],r:'Plain VM',n:'The vendor supports it only on a full Windows Server VM.'}},
+edges:{d1:{a:'ci',b:'reg',t:'push image',ly:-12},r1:{a:'reg',b:'k8s',t:'pull',lx:-26},r2:{a:'reg',b:'job',t:'pull',ly:-12},
+s1:{a:'shop',b:'lb',ly:-12},l1:{a:'lb',b:'k8s',t:'HTTPS',ly:-12},a1:{a:'auto',b:'k8s',t:'add VM',lx:34},
+k1:{a:'k8s',b:'erp',t:'orders API',ly:-12},j1:{a:'job',b:'erp',t:'export',lx:34,ly:-4}},
+steps:[{e:['d1'],t:'Build once',d:'Diego\'s pipeline builds one container image per service, holding the code and its dependencies, and pushes it to {reg}. The same image runs in test and in production.',p:'image'},
+{e:['r1'],t:'Containers on VMs',d:{aws:'{k8s} pulls the images and runs them as pods on EC2 instances, the fourth stack in the post\'s diagram. Each node is a VM, and many containers share its kernel.',az:'{k8s} pulls the images and runs them as pods on VMs in node pools, the fourth stack in the post\'s diagram. Each node is a VM, and many containers share its kernel.'},p:'pods'},
+{e:['s1','l1'],t:'Serve shoppers',d:'{lb} spreads shoppers\' requests over the pods of the web and cart services.',p:'GET'},
+{e:['l1'],n:['k8s'],t:'Sale starts: pods in seconds',d:'Traffic triples. The horizontal pod autoscaler adds pods, and where nodes have room they start in seconds, because no operating system has to boot.',p:'+20 pods'},
+{e:['a1'],t:'Nodes full: VMs in a minute or more',d:'Some new pods don\'t fit. {auto} adds VMs to the cluster, which takes a minute or more while each one boots. Until then those pods wait as pending.',p:'+2 VMs'},
+{e:['r2','j1'],t:'A nightly job with no nodes',d:{aws:'At night, an export job runs on {job}. Each Fargate task gets its own isolation boundary and shares no kernel with other tasks, and there are no nodes to manage.',az:'At night, an export job runs on {job}, which runs container groups without any VMs for Diego to manage.'},p:'export'},
+{e:['k1'],t:'The ERP keeps its VM',d:'The order service calls the ERP, which runs on {erp}, the second stack in the diagram. It keeps a whole operating system to itself.',p:'order'}],
+extra:[['Stronger isolation for untrusted code','Fargate tasks; Firecracker microVMs under Lambda','AKS pod sandboxing with Kata Containers','Each workload gets its own kernel.'],
+['Image scanning','ECR image scanning','Microsoft Defender for Containers','Check images for known vulnerabilities before they run.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

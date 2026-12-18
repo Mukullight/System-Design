@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How does Amazon build and operate software?</title>
+<meta name="description" content="The post's eight favorite Amazon Builders' Library articles on one diagram, a retry storm lab with backoff, jitter and idempotency keys, and an order API on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#r-svg .ax{font:500 11px var(--fm);fill:var(--muted)}
+#r-tab tr.on td{background:var(--tint)}
+</style>
+</head>
+<body data-root="../" data-post="amazon-builders-library">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>56</span></nav>
+<h1>How does Amazon build and operate software?</h1>
+<p class="lead">In 2019 Amazon released The Amazon Builders' Library, a set of articles on how Amazon designs, releases and operates its systems. The original post was written after reading all 26 articles available at the time, and lists eight favorites. This page puts those eight on one diagram (a deployment pipeline on top, a request path below), summarizes what each one teaches, simulates a retry storm with and without backoff, jitter and idempotency keys, and applies the practices to an order API on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Retry storm lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-does-amazon-build-and-operate">Original post · Apr 13, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="favorites"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The post's eight favorites</p>
+<h2 id="eight" data-toc="Eight articles">Eight articles in a few lines each</h2>
+<div class="cols">
+<div class="card"><h3>Making retries safe with idempotent APIs</h3><p>The client sends a unique request token with each create call. The server records the token together with the result, atomically. A retry with the same token gets the same answer instead of creating a second resource, and the same token with different parameters is rejected as an error.</p></div>
+<div class="card"><h3>Timeouts, retries, and backoff with jitter</h3><p>Set timeouts from the downstream latency you measure, at a high percentile. Retries help with transient failures but add load exactly when a system is struggling, so cap them, retry at one layer of the stack only, back off exponentially, and add random jitter so clients don't retry in lockstep.</p></div>
+<div class="card"><h3>Beyond five 9s: lessons from our highest available data planes</h3><p>How AWS pushes availability past 99.999% in its most critical data planes, with constant work, cell-based design and rigorous isolation, so a fault or overload stays contained and the system behaves the same under stress as on a quiet day.</p></div>
+<div class="card"><h3>Caching challenges and strategies</h3><p>Caches improve latency and availability, but they can introduce modal behavior: a service that depends on a warm cache may fall over when the cache is cold or down. The article covers local and external caches, expiry, negative caching and protecting the service behind the cache.</p></div>
+<div class="card"><h3>Ensuring rollback safety during deployments</h3><p>"Avoid walking through one-way doors." Every version must be able to roll back without errors. Changes to data formats use a two-phase deployment: first deploy readers that understand the new format while writers keep the old one, bake for days, then switch the writers.</p></div>
+<div class="card"><h3>Going faster with continuous delivery</h3><p>Amazon once measured an average of 16 days from check-in to production, almost 14 of them waiting. Pipelines that encode every release step, test with production configuration, and roll back automatically on alarms cut that by 90 percent for the pilot team.</p></div>
+<div class="card"><h3>Challenges with distributed systems</h3><p>A single request between two machines involves eight steps, from the client posting the request to updating its own state with the reply. Any of them can fail, and the client often can't tell which. Code has to handle every combination, which is what makes distributed systems hard.</p></div>
+<div class="card"><h3>Amazon's approach to high-availability deployment</h3><p>Deploy where a mistake hurts least first. The library's article "Automating safe, hands-off deployments" spells it out: a one-box stage, then production in waves, one Availability Zone or cell at a time, low-traffic Region first, with bake times and automatic rollback in between.</p></div>
+</div>
+<p class="muted">The library's articles now live on AWS Builder Center; the original aws.amazon.com/builders-library links redirect there.</p>
+</div></section>
+
+<section class="sec soft" id="pipeline"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Release</p>
+<h2 id="waves" data-toc="Pipelines and waves">The pipeline, in numbers</h2>
+<p>"Automating safe, hands-off deployments" gives concrete values for how a change reaches every customer:</p>
+<ul>
+<li><b>Four phases:</b> source, build, test and production. Pre-production stages are alpha, beta and gamma, with gamma "as production-like as possible."</li>
+<li><b>One-box:</b> a single VM, container or a small share of Lambda invocations, typically at most 10 percent of production requests, rolled back automatically if it misbehaves.</li>
+<li><b>Waves:</b> a low-traffic Region first, then a high-traffic Region, then more Regions in parallel, one Availability Zone or cell at a time.</li>
+<li><b>Bake times:</b> at least one hour after each one-box stage, at least 12 hours after the first regional wave, and two to four hours after later waves.</li>
+<li><b>Rolling batches:</b> at most 33 percent of a fleet replaced at once, keeping at least 66 percent of capacity healthy.</li>
+<li><b>Time windows:</b> no deployments at night, on weekends or on holidays, and pipelines are blocked while a high-severity alarm is firing.</li>
+</ul>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Requests</p>
+<h2 id="request" data-toc="Eight ways a request fails">Eight ways a request fails</h2>
+<p>"Challenges with distributed systems" breaks one request-and-reply into eight steps, each of which can fail on its own:</p>
+<ol>
+<li>The client posts the request onto the network.</li>
+<li>The network delivers it to the server.</li>
+<li>The server validates it.</li>
+<li>The server updates its state.</li>
+<li>The server posts a reply.</li>
+<li>The network delivers the reply.</li>
+<li>The client validates the reply.</li>
+<li>The client updates its state.</li>
+</ol>
+<p>If step 6 fails, the server has done the work but the client never hears about it. The client retries, and without an idempotency token it does the work twice. That is the link between the first and the seventh article on the list.</p>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="storm" data-toc="Retry storm lab">Retry storm lab</h2>
+<p class="lead">Two thousand clients call a dependency at nearly the same moment, for example right after a network blip, and it is down for a few seconds. When it comes back, it can serve a fixed number of calls per 100 ms. Choose how clients retry and watch the load they create. Backoff starts at 200 ms and doubles up to 20 seconds. A few replies are also lost on the way back, so a client sometimes retries a call that already succeeded.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Clients calling a recovering dependency</span><span id="r-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Retry policy"><button type="button" class="tb" data-r="none">No retries</button><button type="button" class="tb" data-r="fixed">Retry every 100 ms</button><button type="button" class="tb" data-r="exp">Exponential backoff</button><button type="button" class="tb" data-r="jit" aria-pressed="true">Backoff + full jitter</button></div>
+<div class="cols3">
+<div><label class="rng" for="r-sp">First calls spread over <b id="r-spv"></b><input type="range" id="r-sp" min="0.1" max="5" step="0.1" value="0.1"></label></div>
+<div><label class="rng" for="r-n">Clients <b id="r-nv"></b><input type="range" id="r-n" min="100" max="5000" step="100" value="2000"></label></div>
+<div><label class="rng" for="r-out">Outage <b id="r-outv"></b><input type="range" id="r-out" min="0" max="10" step="0.5" value="2"></label></div>
+<div><label class="rng" for="r-cap">Capacity per 100 ms <b id="r-capv"></b><input type="range" id="r-cap" min="20" max="500" step="10" value="100"></label></div>
+<div><label class="rng" for="r-max">Attempts per call <b id="r-maxv"></b><input type="range" id="r-max" min="1" max="10" value="6"></label></div>
+<div><label class="rng" for="r-lost">Replies lost <b id="r-lostv"></b><input type="range" id="r-lost" min="0" max="20" step="1" value="5"></label></div>
+<div><label class="rng" for="r-lay">Layers that retry <b id="r-layv"></b><input type="range" id="r-lay" min="1" max="5" value="1"></label></div>
+</div>
+<div id="r-svg" style="overflow-x:auto"></div>
+<div class="kv" id="r-kv"></div>
+<table class="stack" id="r-tab"></table>
+<p class="muted" id="r-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Mei's team runs the order API for a grocery delivery app. Over one week it ships a change through a pipeline with a canary and automatic rollback, and keeps orders correct through lost replies and a throttling payment provider. Each step uses an idea from the post's list.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>One retry layer.</b> The app retries the order call; the service retries the payment call. Nothing else retries, so a failure deep in the stack can't multiply.</li>
+<li><b>The idempotency key travels.</b> The key from the app is stored with the order and passed to the payment provider, so a retry at either hop can't charge twice.</li>
+<li><b>Rollback has to be safe.</b> The order record gained a field this week. It shipped in two phases, readers first, so rolling back the canary couldn't break anything.</li>
+<li><b>Caches can't hold the service up.</b> If the catalog cache disappears, the service reads the database through a rate limiter instead of sending all its traffic there at once.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">The practices worth naming in any design.</p></div>
+<ol class="steps">
+<li><p>Idempotency tokens on every call that changes state.</p></li>
+<li><p>Timeouts from measured latency; capped retries at one layer.</p></li>
+<li><p>Exponential backoff with jitter.</p></li>
+<li><p>Caches that the service survives without.</p></li>
+<li><p>Pipelines with one-box, waves, bake times and auto-rollback.</p></li>
+<li><p>Rollback-safe changes: readers before writers.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A create call's reply is lost and the client retries. How does an idempotent API avoid a duplicate?</summary><div><p>The client sends the same request token. The server finds the token it stored with the first result and returns that result instead of creating a second resource.</p></div></details>
+<details class="qa"><summary>Why add jitter to exponential backoff?</summary><div><p>Without it, clients that failed together retry together, in synchronized waves. Random jitter spreads the retries out, so the recovering service sees a steady load.</p></div></details>
+<details class="qa"><summary>Three layers each make up to 3 attempts. How many calls can one failure at the bottom cause?</summary><div><p>3 × 3 × 3 = 27. With five layers it is 243, which is why retries belong at one layer.</p></div></details>
+<details class="qa"><summary>What is a two-phase deployment?</summary><div><p>First deploy a version that can read the new format but still writes the old one, let it bake, then deploy the version that writes the new format. Either step can be rolled back safely.</p></div></details>
+<details class="qa"><summary>What is a one-box stage?</summary><div><p>Deploying to a single host, container or small share of traffic in production first, typically at most 10 percent of requests, with automatic rollback if alarms fire.</p></div></details>
+<details class="qa"><summary>What is the modal behavior that caches can introduce?</summary><div><p>The system behaves differently when the cache is warm and when it is cold or down. If the service only survives with a warm cache, losing the cache can take it down.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-does-amazon-build-and-operate">“How does Amazon build and operate software?”</a> (Apr 13, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/flowchart-of-how-slack-decides-to-923">Episode 3</a> (Apr 16, 2022). Article summaries and pipeline figures are from <a href="https://aws.amazon.com/builders-library/">The Amazon Builders’ Library</a>, including “Automating safe, hands-off deployments,” “Going faster with continuous delivery” and “Ensuring rollback safety during deployments.” Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: a pipeline on top, a request path below */
+Flow($('#f-main'),{w:1000,h:520,minw:820,label:'The eight Builders\' Library favorites on one picture: a deployment pipeline with one-box, waves and rollback, and a request path with idempotency, retries and caching',
+regions:[{x:15,y:30,w:970,h:200,t:'Releasing a change'},{x:15,y:255,w:970,h:250,t:'Serving a request'}],
+nodes:{src:{x:85,y:110,w:110,t:'Source'},bld:{x:215,y:110,w:110,t:'Build'},pre:{x:370,y:110,w:150,t:'Alpha · beta',s:'gamma'},
+one:{x:535,y:110,w:120,t:'One-box',s:'≤10% of traffic'},w1:{x:690,y:110,w:140,t:'Wave 1',s:'low-traffic Region'},w2:{x:870,y:110,w:150,t:'Later waves',s:'AZ by AZ'},
+al:{x:690,y:195,w:150,h:40,k:'pink',t:'Alarm → roll back'},
+cl:{x:90,y:380,k:'app',w:120,t:'Client',s:'token · timeout'},svc:{x:370,y:380,w:170,t:'Service',s:'v2 after the wave'},
+idem:{x:370,y:470,k:'db',w:170,h:56,t:'Idempotency records'},cache:{x:650,y:320,k:'db',w:150,h:56,t:'Cache'},dep:{x:650,y:450,k:'db',w:150,h:56,t:'Dependency'},
+cell:{x:880,y:385,w:160,k:'dark',t:'Cells',s:'constant work'}},
+edges:{p1:{a:'src',b:'bld'},p2:{a:'bld',b:'pre'},p3:{a:'pre',b:'one'},p4:{a:'one',b:'w1',t:'bake',ly:-12},p5:{a:'w1',b:'w2',t:'bake',ly:-12},
+a1:{a:'w1',b:'al',t:'metrics',lx:34},a2:{a:'al',b:'one',t:'roll back',lx:-6,ly:14},
+dv:{a:'w2',b:'cell',ap:[930,136],via:[[930,345]],bp:[930,359]},
+c1:{a:'cl',b:'svc',t:'POST, token',ly:-12},i1:{a:'svc',b:'idem',t:'token → result',lx:56},
+ca:{a:'svc',b:'cache',t:'read',ly:-10},d1:{a:'svc',b:'dep',t:'backoff + jitter',lx:10,ly:16},sc:{a:'svc',b:'cell',ap:[455,370],via:[[560,385],[800,385]],bp:[800,385]}},
+steps:[{e:['p1','p2'],t:'Going faster with continuous delivery',d:'Every change takes the same automated path. Amazon once measured 16 days from check-in to production, almost 14 of them waiting; encoding each release step in a pipeline cut that by 90 percent for the pilot team.',p:'commit'},
+{e:['p3'],t:'Test like production',d:'Alpha, beta and gamma stages run with production configuration. Gamma is meant to be "as production-like as possible."',p:'tests'},
+{e:['p4','p5','dv'],t:'High-availability deployment',d:'Production first sees a one-box stage, then waves: a low-traffic Region first, one Availability Zone or cell at a time, with bake times between waves.',p:'v2'},
+{e:['a1','a2'],t:'Automatic rollback',d:'An aggregate alarm watches each wave. If it fires, the pipeline rolls back on its own, and no new deployment starts while it is in alarm.',p:'alarm'},
+{e:[],n:['one','w1'],t:'Rollback safety',d:'A rollback only helps if the old version can read what the new one wrote. Format changes ship in two phases: readers first, writers after a bake of a few days.',p:'v1 ↔ v2'},
+{e:['c1','i1','-i1','-c1'],t:'Idempotent APIs',d:'The client sends a request token. The service stores the token with the result, so a retry after a lost reply returns the same result instead of acting twice.',p:'token'},
+{e:['d1','-d1'],t:'Timeouts, retries, backoff with jitter',d:'Calls to the dependency have a timeout set from measured latency. Failed calls are retried a few times at this one layer, with exponential backoff and random jitter.',p:'retry'},
+{e:['ca','-ca'],t:'Caching challenges',d:'The cache cuts latency and load, but the service must survive a cold or missing cache without its behavior changing mode.',p:'hit'},
+{e:['sc'],t:'Beyond five 9s',d:'The highest-availability data planes rely on constant work, cell-based design and rigorous isolation, so a fault stays inside one cell.',p:'cell'},
+{e:['c1','-c1'],t:'Challenges with distributed systems',d:'Even this one request has eight steps that can fail on their own. The client often cannot tell whether the server did the work, which is why the token matters.',p:'?'}],
+cap:'An original diagram that places the post\'s eight favorite articles on one release path and one request path.'});
+
+/* retry storm lab */
+{
+const TK=100,MAXT=900;let pol='jit';
+const P={none:'No retries',fixed:'Retry every 100 ms',exp:'Exponential backoff',jit:'Backoff + full jitter'};
+function sim(policy,o,seedIn){let seed=seedIn;const rnd=()=>{seed=(seed*48271)%2147483647;return seed/2147483647};
+  const Q=Array.from({length:MAXT+1},()=>[]),calls=[];
+  for(let i=0;i<o.n;i++){calls.push({a:0,ok:false,eff:0,done:false});Q[Math.floor(rnd()*o.spread*10)].push(i)}
+  const out=o.out*10,amp=Math.pow(o.max,o.lay-1),load=[],succ=[],fail=[];let total=0,last=0,peak=0,dupNo=0;
+  const delay=k=>{if(policy==='fixed')return 1;const d=Math.min(200,2*2**(k-1));return policy==='jit'?1+Math.floor(rnd()*d):d};
+  for(let t=0;t<MAXT;t++){const q=Q[t];for(let i=q.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[q[i],q[j]]=[q[j],q[i]]}
+    let s=0,f=0,l=0;
+    q.forEach((id,idx)=>{const c=calls[id];c.a++;
+      const okNow=t>=out&&idx<o.cap;
+      if(okNow){l+=1;s++;c.eff++;if(rnd()<o.lost/100){/* reply lost: client sees a failure */ if(c.a<o.max&&policy!=='none'){const tt=t+delay(c.a);if(tt<MAXT)Q[tt].push(id)}else{c.done=true;c.ok=true}}else{c.ok=true;c.done=true;last=t}}
+      else{l+=amp;f++;if(c.a<o.max&&policy!=='none'){const tt=t+delay(c.a);if(tt<MAXT)Q[tt].push(id)}else c.done=true}});
+    load.push(l);succ.push(s);fail.push(f);total+=l;peak=Math.max(peak,l)}
+  calls.forEach(c=>{if(c.eff>1)dupNo+=c.eff-1});
+  const okc=calls.filter(c=>c.eff>0).length;
+  return{load,succ,fail,total,peak,last,okc,dupNo,n:o.n}}
+function run(){
+  const o={spread:+$('#r-sp').value,n:+$('#r-n').value,out:+$('#r-out').value,cap:+$('#r-cap').value,max:+$('#r-max').value,lost:+$('#r-lost').value,lay:+$('#r-lay').value};
+  $('#r-spv').textContent=o.spread.toFixed(1)+' s';$('#r-nv').textContent=o.n.toLocaleString('en-US');$('#r-outv').textContent=o.out+' s';$('#r-capv').textContent=o.cap;$('#r-maxv').textContent=o.max;$('#r-lostv').textContent=o.lost+'%';$('#r-layv').textContent=o.lay;
+  const R={};Object.keys(P).forEach(k=>R[k]=sim(k,o,12345));const r=R[pol];
+  let end=0;r.load.forEach((v,t)=>{if(v>0)end=t});end=Math.min(MAXT,Math.max(end+10,o.out*10+20));
+  const W=900,H=220,L=52,bw=(W-L-10)/end,mx=Math.max(o.cap*1.3,...r.load.slice(0,end))*1.05,y=v=>H-24-(H-40)*Math.min(v,mx)/mx;
+  let s=`<svg viewBox="0 0 ${W} ${H}" style="min-width:620px;width:100%;display:block" role="img" aria-label="Calls reaching the dependency every 100 ms">`;
+  s+=`<rect x="${L}" y="12" width="${o.out*10*bw}" height="${H-36}" fill="var(--red)" opacity=".08"/><text x="${L+4}" y="26" class="ax">outage</text>`;
+  for(let t=0;t<end;t++){const x=L+t*bw,sv=r.succ[t],lv=r.load[t];if(lv>0){s+=`<rect x="${x.toFixed(1)}" y="${y(lv).toFixed(1)}" width="${Math.max(bw-.6,.6).toFixed(2)}" height="${(y(0)-y(lv)).toFixed(1)}" fill="var(--red)"/>`;if(sv>0)s+=`<rect x="${x.toFixed(1)}" y="${y(sv).toFixed(1)}" width="${Math.max(bw-.6,.6).toFixed(2)}" height="${(y(0)-y(sv)).toFixed(1)}" fill="var(--green-deep)"/>`}}
+  s+=`<line x1="${L+o.out*10*bw}" x2="${W-10}" y1="${y(o.cap)}" y2="${y(o.cap)}" stroke="var(--ink)" stroke-dasharray="5 4"/><text x="${W-12}" y="${y(o.cap)-5}" text-anchor="end" class="ax">capacity ${o.cap}</text>`;
+  s+=`<text x="${L-6}" y="${y(0)+4}" text-anchor="end" class="ax">0</text><text x="${L-6}" y="${y(mx/1.05)+4}" text-anchor="end" class="ax">${Math.round(mx/1.05)}</text>`;
+  const step=end>300?100:end>120?50:20;for(let t=0;t<=end;t+=step)s+=`<text x="${L+t*bw}" y="${H-6}" text-anchor="middle" class="ax">${t/10} s</text>`;
+  s+='</svg>';$('#r-svg').innerHTML=s;
+  const pct=v=>(v*100).toFixed(v>.999||v<.001?0:1)+'%';
+  $('#r-kv').innerHTML=[[r.total.toLocaleString('en-US'),'Calls reaching the dependency'],[(r.total/o.n).toFixed(1)+'×','Per client call'],[r.peak.toLocaleString('en-US'),'Peak per 100 ms'],[pct(r.okc/o.n),'Calls that got done'],[r.dupNo,'Double orders without tokens'],['0','Double orders with tokens']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#r-tab').innerHTML='<thead><tr><th>Policy</th><th>Calls at dependency</th><th>Peak per 100 ms</th><th>Done</th><th>Last success</th></tr></thead><tbody>'+Object.keys(P).map(k=>{const x=R[k];return`<tr${k===pol?' class="on"':''}><td><b>${P[k]}</b></td><td>${x.total.toLocaleString('en-US')}</td><td>${x.peak.toLocaleString('en-US')}</td><td>${pct(x.okc/o.n)}</td><td>${(x.last/10).toFixed(1)} s</td></tr>`}).join('')+'</tbody>';B.stack();
+  const st=$('#r-st'),done=r.okc/o.n;st.className='st '+(done>.99&&r.peak<=o.cap*3?'ok':done>.9?'wait':'bad');st.textContent=`${pct(done)} done, peak ${r.peak} per 100 ms`;
+  const per=Math.pow(o.max,o.lay);
+  $('#r-note').textContent=(pol==='none'?'Without retries, every call made during the outage is lost. ':pol==='fixed'?'Fixed, fast retries hammer the dependency the whole time it is down and keep it saturated after it recovers. ':pol==='exp'?'Exponential backoff spaces retries out, but clients that failed together still retry together, in waves far above capacity. ':'Jitter spreads each client\'s retries randomly, so the recovering dependency sees a smoother load. ')+(o.spread>=1&&pol!=='none'&&pol!=='fixed'?'Because the first calls are already spread out, plain backoff is staggered too; jitter matters most when clients fail at the same moment. ':'')+(o.lay>1?`With ${o.lay} layers each making up to ${o.max} attempts, one failing call can turn into ${per.toLocaleString('en-US')} calls at the bottom (${o.max}^${o.lay}); inner layers here retry immediately. `:'')+(o.lost>0?`${o.lost}% of replies are lost, so some clients retry calls that already succeeded: ${r.dupNo} orders would be placed twice without an idempotency token, and none with one.`:'')}
+$$('[data-r]').forEach(b=>b.addEventListener('click',()=>{pol=b.dataset.r;$$('[data-r]').forEach(x=>x.setAttribute('aria-pressed',x===b));run()}));
+['#r-sp','#r-n','#r-out','#r-cap','#r-max','#r-lost','#r-lay'].forEach(s=>$(s).addEventListener('input',run));run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:480,minw:900,label:{aws:'An order API on AWS with a canary pipeline, idempotency records and a cache',az:'An order API on Azure with a slot-based canary, idempotency records and a cache'},
+nodes:{pipe:{x:120,y:80,w:170,k:'svc',aws:['CodePipeline','beta · gamma · prod','AWS CodePipeline'],az:['Azure Pipelines','beta · gamma · prod','Azure Pipelines'],r:'Pipeline'},
+dep:{x:400,y:80,w:180,k:'svc',aws:['CodeDeploy','canary 10%, 5 min','AWS CodeDeploy'],az:['Deployment slot','10% routed','an App Service deployment slot'],r:'Canary',n:'Traffic shifts to the new version only after the canary passes.'},
+alarm:{x:700,y:80,w:170,k:'pink',aws:['CloudWatch alarm','5xx, latency','a CloudWatch alarm'],az:['Azure Monitor alert','5xx, latency','an Azure Monitor alert'],r:'Rollback trigger'},
+app:{x:70,y:280,k:'user',any:['Customer','phone app']},
+api:{x:280,y:280,w:160,k:'svc',aws:['API Gateway','HTTPS','Amazon API Gateway'],az:['API Management','HTTPS','Azure API Management'],r:'API front door'},
+svc:{x:520,y:280,w:170,k:'svc',aws:['Lambda','orders','the orders function on AWS Lambda'],az:['App Service','orders','the orders app on Azure App Service'],r:'Order service'},
+idem:{x:520,y:430,w:170,k:'db',aws:['DynamoDB','idempotency keys','Amazon DynamoDB'],az:['Cosmos DB','idempotency keys','Azure Cosmos DB'],r:'Idempotency records',n:'Key, status and saved response, expiring after 24 hours.'},
+cache:{x:790,y:430,w:170,k:'db',aws:['ElastiCache','catalog','Amazon ElastiCache'],az:['Azure Managed Redis','catalog','Azure Managed Redis'],r:'Catalog cache'},
+pay:{x:900,y:280,w:160,k:'ext',any:['Payment provider','accepts keys','the payment provider']}},
+edges:{d1:{a:'pipe',b:'dep',t:'new version',ly:-12},d2:{a:'alarm',b:'dep',t:'roll back',ly:-12},d3:{a:'dep',b:'svc',t:'shift traffic',lx:-50},m1:{a:'svc',b:'alarm',t:'metrics',lx:40},
+o1:{a:'app',b:'api',t:'key: 7f3c…',ly:-12},o2:{a:'api',b:'svc',ly:-12},i1:{a:'svc',b:'idem',t:'claim key',lx:-40},c1:{a:'svc',b:'cache',t:'prices',lx:16,ly:10},p1:{a:'svc',b:'pay',t:'same key',ly:-12}},
+steps:[{e:['d1'],t:'Ship through the pipeline',d:'A change to delivery-fee rules passes unit tests, then beta and gamma stages that use production configuration, before {pipe} hands it to production.',p:'v42'},
+{e:['d3','m1'],t:'Canary',d:{aws:'{dep} sends 10% of traffic to the new Lambda version for five minutes (the LambdaCanary10Percent5Minutes configuration) while {alarm} watches errors and latency.',az:'Ten percent of traffic is routed to {dep}, which runs the new version, while {alarm} watches errors and latency. Only if it stays quiet is the slot swapped into production.'},p:'10%'},
+{e:['d2'],t:'An alarm, then an automatic rollback',d:{aws:'Errors rise on the canary. {alarm} fires and CodeDeploy shifts all traffic back to the previous version. Nobody was paged to do it.',az:'Errors rise on the canary. {alarm} fails the release gate, routing to the slot goes back to 0%, and the swap never happens.'},p:'roll back'},
+{e:['o1','o2','i1'],t:'An order with a key',d:'A customer places an order. The app creates an idempotency key and sends it in a header. {svc} claims the key in {idem}, marked in progress, before doing any work.',p:'POST'},
+{e:['p1','-p1','-i1'],t:'Pay with the same key',d:'The service calls {pay} with the same key and saves the response with the key. A throttled call (429) is retried up to three times with exponential backoff and full jitter, at this layer only.',p:'charge'},
+{e:['o1','i1','-i1','-o1'],t:'The reply is lost; the app retries',d:'The customer\'s phone loses signal before the reply arrives, and the app retries with the same key. The service finds the saved response and returns it. One order, one charge.',p:'same key'},
+{e:['c1','-c1'],t:'Prices from the cache',d:'Product prices come from {cache} with a short expiry. If the cache is unavailable, the service reads the database through a rate limiter rather than sending it every request at once.',p:'prices'}],
+extra:[['Retries in the SDK','AWS SDK standard retry mode: backoff with jitter and a retry quota','Azure SDK retry policy: exponential backoff','Keep SDK retries as the only layer, or turn them off where the app retries.'],
+['Idempotency helper','Powertools for AWS Lambda idempotency utility, backed by DynamoDB','Custom middleware with a Cosmos DB container and TTL','Store the response, not just the key.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How do we design for high availability?</title>
+<meta name="description" content="Primary-backup, primary-secondary and primary-primary designs for a Product Inventory service, with a nines lab and a failover lab, plus how HTTPS works, diagram as code, git merge and rebase, how email is delivered, and the inventory service on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#f-svg,#g-svg{width:100%;height:auto;display:block;margin:12px 0 4px}
+#d-svg{width:100%;height:auto;display:block;background:#fff;border:1px solid var(--rule);margin-top:12px}
+.d-ed{display:flex;flex-direction:column;gap:6px}
+.d-ed textarea{width:100%;min-height:220px;font:12px/1.5 var(--fm);padding:10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);resize:vertical;tab-size:4}
+#g-log{font-size:12px;min-height:12em;margin-top:8px}
+.card h3 .muted{font:12px var(--fm);margin-left:6px}
+</style>
+</head>
+<body data-root="../" data-post="high-availability">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>57</span></nav>
+<h1>How do we design for high availability?</h1>
+<p class="lead">Episode 12 covered five topics: how HTTPS works, diagram as code, designing for high availability, git doodles, and how email is delivered. This page puts availability first. It animates the post's three ways to turn a single Product Inventory node into two, has a nines lab and a lab that runs one shop's sales through each design and crashes the primary. Then it covers the other four topics, each with a diagram or a lab, and builds the inventory service on AWS and Azure using all three designs.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Failover lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-https-works-youtube-diagram-as">Original post · Jun 22, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="avail"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Definitions</p>
+<h2 id="avail-h" data-toc="What availability means">What availability means</h2>
+<div class="cols">
+<div class="prose">
+<p>In Eric Brewer's CAP theorem, availability means that all non-failing nodes in a distributed system are available for queries. Send a request to a node that hasn't failed and it returns a reasonable response within a reasonable time, with no error or timeout.</p>
+<p>We usually design for high availability and state the target in nines. A target of four nines means the services are up 99.99% of the time, so they can be down for only about 52.5 minutes a year: 0.01% of the 525,600 minutes in a year is 52.56.</p>
+<p>Availability only guarantees that you get a response. It doesn't guarantee that the data in it is the most up to date.</p>
+</div>
+<table class="stack">
+<thead><tr><th>Target</th><th>Uptime</th><th>Downtime a year</th><th>Downtime a month</th></tr></thead>
+<tbody>
+<tr><td>Two nines</td><td>99%</td><td>3.65 days</td><td>7.3 hours</td></tr>
+<tr><td>Three nines</td><td>99.9%</td><td>8.8 hours</td><td>43.8 minutes</td></tr>
+<tr><td>Three and a half</td><td>99.95%</td><td>4.4 hours</td><td>21.9 minutes</td></tr>
+<tr><td>Four nines</td><td>99.99%</td><td>52.6 minutes</td><td>4.4 minutes</td></tr>
+<tr><td>Five nines</td><td>99.999%</td><td>5.3 minutes</td><td>26.3 seconds</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="sec soft" id="three"><div class="in">
+<p class="eyebrow"><span class="tri"></span>From one node to two</p>
+<h2 id="three-h" data-toc="Three double-node designs">Three double-node designs</h2>
+<p class="lead">The post starts from a single Product Inventory node that users call to create products and read product information. If that node fails, the service is down. Each of the three designs adds a second node and replicates the data to it, but uses the second node differently.</p>
+<div class="cols3">
+<div class="card">
+<h3>Primary-backup <span class="muted">hot-cold</span></h3>
+<p>The backup node is only a stand-by. Data is replicated from the primary to the backup. When the primary fails, someone has to switch to the backup by hand, and then users read and write there.</p>
+<p>The backup node may waste hardware, since it does nothing until the primary fails.</p>
+</div>
+<div class="card">
+<h3>Primary-secondary <span class="muted">hot-warm</span></h3>
+<p>It looks like primary-backup, but the secondary node takes read requests to balance the read load.</p>
+<p>Replicating from the primary to the secondary takes time, so data read from the secondary may be inconsistent with the primary.</p>
+</div>
+<div class="card">
+<h3>Primary-primary <span class="muted">hot-hot</span></h3>
+<p>Both nodes act as primaries. Both handle reads and writes, and data is replicated between them. This raises throughput, but the use cases are limited.</p>
+<p>If both nodes update the same product, the final state might be unpredictable. Use it with caution.</p>
+</div>
+</div>
+<div class="callout" style="margin-top:24px"><b>Does any of them guarantee consistency?</b> The post leaves this to the reader. Not by default. With asynchronous replication, the backup or secondary can miss the last writes when the primary fails, the secondary serves stale reads, and two primaries can overwrite each other. Synchronous replication closes the first gap at the cost of a slower write, which is how managed standbys such as RDS Multi-AZ work. Run the lab below to see each case.</div>
+</div></section>
+
+<section class="sec" id="nines"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Calculator</p>
+<h2 id="nines-h" data-toc="Nines lab">Nines lab</h2>
+<p>The post's example: if a node on Amazon EC2 has 90% availability, the double-node design raises it from 90% to 99%. The system is down only when both nodes are down, and with independent failures that happens 10% × 10% = 1% of the time.</p>
+<p>The 90% is a round number for the math. AWS's EC2 service level agreement commits to 99.5% for a single instance and 99.99% for a Region, measured per month.</p>
+<p>The formula assumes the switch to the other node is instant. A manual switch, as in primary-backup, adds its own downtime every time the active node fails.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Availability of N nodes</span><span id="n-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Node availability"><span class="muted">Each node</span><button type="button" class="tb" data-na="0.9" aria-pressed="true">90%</button><button type="button" class="tb" data-na="0.99" aria-pressed="false">99%</button><button type="button" class="tb" data-na="0.995" aria-pressed="false">99.5%</button><button type="button" class="tb" data-na="0.999" aria-pressed="false">99.9%</button></div>
+<div class="ctl" role="group" aria-label="Nodes"><span class="muted">Nodes</span><button type="button" class="tb" data-nn="1" aria-pressed="false">1</button><button type="button" class="tb" data-nn="2" aria-pressed="true">2</button><button type="button" class="tb" data-nn="3" aria-pressed="false">3</button></div>
+<label class="rng"><span>Time to switch nodes <b id="n-fv">instant</b></span><input type="range" id="n-f" min="0" max="5" value="0"></label>
+<label class="rng"><span>Failures of the active node a year <b id="n-cv">12</b></span><input type="range" id="n-c" min="1" max="52" value="12"></label>
+<div class="kv" id="n-kv"></div>
+<p class="muted" id="n-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Failover lab">Failover lab: two sales and a crash</h2>
+<p class="lead">Product SKU-42 has 5 in stock on both nodes. At 100 ms customer A buys one, at 150 ms customer B checks the stock, at 200 ms customer C buys one, and at 300 ms node 1 crashes. The right answer at the end is 3. Pick a design and a replication mode and see what the surviving node believes.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">SKU-42 on two nodes</span><span id="f-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Design"><span class="muted">Design</span><button type="button" class="tb" data-ft="pb" aria-pressed="true">Primary-backup</button><button type="button" class="tb" data-ft="ps" aria-pressed="false">Primary-secondary</button><button type="button" class="tb" data-ft="pp" aria-pressed="false">Primary-primary</button></div>
+<div class="cols">
+<label class="rng"><span>Replication delay <b id="f-lv">150 ms</b></span><input type="range" id="f-l" min="0" max="6" value="3"></label>
+<label class="rng"><span>Manual switch takes <b id="f-mv">15 min</b></span><input type="range" id="f-m" min="0" max="4" value="2"></label>
+</div>
+<label class="chk"><input type="checkbox" id="f-sync"> Synchronous replication: a write is confirmed only after node 2 has it</label>
+<svg id="f-svg" viewBox="0 0 1000 262" role="img" aria-label="Timeline of node 1 and node 2 with writes, reads, replication arrows and the crash"></svg>
+<div class="kv" id="f-kv"></div>
+<p class="muted" id="f-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="https"><div class="in">
+<p class="eyebrow"><span class="tri"></span>New video</p>
+<h2 id="https-h" data-toc="How HTTPS works">How HTTPS works</h2>
+<div class="cols">
+<div class="prose">
+<p>HTTPS is an extension of HTTP that sends encrypted data using Transport Layer Security (TLS). If the data is hijacked online, all the hijacker gets is binary code. The post's four steps:</p>
+<ol>
+<li>The client (browser) and the server establish a TCP connection.</li>
+<li>The client sends a "client hello" with the cipher suites and the latest TLS version it supports. The server answers with a "server hello", so the browser knows whether it can use them. The server then sends its certificate, with the public key, hostname and expiry dates, and the client validates it.</li>
+<li>The client generates a session key, encrypts it with the public key and sends it. The server decrypts it with its private key.</li>
+<li>Both now hold the same session key, and the data travels encrypted in both directions.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>Why switch to symmetric encryption?</h3>
+<ol>
+<li><b>Security.</b> Asymmetric encryption goes only one way. If the server encrypted data for the client with its private key, anyone with the public key could decrypt it.</li>
+<li><b>Server resources.</b> Asymmetric encryption adds a lot of mathematical overhead and doesn't suit data transmission over long sessions.</li>
+</ol>
+<div class="callout">The <a href="how-https-works.html">HTTPS post</a> on this blog animates the handshake and covers how TLS 1.3 agrees on the key with Diffie-Hellman instead of sending an encrypted session key.</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="dac"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Tools</p>
+<h2 id="dac-h" data-toc="Diagram as code">Diagram as code</h2>
+<div class="cols">
+<div class="prose">
+<p>Wouldn't it be nice if the code we wrote turned into architecture diagrams? The post points to a GitHub repo that does this: Diagrams, "Diagram as Code" for prototyping cloud system architectures.</p>
+<ul>
+<li>You draw the cloud system architecture in Python code.</li>
+<li>Diagrams can also be rendered directly inside Jupyter notebooks.</li>
+<li>No design tools are needed.</li>
+<li>It supports providers including AWS, Azure, GCP, Kubernetes, Alibaba Cloud and Oracle Cloud.</li>
+</ul>
+<p>Nodes are created with a provider class such as <code>ECS("web1")</code>, grouped with <code>Cluster</code>, and connected with <code>&gt;&gt;</code>, <code>&lt;&lt;</code> and <code>-</code>. The library uses Graphviz to lay out and render the image, so Graphviz has to be installed. A diagram in code can live in the same repository as the system, be reviewed in pull requests, and show its history in <code>git log</code>.</p>
+</div>
+<div class="prose">
+<h3>Try the idea</h3>
+<p>The editor below reads a small subset of the same syntax: assignments like <code>db = RDS("inventory")</code>, lists in square brackets, and connections with <code>&gt;&gt;</code>, <code>&lt;&lt;</code> and <code>-</code>. It lays the nodes out left to right by how far they are from the start. The example is the primary-backup design of the Product Inventory.</p>
+</div>
+</div>
+<div class="sim" style="margin-top:24px">
+<div class="sim-h"><span class="label">Diagram as code</span><span id="d-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="d-ed"><span class="muted">Python, a small subset</span><textarea id="d-src" rows="12" spellcheck="false" aria-label="Diagram code"></textarea></label>
+<svg id="d-svg" viewBox="0 0 900 300" role="img" aria-label="Diagram drawn from the code"></svg>
+<div class="ctl" role="group" aria-label="Examples"><span class="muted">Load</span><button type="button" class="tb" data-dx="pb">Primary-backup</button><button type="button" class="tb" data-dx="ps">Primary-secondary</button><button type="button" class="tb" data-dx="pp">Primary-primary</button></div>
+<p class="muted" id="d-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="git"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Git doodles</p>
+<h2 id="git-h" data-toc="Git merge and rebase">Git merge and rebase</h2>
+<div class="cols">
+<div class="prose">
+<p>The post shares Tomomi Imura's hand-drawn doodle of two git commands, with a branch called <code>tabby</code> that started from <code>master</code>:</p>
+<ul>
+<li><b>git merge</b> incorporates changes into the current branch. A merge is like having two parents and one resulting child.</li>
+<li><b>git rebase</b> moves a branch from one commit to another. It adds all the new changes on top of one parent, which gives a cleaner commit history.</li>
+</ul>
+<p>To rebase on the remote master instead of your local one, either run <code>git fetch origin</code> and then <code>git rebase origin/master</code>, or run <code>git pull --rebase origin master</code>.</p>
+<p>Rebasing writes new commits with new IDs. Don't rebase commits that other people have already pulled, or their history and yours will split.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">tabby and master</span><span id="g-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Command"><button type="button" class="tb" id="g-merge">git merge master</button><button type="button" class="tb" id="g-rebase">git rebase master</button><button type="button" class="tb" id="g-reset">Reset</button></div>
+<svg id="g-svg" viewBox="0 0 560 230" role="img" aria-label="Commit graph of master and tabby"></svg>
+<pre class="code" id="g-log"></pre>
+<p class="muted" id="g-txt"></p>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="email"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Protocols</p>
+<h2 id="email-h" data-toc="How email is delivered">How email is delivered</h2>
+<p class="lead">Email works much like traditional mail. To send a postcard, you drop it in a nearby mailbox. The post office collects it, relays it to the destination post office, and that office puts it in your friend's mailbox. Email changes the terms because it runs on the internet, but the fundamentals are the same. The <a href="email.html">email post</a> on this blog goes further, with an SMTP conversation and SPF, DKIM and DMARC.</p>
+<figure id="f-mail"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<ol>
+<li>Instead of a mailbox, the sender pushes the email to the sender's mail server with a mail user agent (MUA), such as Outlook or Gmail. The server's mail submission agent (MSA) accepts it.</li>
+<li>Instead of post offices, mail transfer agents (MTA) relay the email. They talk SMTP.</li>
+<li>The receiver's mail server gets the email, and its mail delivery agent (MDA) stores it in the mailbox.</li>
+<li>The receiver's MUA pulls the email with POP3 or IMAP.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>How does a bounce work?</h3>
+<p>The post asks how a message to a wrong address comes back. During the SMTP session, the receiving MTA answers the <code>RCPT TO</code> command for an unknown mailbox with a permanent error, typically <code>550 5.1.1</code> user unknown. The sending MTA then writes a delivery status notification, the bounce, and sends it to the envelope sender from <code>MAIL FROM</code>, which ends up in the message's <code>Return-Path</code>.</p>
+<p>If the receiving server accepted the message and only later found it can't deliver it, that server sends the bounce itself.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Nadia's team runs the Product Inventory service for a garden supply shop. They use all three designs, each where it fits: hot-cold for the stock database, hot-warm for reports, and hot-hot only for shopping carts, where a conflict costs little. The app runs in two availability zones, and the carts are kept in two regions.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Stock counts get a single writer.</b> Two primaries could both sell the last bag of compost. The standby is synchronous, so a failover loses no confirmed sale, and it serves no reads.</li>
+<li><b>Carts are fine with last writer wins.</b> DynamoDB global tables in their default multi-Region mode and Cosmos DB with multi-region writes both resolve concurrent updates to the same item that way. DynamoDB also offers multi-Region strong consistency, which replicates each write to another Region before confirming it.</li>
+<li><b>Failover timing.</b> On Azure, zone-redundant failover for PostgreSQL flexible server typically completes in 60 to 120 seconds. The app retries with backoff and reconnects to the same endpoint name.</li>
+<li><b>Correlated failures.</b> The 1 − (1 − a)² math assumes the two nodes fail independently. Separate zones help, but a bad deploy or a schema change reaches both nodes, so releases still go out in stages.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "make this service highly available".</p></div>
+<ol class="steps">
+<li><p>State the target in nines and translate it into minutes of downtime a year and a month.</p></li>
+<li><p>Remove single points of failure: at least two nodes, in separate zones, behind a health-checked load balancer.</p></li>
+<li><p>Choose primary-backup, primary-secondary or primary-primary per kind of data, and say what each costs in consistency.</p></li>
+<li><p>Decide synchronous or asynchronous replication: write latency against writes lost in a failover.</p></li>
+<li><p>Automate the failover, and count its duration in the availability budget.</p></li>
+<li><p>Name the failures the redundancy doesn't cover: bad deploys, region outages, shared dependencies.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What does 99.99% availability allow in downtime per year?</summary><div><p>About 52.5 minutes: 0.01% of the 525,600 minutes in a year.</p></div></details>
+<details class="qa"><summary>Two independent nodes each have 90% availability. What does the double-node design reach, and what does it assume?</summary><div><p>99%, since both must be down at once: 0.1 × 0.1 = 0.01. It assumes independent failures and an instant switch to the other node.</p></div></details>
+<details class="qa"><summary>What is the difference between primary-backup and primary-secondary?</summary><div><p>Both replicate from the primary. The backup is only a stand-by that you switch to when the primary fails; the secondary also serves reads to balance the load, which can return stale data.</p></div></details>
+<details class="qa"><summary>Why does the post say to use primary-primary with caution?</summary><div><p>Both nodes take writes. If both update the same product, the final state might be unpredictable.</p></div></details>
+<details class="qa"><summary>With asynchronous replication, what can a failover lose?</summary><div><p>The writes the primary confirmed but hadn't replicated yet when it failed. Synchronous replication avoids that by confirming a write only after the standby has it.</p></div></details>
+<details class="qa"><summary>Why does HTTPS switch to symmetric encryption for the data?</summary><div><p>Asymmetric encryption goes only one way, so data the server sends couldn't be protected the same way, and it costs too much computation for long sessions.</p></div></details>
+<details class="qa"><summary>What is the difference between git merge and git rebase?</summary><div><p>Merge adds a commit with two parents that joins the branches. Rebase replays the branch's commits on top of the other branch as new commits, for a linear history.</p></div></details>
+<details class="qa"><summary>Which protocol does the receiver's mail app use to get email, and which one moves it between servers?</summary><div><p>POP3 or IMAP to retrieve it; SMTP between the servers.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-https-works-youtube-diagram-as">“EP 12: Diagram as code”</a> (Jun 22, 2022), ByteByteGo newsletter, with the items on how HTTPS works, diagram as code (the <a href="https://github.com/mingrammer/diagrams">mingrammer/diagrams</a> repository), designing for high availability, Tomomi Imura's git doodle and how email is delivered. Also used: the <a href="https://aws.amazon.com/compute/sla/">Amazon EC2 SLA</a>, the Amazon RDS docs on <a href="https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html">Multi-AZ deployments</a> and <a href="https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html">read replicas</a>, <a href="https://learn.microsoft.com/en-us/azure/reliability/reliability-postgresql-flexible-server">reliability in Azure Database for PostgreSQL</a>, <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html">how DynamoDB global tables work</a> and Cosmos DB <a href="https://learn.microsoft.com/en-us/azure/cosmos-db/conflict-resolution-policies">conflict resolution policies</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+const MIN=525600;
+const dur=m=>m*60<1?'under 1 s':m>=2880?+(m/1440).toFixed(1)+' days':m>=120?+(m/60).toFixed(1)+' hours':m>=1?+m.toFixed(1)+' min':Math.round(m*60)+' s';
+const pctS=f=>{const v=f*100;if(v>=0.01)return +v.toPrecision(3)+'%';const k=Math.ceil(-Math.log10(v))+1;return (v.toFixed(k)).replace(/0+$/,'')+'%'};
+const pct=x=>{if(x>=1)return '100%';const d=Math.min(8,Math.max(0,Math.ceil(-Math.log10(1-x))));return (x*100).toFixed(d).replace(/\.?0+$/,'')+'%'};
+
+/* hero: one node to three double-node designs */
+Flow($('#f-main'),{w:1100,h:645,minw:900,label:'Designing for high availability: a single Product Inventory node becomes primary-backup (hot-cold), where the backup only stands by; primary-secondary (hot-warm), where the secondary also serves reads; or primary-primary (hot-hot), where both nodes read and write and replicate to each other',
+regions:[{x:340,y:15,w:740,h:195,t:'Hot-cold · primary-backup'},{x:340,y:225,w:740,h:195,t:'Hot-warm · primary-secondary'},{x:340,y:435,w:740,h:195,t:'Hot-hot · primary-primary'}],
+nodes:{u0:{x:110,y:250,k:'user',t:'Users'},pi:{x:110,y:400,w:170,h:56,t:'Product\nInventory'},
+u1:{x:710,y:70,k:'user',t:''},p1:{x:480,y:155,w:210,h:56,k:'svc',t:'Product Inventory\n(primary)'},b1:{x:940,y:155,w:210,h:56,k:'pink',t:'Product Inventory\n(backup)'},
+u2:{x:710,y:280,k:'user',t:''},p2:{x:480,y:365,w:210,h:56,k:'svc',t:'Product Inventory\n(primary)'},s2:{x:940,y:365,w:210,h:56,t:'Product Inventory\n(secondary)'},
+u3:{x:710,y:490,k:'user',t:''},p3:{x:480,y:575,w:210,h:56,k:'svc',t:'Product Inventory\n(primary 1)'},q3:{x:940,y:575,w:210,h:56,k:'svc',t:'Product Inventory\n(primary 2)'}},
+edges:{u0pi:{a:'u0',b:'pi',t:'create, read',lx:58},g1:{a:'pi',b:'p1'},g2:{a:'pi',b:'p2'},g3:{a:'pi',b:'p3'},
+a1:{a:'u1',b:'p1',t:'create, read',lx:-40,ly:-8},r1e:{a:'p1',b:'b1',t:'replicate',ly:-12},f1:{a:'u1',b:'b1',t:'if the primary fails',lx:56,ly:-10},
+a2:{a:'u2',b:'p2',t:'create, read',lx:-40,ly:-8},r2e:{a:'p2',b:'s2',t:'replicate',ly:-12},rd2:{a:'u2',b:'s2',t:'read',lx:30,ly:-8},
+a3:{a:'u3',b:'p3',t:'create, read',lx:-40,ly:-8},a3b:{a:'u3',b:'q3',t:'create, read',lx:40,ly:-8},r3e:{a:'p3',b:'q3',t:'replicate',ly:-12,both:true}},
+steps:[{e:['u0pi'],n:['pi'],t:'One node',d:'Users create new products and read product information on a single Product Inventory node. If it fails, the service is down.',p:'create'},
+{e:['g1','a1','r1e'],n:['p1','b1'],t:'Primary-backup: hot-cold',d:'Users create and read on the primary, and the data is replicated to the backup. The backup only stands by, so its hardware may be wasted.',p:'replicate'},
+{e:['f1'],n:['b1'],t:'A manual switch',d:'When the primary fails, someone switches to the backup by hand, and users read and write there.',p:'failover'},
+{e:['g2','a2','r2e'],n:['p2','s2'],t:'Primary-secondary: hot-warm',d:'Users write to the primary, which replicates to the secondary.',p:'replicate'},
+{e:['rd2'],n:['s2'],t:'Reads from the secondary',d:'The secondary takes read requests to balance the read load. Replication takes time, so a read there may not match the primary yet.',p:'read'},
+{e:['g3','a3','a3b','r3e'],n:['p3','q3'],t:'Primary-primary: hot-hot',d:'Both nodes handle reads and writes and replicate to each other. Throughput goes up, but if both update the same product, the final state might be unpredictable.',p:'write'}]});
+
+/* nines lab */
+{
+const FS=[0,0.5,2,5,15,60],FL=['instant','30 s','2 min','5 min','15 min','1 hour'];
+let a=0.9,n=2;
+function draw(){
+  const fi=+$('#n-f').value,F=FS[fi],c=+$('#n-c').value;$('#n-fv').textContent=FL[fi];$('#n-cv').textContent=c;
+  const A=1-(1-a)**n,down=(1-A)*MIN,sw=n>1?Math.min(c*F,MIN):0,tot=Math.min(down+sw,MIN),Af=1-tot/MIN,nines=-Math.log10(Math.max(1-Af,1e-12));
+  $('#n-kv').innerHTML='<div><b>'+pct(Af)+'</b><span>availability</span></div><div><b>'+dur(tot)+'</b><span>down a year</span></div><div><b>'+dur(tot/12)+'</b><span>down a month</span></div><div><b>'+nines.toFixed(1)+'</b><span>nines</span></div>';
+  const st=$('#n-st');st.className='st '+(Af>=0.999?'ok':Af>=0.99?'wait':'bad');st.textContent=pct(Af);
+  let t=n===1?'One node at '+pct(a)+' is down '+dur(down)+' a year. ':'The system is down only when '+(n===2?'both':'all 3')+' nodes are down at once: ('+pctS(1-a)+')'+(n===2?'²':'³')+' = '+pctS(1-A)+' of the time, so '+n+' nodes reach '+pct(A)+', or '+dur(down)+' of downtime a year. ';
+  if(n>1&&sw>0)t+='Each of the '+c+' failures of the active node also costs '+FL[fi]+' to switch over, adding '+dur(sw)+'. That brings the total to '+pct(Af)+(sw>down?'; the switching now costs more than the nodes themselves':'')+'. ';
+  if(n>1&&a===0.9&&F===0)t+='This is the post\'s example: from 90% to 99%. ';
+  if(n>1)t+='All of this assumes the nodes fail independently.';
+  $('#n-txt').textContent=t.trim()}
+$$('[data-na]').forEach(bt=>bt.addEventListener('click',()=>{a=+bt.dataset.na;press('[data-na]',bt);draw()}));
+$$('[data-nn]').forEach(bt=>bt.addEventListener('click',()=>{n=+bt.dataset.nn;press('[data-nn]',bt);draw()}));
+['#n-f','#n-c'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* failover lab */
+{
+const LS=[0,20,50,150,250,500,1000],MS=[1,5,15,30,60];
+const ROLE={pb:['primary','backup'],ps:['primary','secondary'],pp:['primary 1','primary 2']};
+let topo='pb';
+const X=t=>140+t*2,Y1=70,Y2=172;
+function run(){
+  const sync=$('#f-sync').checked,L=sync?0:LS[+$('#f-l').value];
+  const r={L,sync,lost:[],rep:[]};
+  r.read=topo==='pb'?{node:1,v:4}:{node:2,v:100+L<=150?4:5};
+  if(topo==='pp'){
+    const base=100+L<=200?4:5;r.c={node:2,from:base,v:base-1};
+    r.rep.push({t:100,a:1,ok:100+L<=300});if(!(100+L<=300))r.lost.push('A');
+    r.rep.push({t:200,a:2,ok:true,toDead:200+L>300});
+    r.final=base-1}
+  else{
+    r.c={node:1,from:4,v:3};let v=5;
+    [[100,'A'],[200,'C']].forEach(([t,w])=>{const ok=t+L<=300;r.rep.push({t,a:1,ok});if(ok)v--;else r.lost.push(w)});
+    r.final=v}
+  return r}
+function draw(){
+  const li=+$('#f-l').value,M=MS[+$('#f-m').value],sync=$('#f-sync').checked;
+  $('#f-lv').textContent=sync?'none, synchronous':LS[li]+' ms';$('#f-mv').textContent=M+' min';$('#f-l').disabled=sync;$('#f-m').disabled=topo==='pp';
+  const r=run(),L=r.L,R=ROLE[topo];
+  let s='<defs><marker id="f-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--blue)"/></marker><marker id="f-ax" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--red)"/></marker></defs>';
+  s+=T(14,Y1+4,'Node 1','font:600 12px var(--fm);fill:var(--ink)')+T(14,Y1+20,R[0],'font:11px var(--fm);fill:var(--muted)')+T(14,Y2+4,'Node 2','font:600 12px var(--fm);fill:var(--ink)')+T(14,Y2+20,R[1],'font:11px var(--fm);fill:var(--muted)');
+  s+='<line x1="'+X(0)+'" y1="'+Y1+'" x2="'+X(300)+'" y2="'+Y1+'" stroke="var(--ink)" stroke-width="2"/><line x1="'+X(300)+'" y1="'+Y1+'" x2="'+X(400)+'" y2="'+Y1+'" stroke="var(--red)" stroke-width="2" stroke-dasharray="5 4"/>';
+  s+='<line x1="'+X(0)+'" y1="'+Y2+'" x2="'+X(400)+'" y2="'+Y2+'" stroke="var(--ink)" stroke-width="2"/>';
+  for(let t=0;t<=400;t+=50)s+='<line x1="'+X(t)+'" y1="232" x2="'+X(t)+'" y2="237" stroke="var(--rule-strong)"/>'+T(X(t),252,t+' ms','font:11px var(--fm);fill:var(--muted)','middle');
+  s+='<line x1="'+X(0)+'" y1="232" x2="'+X(400)+'" y2="232" stroke="var(--rule-strong)"/>';
+  r.rep.forEach(p=>{const y0=p.a===1?Y1:Y2,y1=p.a===1?Y2:Y1;
+    if(p.ok&&!p.toDead){const t1=p.t+L;s+='<line x1="'+X(p.t)+'" y1="'+(y0+(p.a===1?8:-8))+'" x2="'+(X(t1)+(L===0?0:0))+'" y2="'+(y1+(p.a===1?-8:8))+'" stroke="var(--blue)" stroke-width="1.5" marker-end="url(#f-ar)"/>'}
+    else{const yS=y0+(p.a===1?8:-8);let tx,yy,lab;
+      if(p.toDead){tx=Math.min(p.t+L,400);yy=y1+8;lab='node 1 is down'}else{tx=300;yy=yS+(y1-yS)*((300-p.t)/L);lab='lost in the crash'}
+      s+='<line x1="'+X(p.t)+'" y1="'+yS+'" x2="'+X(tx)+'" y2="'+yy.toFixed(1)+'" stroke="var(--red)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-ax)"/>'+T(X(tx)+6,(yy+(p.toDead?16:4)).toFixed(1),lab,'font:11px var(--fm);fill:var(--red)')}});
+  const dot=(t,y,c,lab,up)=>'<circle cx="'+X(t)+'" cy="'+y+'" r="6" fill="'+c+'" stroke="#fff" stroke-width="1.5"/>'+T(X(t),up?y-14:y+24,lab,'font:600 11px var(--fm);fill:var(--ink);paint-order:stroke;stroke:#fff;stroke-width:3px','middle');
+  s+=dot(100,Y1,'var(--blue)','A buys: 4',true);
+  s+=dot(150,r.read.node===1?Y1:Y2,r.read.v===4?'var(--green-deep)':'var(--red)','B reads '+r.read.v,r.read.node===1?true:false);
+  s+=dot(200,r.c.node===1?Y1:Y2,r.c.v===3?'var(--blue)':'var(--red)','C buys: '+r.c.v,r.c.node===1);
+  s+=T(X(300),Y1+5,'✕','font:700 20px var(--fm);fill:var(--red)','middle')+T(X(300),Y1-14,'crash','font:600 11px var(--fm);fill:var(--red)','middle');
+  s+=T(X(400)+8,Y2+4,'= '+r.final,'font:700 14px var(--fm);fill:'+(r.final===3?'var(--green-deep)':'var(--red)'));
+  $('#f-svg').innerHTML=s;
+  const stale=r.read.v!==4,wd=topo==='pp'?'seconds':M+' min',rd=topo==='pb'?M+' min':'seconds';
+  $('#f-kv').innerHTML='<div><b>'+r.read.v+'</b><span>stock B saw'+(stale?' (stale)':'')+'</span></div><div><b>'+r.final+'</b><span>stock on node 2 after the crash</span></div><div><b>'+r.lost.length+'</b><span>confirmed sales lost</span></div><div><b>'+wd+'</b><span>writes down</span></div><div><b>'+rd+'</b><span>reads down</span></div>';
+  const st=$('#f-st');st.className='st '+(r.final!==3?'bad':stale?'wait':'ok');st.textContent=r.final!==3?'stock is wrong':stale?'stale read':'consistent';
+  let t='';
+  t+=topo==='pb'?'B reads from the primary and sees 4. ':(stale?'B reads from node 2, where A\'s sale hasn\'t arrived yet, and sees 5 instead of 4. ':'B reads from node 2, which already has A\'s sale, and sees 4. ');
+  if(topo==='pp'){t+=r.c.from===5?'C is routed to node 2, which still says 5, so it writes 4. Both nodes wrote 4 for two different sales, and whichever write is applied last wins: one sale vanishes from the stock count. ':'C is routed to node 2, which already has A\'s sale, and writes 3. ';
+    if(r.lost.length)t+='A\'s sale hadn\'t reached node 2 when node 1 crashed. ';
+    t+='Node 2 keeps taking reads and writes; clients of node 1 retry against it within seconds.'}
+  else{
+    t+=r.lost.length?'When node 1 crashes at 300 ms, '+(r.lost.length===2?'neither sale has':'the sale by customer '+r.lost[0]+' hasn\'t')+' reached node 2. '+(r.lost.length===2?'Both customers were told their sales went through':'That customer was told the sale went through')+', but node 2 shows '+r.final+'. ':(sync?'Every sale was on node 2 before it was confirmed, so node 2 shows 3 after the crash. Each sale waited for one extra round trip to node 2. ':'Both sales reached node 2 before the crash, so it shows 3. ');
+    t+=topo==='pb'?'The backup took no traffic, so reads and writes are down until someone switches to it, '+M+' minutes here.':'The secondary keeps serving reads, but writes are down until it is promoted, '+M+' minutes here.'}
+  $('#f-txt').textContent=t}
+$$('[data-ft]').forEach(bt=>bt.addEventListener('click',()=>{topo=bt.dataset.ft;press('[data-ft]',bt);draw()}));
+['#f-l','#f-m'].forEach(q=>$(q).addEventListener('input',draw));$('#f-sync').addEventListener('change',draw);
+draw();
+}
+
+/* HTTPS is covered on its own page */
+
+/* diagram as code */
+{
+const HEAD='from diagrams import Cluster, Diagram\nfrom diagrams.onprem.client import Users\nfrom diagrams.aws.network import ELB\nfrom diagrams.aws.compute import EC2\nfrom diagrams.aws.database import RDS\n\n';
+const EX={pb:HEAD+'with Diagram("Product Inventory, primary-backup"):\n    users = Users("users")\n    lb = ELB("lb")\n    app = [EC2("app 1"), EC2("app 2")]\n    with Cluster("Inventory DB"):\n        primary = RDS("primary")\n        backup = RDS("backup")\n    users >> lb >> app >> primary\n    primary >> backup\n',
+ps:HEAD+'with Diagram("Product Inventory, primary-secondary"):\n    users = Users("users")\n    lb = ELB("lb")\n    app = [EC2("app 1"), EC2("app 2")]\n    reports = EC2("reports")\n    with Cluster("Inventory DB"):\n        primary = RDS("primary")\n        secondary = RDS("secondary")\n    users >> lb >> app >> primary\n    primary >> secondary\n    reports >> secondary\n',
+pp:HEAD+'with Diagram("Product Inventory, primary-primary"):\n    users = Users("users")\n    lb = ELB("lb")\n    app = [EC2("app 1"), EC2("app 2")]\n    with Cluster("Inventory DB"):\n        p1 = RDS("primary 1")\n        p2 = RDS("primary 2")\n    users >> lb >> app\n    app >> p1\n    app >> p2\n    p1 - p2\n'};
+function parse(src){
+  const nodes=[],vars={},edges=[],cl=[],stack=[];let err=null;
+  src.split('\n').forEach((raw,i)=>{if(err)return;const line=raw.replace(/#.*$/,''),tx=line.trim();if(!tx)return;const ind=line.length-line.trimStart().length;
+    while(stack.length&&stack[stack.length-1].ind>=ind)stack.pop();
+    let m;
+    if(m=tx.match(/^with\s+Cluster\(\s*"([^"]*)"\s*\)\s*:$/)){const c={name:m[1],ind,members:[]};cl.push(c);stack.push(c);return}
+    if(/^(from|import)\b/.test(tx)||/^with\s+Diagram\b/.test(tx))return;
+    if(m=tx.match(/^(\w+)\s*=\s*(.+)$/)){const items=[...m[2].matchAll(/(\w+)\(\s*"([^"]*)"\s*\)/g)];if(!items.length){err='Line '+(i+1)+': expected something like RDS("name")';return}
+      vars[m[1]]=items.map(it=>{nodes.push({kind:it[1],label:it[2]});const k=nodes.length-1;stack.forEach(c=>c.members.push(k));return k});return}
+    const parts=tx.split(/\s*(>>|<<|-)\s*/);if(parts.length<3){err='Line '+(i+1)+': expected a connection such as a >> b';return}
+    const res=p=>{const ids=p.replace(/^\[|\]$/g,'').split(',').map(x=>x.trim()).filter(Boolean);let out=[];for(const id of ids){if(!vars[id]){err='Line '+(i+1)+': "'+id+'" is not defined';return null}out=out.concat(vars[id])}return out};
+    let left=res(parts[0]);for(let j=1;j<parts.length&&!err;j+=2){const right=res(parts[j+1]);if(!right||!left)return;left.forEach(a=>right.forEach(b=>edges.push({a,b,op:parts[j]})));left=right}});
+  return {nodes,edges,cl,err}}
+function draw(){
+  const g=parse($('#d-src').value),st=$('#d-st');
+  if(g.err||!g.nodes.length){st.className='st bad';st.textContent='cannot draw';$('#d-txt').textContent=g.err||'Declare at least one node, such as db = RDS("inventory").';return}
+  const N=g.nodes.length,rank=new Array(N).fill(0);
+  for(let it=0;it<N;it++)g.edges.forEach(e=>{const f=e.op==='<<'?e.b:e.a,t=e.op==='<<'?e.a:e.b;if(rank[t]<rank[f]+1&&rank[f]+1<N)rank[t]=rank[f]+1});
+  const mr=Math.max(...rank),cols={};rank.forEach((r,i)=>(cols[r]=cols[r]||[]).push(i));
+  const W=900,H=300,cw=mr?(W-160)/mr:0,NW=Math.min(130,cw?cw-40:130),HW=NW/2,CH=Math.floor((NW-8)/7.2),P=[];
+  Object.entries(cols).forEach(([r,ids])=>ids.forEach((id,j)=>{P[id]={x:80+ +r*cw,y:H/2+(j-(ids.length-1)/2)*Math.min(80,(H-60)/ids.length)}}));
+  let s='<defs><marker id="d-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--blue)"/></marker></defs>';
+  g.cl.forEach(c=>{if(!c.members.length)return;const xs=c.members.map(k=>P[k].x),ys=c.members.map(k=>P[k].y);const x0=Math.min(...xs)-HW-8,x1=Math.max(...xs)+HW+8,y0=Math.min(...ys)-40,y1=Math.max(...ys)+30;
+    s+='<rect x="'+x0+'" y="'+y0+'" width="'+(x1-x0)+'" height="'+(y1-y0)+'" fill="rgba(16,24,235,.04)" stroke="var(--blue)" stroke-dasharray="5 4"/>'+T(x0+6,y0+12,esc(c.name),'font:10px var(--fm);fill:var(--blue)')});
+  g.edges.forEach(e=>{let A=P[e.a],Bp=P[e.b];if(e.op==='<<'){[A,Bp]=[Bp,A]}const dx=Bp.x-A.x,dy=Bp.y-A.y;let x1,y1,x2,y2;
+    if(Math.abs(dx)>1){x1=A.x+HW*Math.sign(dx);y1=A.y;x2=Bp.x-HW*Math.sign(dx);y2=Bp.y}else{x1=A.x;y1=A.y+20*Math.sign(dy||1);x2=Bp.x;y2=Bp.y-20*Math.sign(dy||1)}
+    s+='<line x1="'+x1.toFixed(1)+'" y1="'+y1.toFixed(1)+'" x2="'+x2.toFixed(1)+'" y2="'+y2.toFixed(1)+'" stroke="var(--blue)" stroke-width="1.4"'+(e.op==='-'?'':' marker-end="url(#d-ar)"')+'/>'});
+  g.nodes.forEach((n,i)=>{const p=P[i];s+='<rect x="'+(p.x-HW)+'" y="'+(p.y-20)+'" width="'+NW+'" height="40" fill="#fff" stroke="var(--ink)"/>'+T(p.x,p.y-5,esc(n.kind),'font:10px var(--fm);fill:var(--muted)','middle')+T(p.x,p.y+11,esc(n.label.length>CH?n.label.slice(0,CH-1)+'…':n.label),'font:600 12px var(--fm);fill:var(--ink)','middle')});
+  $('#d-svg').innerHTML=s;
+  st.className='st ok';st.textContent=N+' nodes, '+g.edges.length+' connections';
+  $('#d-txt').textContent='Drawn from '+N+' nodes and '+g.edges.length+' connections'+(g.cl.length?' in '+g.cl.length+' cluster'+(g.cl.length>1?'s':''):'')+'. A list such as app = [EC2("app 1"), EC2("app 2")] connects every item, so users >> lb >> app draws an arrow to each app server. Edit the code and the diagram redraws as you type.'}
+$('#d-src').value=EX.pb;$('#d-src').addEventListener('input',draw);
+$$('[data-dx]').forEach(bt=>bt.addEventListener('click',()=>{$('#d-src').value=EX[bt.dataset.dx];draw()}));
+draw();
+}
+
+/* git merge and rebase */
+{
+let state='start';
+const H={m1:'3f2a1c0',m2:'8b7e9d4',m3:'c41f2e7',t1:'5d9a0b3',t2:'e27c6f1',mg:'9a3d5e8',r1:'71b4c2a',r2:'b6e0d93'};
+const LOG={start:'$ git checkout tabby\n$ git log --oneline --graph --all\n* e27c6f1 (HEAD -> tabby) Add stripes\n* 5d9a0b3 Add tabby\n| * c41f2e7 (master) Fix footer\n| * 8b7e9d4 Update README\n|/\n* 3f2a1c0 Initial commit',
+merged:'$ git merge master\nMerge made by the \'ort\' strategy.\n$ git log --oneline --graph\n*   9a3d5e8 (HEAD -> tabby) Merge branch \'master\' into tabby\n|\\\n| * c41f2e7 (master) Fix footer\n| * 8b7e9d4 Update README\n* | e27c6f1 Add stripes\n* | 5d9a0b3 Add tabby\n|/\n* 3f2a1c0 Initial commit',
+rebased:'$ git rebase master\nSuccessfully rebased and updated refs/heads/tabby.\n$ git log --oneline --graph\n* b6e0d93 (HEAD -> tabby) Add stripes\n* 71b4c2a Add tabby\n* c41f2e7 (master) Fix footer\n* 8b7e9d4 Update README\n* 3f2a1c0 Initial commit'};
+const YM=60,YT=160;
+function c(x,y,h,col,faded){return '<circle cx="'+x+'" cy="'+y+'" r="13" fill="'+(faded?'#fff':col)+'" stroke="'+(faded?'#bbb':'var(--ink)')+'" stroke-dasharray="'+(faded?'3 3':'0')+'"/>'+T(x,y+30,h,'font:10px var(--fm);fill:'+(faded?'#aaa':'var(--muted)'),'middle')}
+function ln(x1,y1,x2,y2,faded){return '<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+(faded?'#ccc':'var(--ink)')+'" stroke-width="2"'+(faded?' stroke-dasharray="4 4"':'')+'/>'}
+function tag(x,y,t,head){return '<rect x="'+(x-34)+'" y="'+(y-32)+'" width="68" height="18" fill="'+(head?'var(--blue)':'var(--ink)')+'"/>'+T(x,y-19,t,'font:600 10px var(--fm);fill:#fff','middle')}
+function draw(){
+  let s='';const fd=state==='rebased';
+  s+=ln(60,YM,170,YM)+ln(170,YM,280,YM)+ln(60,YM,170,YT,fd)+ln(170,YT,280,YT,fd);
+  if(state==='merged')s+=ln(280,YT,400,YT)+ln(280,YM,400,YT);
+  if(state==='rebased')s+=ln(280,YM,400,YM)+ln(400,YM,510,YM);
+  s+=c(60,YM,H.m1,'#fff')+c(170,YM,H.m2,'#fff')+c(280,YM,H.m3,'#fff')+c(170,YT,H.t1,'var(--tint)',fd)+c(280,YT,H.t2,'var(--tint)',fd);
+  if(state==='merged')s+=c(400,YT,H.mg,'var(--green)')+tag(280,YM,'master')+tag(400,YT,'tabby',true);
+  else if(state==='rebased')s+=c(400,YM,H.r1,'var(--tint)')+c(510,YM,H.r2,'var(--tint)')+tag(280,YM,'master')+tag(510,YM,'tabby',true)+T(225,YT+52,'old commits, still in the reflog','font:10px var(--fm);fill:#aaa','middle');
+  else s+=tag(280,YM,'master')+tag(280,YT,'tabby',true);
+  $('#g-svg').innerHTML=s;$('#g-log').textContent=LOG[state];
+  const st=$('#g-st');st.className='st ok';st.textContent=state==='start'?'diverged':state==='merged'?'merged':'rebased';
+  $('#g-txt').textContent=state==='start'?'tabby started from 3f2a1c0. Since then master gained two commits and tabby gained two of its own. Merge or rebase brings master\'s changes into tabby.':state==='merged'?'git merge added one new commit, 9a3d5e8, with two parents: e27c6f1 from tabby and c41f2e7 from master. No existing commit changed, and the history shows where the branches met.':'git rebase replayed tabby\'s two changes on top of c41f2e7 as new commits, 71b4c2a and b6e0d93, with new IDs. The history is a straight line. The old commits are no longer on any branch, so anyone who had pulled them now has a different history.'}
+$('#g-merge').addEventListener('click',()=>{state='merged';draw()});
+$('#g-rebase').addEventListener('click',()=>{state='rebased';draw()});
+$('#g-reset').addEventListener('click',()=>{state='start';draw()});
+draw();
+}
+
+/* email delivery */
+Flow($('#f-mail'),{w:1100,h:430,minw:880,label:'How email is delivered: the sender pushes the email with a mail user agent over SMTP to the sender mail server, where the mail submission agent passes it to a mail transfer agent; MTAs relay it over SMTP to the receiver mail server, whose mail delivery agent stores it in the mailbox; the receiver pulls it with POP3 or IMAP',
+regions:[{x:90,y:280,w:380,h:110,t:'Sender mail server'},{x:680,y:200,w:400,h:215,t:'Receiver mail server'}],
+nodes:{snd:{x:70,y:45,k:'user',t:'Sender'},mua1:{x:70,y:195,w:120,k:'app',t:'MUA',s:'mail app'},msa:{x:190,y:345,w:120,t:'MSA'},mta1:{x:390,y:345,w:120,t:'MTA'},mta2:{x:590,y:345,w:120,t:'MTA',s:'relay'},
+mta3:{x:770,y:265,w:130,t:'MTA'},pop:{x:990,y:265,w:150,t:'POP3/IMAP\nserver'},mda:{x:770,y:365,w:130,t:'MDA'},mbx:{x:990,y:365,w:150,h:56,k:'db',t:'Mailbox'},
+mua2:{x:990,y:150,w:120,k:'app',t:'MUA',s:'mail app'},rcv:{x:990,y:40,k:'user',t:'Receiver'}},
+edges:{s1:{a:'snd',b:'mua1',t:'push',lx:24},s2:{a:'mua1',b:'msa',t:'SMTP',via:[[70,345]],bp:[128,345],lx:-26,ly:-30},s3:{a:'msa',b:'mta1',t:'SMTP',ly:-12},s4:{a:'mta1',b:'mta2',t:'SMTP',lx:8,ly:-12},s5:{a:'mta2',b:'mta3',t:'SMTP',lx:-20,ly:-10},
+s6:{a:'mta3',b:'mda',t:'SMTP',lx:26},s7:{a:'mda',b:'mbx',t:'store',ly:-12},s8:{a:'mbx',b:'pop'},s9:{a:'pop',b:'mua2',t:'POP3/IMAP',lx:46},s10:{a:'mua2',b:'rcv',t:'pull',lx:20}},
+steps:[{e:['s1','s2'],n:['mua1','msa'],t:'Into the sender\'s mail server',d:'Instead of dropping a postcard in a mailbox, the sender pushes the email from a mail user agent, such as Outlook or Gmail, to the sender\'s mail server over SMTP. Its mail submission agent accepts it.',p:'SMTP'},
+{e:['s3','s4'],n:['mta1','mta2'],t:'Relayed between servers',d:'Instead of post offices, mail transfer agents relay the email. They talk SMTP to each other.',p:'SMTP'},
+{e:['s5'],n:['mta3'],t:'Received',d:'The receiver\'s mail server takes the email in through its own MTA.',p:'SMTP'},
+{e:['s6','s7'],n:['mda','mbx'],t:'Stored in the mailbox',d:'The mail delivery agent stores the email in the receiver\'s mailbox, the way the destination post office fills a mailbox.',p:'store'},
+{e:['s8','s9','s10'],n:['pop','mua2','rcv'],t:'Pulled by the receiver',d:'The receiver\'s mail user agent retrieves the email from the server with POP3 or IMAP.',p:'IMAP'}]});
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'Product Inventory on AWS: an Application Load Balancer in two Availability Zones, EC2 app servers in an Auto Scaling group, an RDS for PostgreSQL primary with a synchronous Multi-AZ standby, an asynchronous read replica for reports, and carts in a DynamoDB global table across two Regions',az:'Product Inventory on Azure: Application Gateway v2, a Virtual Machine Scale Set across two zones, an Azure Database for PostgreSQL flexible server with a zone-redundant synchronous standby, an asynchronous read replica for reports, and carts in Cosmos DB with multi-region writes'},
+nodes:{shop:{x:60,y:230,k:'user',any:['Shoppers','web and app','the shoppers']},
+lb:{x:240,y:230,w:160,k:'svc',aws:['ALB','two AZs','an Application Load Balancer'],az:['Application Gateway','v2, zone-redundant','Application Gateway v2'],r:'Load balancer',n:'Health checks take a failed zone out of rotation.'},
+app:{x:470,y:230,w:200,h:64,k:'dark',aws:['EC2 Auto Scaling','app servers in 2 AZs','the app servers, EC2 instances in an Auto Scaling group across two Availability Zones'],az:['VM Scale Set','app servers in 2 zones','the app servers, a Virtual Machine Scale Set across two availability zones'],r:'App servers'},
+pri:{x:690,y:110,w:180,k:'db',aws:['RDS primary','PostgreSQL · AZ a','the RDS for PostgreSQL primary'],az:['PostgreSQL primary','flexible server · zone 1','the Azure Database for PostgreSQL flexible server primary'],r:'Stock: hot-cold',n:'Takes every stock write and read.'},
+sb:{x:970,y:110,w:180,k:'db',aws:['Multi-AZ standby','synchronous · AZ b','the Multi-AZ standby'],az:['HA standby','synchronous · zone 2','the zone-redundant standby'],r:'Standby',n:'Serves no reads; takes over automatically.'},
+rr:{x:970,y:265,w:180,k:'db',aws:['Read replica','asynchronous','an RDS read replica'],az:['Read replica','asynchronous','a read replica of the flexible server'],r:'Reports: hot-warm'},
+rp:{x:690,y:265,w:170,k:'svc',any:['Reports job','hourly sales','the reports job']},
+ct:{x:690,y:430,w:180,k:'db',aws:['DynamoDB','global table · Region 1','a DynamoDB global table'],az:['Cosmos DB','write region 1','Azure Cosmos DB with multi-region writes'],r:'Carts: hot-hot',n:'Concurrent updates: last writer wins.'},
+ct2:{x:970,y:430,w:180,k:'db',aws:['DynamoDB','replica · Region 2','the replica in Region 2'],az:['Cosmos DB','write region 2','the second write region'],r:'Second cart region'}},
+edges:{c1:{a:'shop',b:'lb',t:'HTTPS',ly:-14},c2:{a:'lb',b:'app'},c3:{a:'app',b:'pri',t:'stock',lx:-10,ly:-10},c4:{a:'pri',b:'sb',t:'sync',ly:-12},c5:{a:'pri',b:'rr',t:'async',lx:30,ly:-14},c6:{a:'rp',b:'rr',t:'read',ly:14},
+c7:{a:'app',b:'ct',t:'carts',lx:-14,ly:10},c8:{a:'ct',b:'ct2',t:'replicate',ly:-12,both:true}},
+steps:[{e:['c1','c2'],n:['lb','app'],t:'Shoppers reach two zones',d:'Requests go through {lb} to {app}. If one zone\'s servers fail their health checks, the load balancer sends everything to the other zone.',p:'GET'},
+{e:['c3','c4'],n:['pri','sb'],t:'Stock has one writer',d:'A sale decrements the stock on {pri}. The change reaches {sb} in the other zone synchronously, before the sale is confirmed. The standby serves no reads: this is primary-backup, hot-cold.',p:'stock −1'},
+{e:['c5','c6'],n:['rr','rp'],t:'Reports read a replica',d:'{rr} is updated asynchronously, and {rp} reads it. The reports never slow the primary down, and a few seconds of lag doesn\'t matter for a sales chart. This is primary-secondary, hot-warm.',p:'async'},
+{e:['c7','c8'],n:['ct','ct2'],t:'Carts in two regions',d:'Carts live in {ct}, and both regions take reads and writes. If a shopper changes the same cart in both at once, the last writer wins, which a cart can live with. This is primary-primary, hot-hot, used where a conflict is cheap.',p:'cart'},
+{e:['c4'],n:['sb'],t:{aws:'Zone a fails',az:'Zone 1 fails'},d:{aws:'Availability Zone a goes dark. The load balancer stops sending traffic to its servers, and RDS fails over to the standby by itself, pointing the database endpoint\'s DNS name at it. The app retries and reconnects. No confirmed sale is lost, because the standby had every write.',az:'Zone 1 goes dark. The load balancer stops sending traffic to its servers, and Azure fails over to the standby by itself, typically within 60 to 120 seconds. The app retries and reconnects to the same server name. No confirmed sale is lost, because the standby had every write.'},p:'failover'}],
+extra:[['Strong consistency across regions','DynamoDB multi-Region strong consistency','Cosmos DB strong consistency, with a single write region','Not needed for carts; it costs write latency.'],
+['Diagram as code','Diagrams, with nodes from diagrams.aws','Diagrams, with nodes from diagrams.azure','The architecture diagram lives in the repository next to the code.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

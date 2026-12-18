@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to design Google Docs</title>
+<meta name="description" content="The Episode 4 design of a collaborative editor, a lab that runs operational transformation on two concurrent edits, four deployment strategies step by step, and the editor on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.pane h3{margin:0 0 10px}
+.fld{display:block;margin:0 0 10px}
+.fld>span{display:block;font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 4px}
+.fld input,.fld select{width:100%;box-sizing:border-box}
+.fld input:disabled{opacity:.45}
+.row3{display:grid;grid-template-columns:120px 1fr;gap:10px}
+.tbl-wrap{overflow-x:auto;margin:8px 0 0}
+table.ot{width:100%;border-collapse:collapse;font-size:15px}
+table.ot th,table.ot td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+table.ot th{font:500 11px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+table.ot code{font:500 14px var(--fm);background:var(--tint);padding:1px 4px;display:inline-block;margin-top:4px}
+table.ot tr.same td{background:#EFFFF0}table.ot tr.diff td{background:#FFF0F0}
+pre.code.wrap{white-space:pre-wrap;font-size:12.5px;margin:12px 0 0}
+.dep{display:flex;flex-wrap:wrap;gap:16px;margin:4px 0 12px}
+.env{border:1.5px dashed var(--rule-strong);padding:10px 12px;min-width:240px;flex:1}
+.env.live{border-color:var(--blue);border-style:solid}
+.env>p{font:500 12px var(--fm);margin:0 0 8px;color:var(--ink)}.env>p span{color:var(--blue);margin-left:6px}
+.inst{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+.inst div{padding:8px;font:500 13px var(--fm);border:1.5px solid var(--rule-strong);background:#fff;text-align:center;transition:background .3s}
+.inst b{display:block;font-weight:700}
+.inst .v1{background:#FFE8A3;border-color:#b26b00}.inst .v2{background:#FFD0D0;border-color:var(--red)}
+.sim .tb:disabled{opacity:.45;cursor:not-allowed}
+</style>
+</head>
+<body data-root="../" data-post="google-docs">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Architecture case studies</span><span>/</span><span>60</span></nav>
+<h1>How to design Google Docs</h1>
+<p class="lead">Episode 4 of the newsletter sketches a collaborative editor in five steps: clients, a WebSocket server, a message queue, a file operation server that resolves conflicts, and three kinds of storage. The hard part is two people typing in the same place at the same moment. This page animates the design, lets you run operational transformation on two concurrent edits and watch it keep both copies identical, and builds the editor on AWS and Azure. The same issue covered four deployment strategies and a software architecture trends report, both summarized further down.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Concurrent editing lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-design-google-docs-episode">Original post · Apr 23, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="design"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The design</p>
+<h2 id="five" data-toc="Five steps">Five steps from keystroke to storage</h2>
+<ol>
+<li>Clients send document editing operations to the WebSocket server. An operation is a small change such as "insert <code>a</code> at position 14", not the whole document.</li>
+<li>The WebSocket server handles the real-time communication. The connection stays open both ways, so other people's edits can be pushed to each client as they happen.</li>
+<li>Document operations are persisted in the message queue.</li>
+<li>The file operation server consumes the operations produced by clients and generates transformed operations using collaboration algorithms. The post's diagram also gives it a cache.</li>
+<li>Three types of data are stored: file metadata, file content and operations.</li>
+</ol>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Why each part is there</p>
+<h2 id="why" data-toc="Why each part">Why each part is there</h2>
+<ul>
+<li><b>WebSockets</b> because the server must push edits to clients without being asked. Plain request and response would mean polling.</li>
+<li><b>A queue</b> because operations must not be lost while the file operation server is busy or restarting, and the operations for one document must be handled in a single order.</li>
+<li><b>A separate file operation server</b> because conflict resolution needs the document's current state and history, which a connection server shouldn't carry.</li>
+<li><b>An operations log</b> next to the content, so any version can be rebuilt, a client that reconnects can catch up, and the revision history works.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec soft" id="conflicts"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The hard part</p>
+<h2 id="algos" data-toc="Conflict resolution">Real-time conflict resolution</h2>
+<p class="lead">Two people edit the same document at the same moment. Each applies their own change at once, so typing feels instant, and only then hears about the other's change. Applied naively, the second change lands in the wrong place. The post names three families of algorithms.</p>
+<div class="cols3">
+<div class="card"><h3>Operational transformation (OT)</h3><p>When an operation arrives that was made without knowing about another one, it is transformed against it first: shift its position past text that was inserted earlier, drop it if the character it deletes is already gone. A central server usually fixes one order. The post notes that Google Docs uses OT, according to its Wikipedia page.</p></div>
+<div class="card"><h3>Differential synchronization (DS)</h3><p>Instead of sending operations, each side keeps a shadow copy of the text it last shared, computes a diff against it, and sends the diff. The receiver applies it with a patch that tolerates small differences. The cycle repeats continuously.</p></div>
+<div class="card"><h3>Conflict-free replicated data type (CRDT)</h3><p>Every character gets a unique, ordered ID, so an insert says "after character X" rather than "at position 14". Replicas can apply operations in any order and still converge, with no central transformer. The post calls it an active area of research; libraries such as Yjs and Automerge use it.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="ot" data-toc="Concurrent editing lab">Concurrent editing lab</h2>
+<p class="lead">Both clients start from the same text and make one edit each, at the same time. Each applies its own edit first, then receives the other's. Without transformation the two copies can end up different. With it, the file operation server shifts or drops the later edit so that both copies match.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Two clients, one document</span><span id="g-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Examples"><span class="muted">Try</span><button type="button" class="tb" data-ex="same">Both insert at one spot</button><button type="button" class="tb" data-ex="insdel">Insert before a delete</button><button type="button" class="tb" data-ex="deldel">Both delete one letter</button><button type="button" class="tb" data-ex="far">Far apart</button></div>
+<label class="fld"><span>Document at version 7</span><input type="text" id="g-doc" value="The cat sat." spellcheck="false"></label>
+<div class="cols">
+<div class="pane"><h3>Client 1</h3>
+<div class="row3"><label class="fld"><span>Edit</span><select id="g-t1"><option value="ins">insert</option><option value="del">delete</option></select></label><label class="fld"><span>Text</span><input type="text" id="g-x1" value="black " spellcheck="false"></label></div>
+<label class="rng">Position <b id="g-p1v"></b><input type="range" id="g-p1" min="0" max="12" value="4"></label>
+</div>
+<div class="pane"><h3>Client 2</h3>
+<div class="row3"><label class="fld"><span>Edit</span><select id="g-t2"><option value="ins">insert</option><option value="del" selected>delete</option></select></label><label class="fld"><span>Text</span><input type="text" id="g-x2" value="" spellcheck="false"></label></div>
+<label class="rng">Position <b id="g-p2v"></b><input type="range" id="g-p2" min="0" max="12" value="4"></label>
+</div>
+</div>
+<div class="ctl" role="group" aria-label="Arrival order"><span class="muted">Reaches the queue first</span><button type="button" class="tb" data-first="1" aria-pressed="true">Client 1</button><button type="button" class="tb" data-first="2" aria-pressed="false">Client 2</button></div>
+<div class="tbl-wrap"><table class="ot" id="g-tab"></table></div>
+<pre class="code wrap" id="g-log"></pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="deploy"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="deploy-h" data-toc="How to deploy services">How to deploy services</h2>
+<p class="lead">Deploying or upgrading services is risky. The issue's first item compares four common ways to reduce that risk. Step through each one as the post's diagram draws it.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Deployment stepper</span><span id="d-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Strategy"><button type="button" class="tb" data-dep="multi" aria-pressed="false">Multi-service</button><button type="button" class="tb" data-dep="bg" aria-pressed="false">Blue-green</button><button type="button" class="tb" data-dep="canary" aria-pressed="true">Canary</button><button type="button" class="tb" data-dep="ab" aria-pressed="false">A/B test</button><span class="gap"></span><button type="button" class="tb" id="d-back">Back</button><button type="button" class="tb pri" id="d-next">Next stage</button></div>
+<div id="d-view" class="dep"></div>
+<p id="d-text"></p>
+</div>
+</div>
+<table class="stack">
+<thead><tr><th>Strategy</th><th>What the post says works</th><th>What the post says is hard</th></tr></thead>
+<tbody>
+<tr><td><b>Multi-service</b></td><td>New changes go to several services at once. Easy to implement.</td><td>Dependencies are hard to manage and test, and it is hard to roll back safely.</td></tr>
+<tr><td><b>Blue-green</b></td><td>Two identical environments; traffic switches to staging once it is tested. Rollback is simple.</td><td>Two production-quality environments can be expensive.</td></tr>
+<tr><td><b>Canary</b></td><td>Upgrades a subset of users at a time. Cheaper than blue-green, and easy to roll back.</td><td>No staging, so testing happens in production, and the canary must be watched while more users move over.</td></tr>
+<tr><td><b>A/B test</b></td><td>Several versions run in production, each an experiment for a subset of users. A cheap way to test features.</td><td>The rollout needs control so features don't reach users by accident.</td></tr>
+</tbody>
+</table>
+<p>For how Amazon combines one-box stages, waves, bake times and automatic rollback, see <a href="amazon-builders-library.html">How does Amazon build and operate software?</a></p>
+</div></section>
+
+<section class="sec" id="trends"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="trends-h" data-toc="Architecture trends, 2022">Software architecture trends, April 2022</h2>
+<p>The issue recommends InfoQ's <a href="https://www.infoq.com/articles/architecture-trends-2022/">Software Architecture and Design Trends Report</a> (April 2022) and quotes its key takeaways. In short:</p>
+<ul>
+<li><b>Data plus architecture.</b> Architecture increasingly takes data into account: data quality, data pipelines, and traceability of how data shaped decisions and AI models.</li>
+<li><b>Data quality like code quality.</b> Catching bad data early matters as much as catching bugs early.</li>
+<li><b>Architecture is everyone's job.</b> It doesn't belong only to people with "architect" in their title; architects should help every engineer take part.</li>
+<li><b>Written decisions.</b> Remote and hybrid work increased asynchronous communication, for example Architecture Decision Records (ADRs).</li>
+<li><b>New feedback loops.</b> Architects working across time zones are learning from distributed work how to design better distributed systems.</li>
+</ul>
+<p class="muted">The issue also announced a giveaway of signed copies of the System Design Interview book, Volume 2. That item is promotional and is left out here.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The post's questions</p>
+<h2 id="over" data-toc="Over to you">Over to you</h2>
+<p>The issue asks three things: which deployment strategy you have used and what deployment-related outages you have seen; what issues you have hit in Google Docs and what might cause them; and what trends you see in software development.</p>
+<p>For the Google Docs question, the design above suggests where to look. A lost WebSocket connection shows up as "trying to reconnect" and edits that appear late. A client that falls far behind must fetch many operations or a fresh copy on reconnect. And very large documents make every transformation and snapshot slower.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Tariq's team builds a shared lesson-plan editor for a group of schools. Teachers edit the same plan at once, often during the same staff meeting. The build follows the post's five steps.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>One document, one ordered stream.</b> The document ID is the partition key, so all operations for one plan land in the same shard or partition, in order, and one consumer transforms them.</li>
+<li><b>Versions catch races.</b> Each operation is written with the next version number and a condition that the number isn't taken yet. A failed write means another operation got there first, so the server transforms again.</li>
+<li><b>Snapshots keep loading fast.</b> Rebuilding a plan from thousands of operations is slow, so the server writes the full text every few hundred operations and keeps only newer operations hot.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "design Google Docs".</p></div>
+<ol class="steps">
+<li><p>Send operations, not documents, over WebSockets.</p></li>
+<li><p>Queue operations; keep one order per document.</p></li>
+<li><p>Resolve conflicts with OT (central order) or CRDTs (no center).</p></li>
+<li><p>Store metadata, content snapshots and the operations log.</p></li>
+<li><p>Version every operation so reconnecting clients can catch up.</p></li>
+<li><p>Cache busy documents near the transformer.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why do clients send operations instead of the whole document?</summary><div><p>Operations are small and can be transformed and merged. Sending whole documents would overwrite other people's changes.</p></div></details>
+<details class="qa"><summary>Two people insert text at the same position at the same time. What does OT do?</summary><div><p>The server keeps the first one as is and shifts the second past it, using a fixed tie-break so both clients end with the same text.</p></div></details>
+<details class="qa"><summary>Both delete the same letter. What happens to the second delete?</summary><div><p>It becomes a no-op. Applied raw, it would delete the next letter instead.</p></div></details>
+<details class="qa"><summary>How does a CRDT avoid the need for a central transformer?</summary><div><p>Positions are unique character IDs rather than offsets, so operations commute and every replica converges no matter the order.</p></div></details>
+<details class="qa"><summary>What are the three kinds of stored data in the post?</summary><div><p>File metadata, file content and operations.</p></div></details>
+<details class="qa"><summary>Which deployment strategy needs two production-quality environments?</summary><div><p>Blue-green. It makes rollback simple but can be expensive.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-design-google-docs-episode">“How to design Google Docs (Episode 4)”</a> (Apr 23, 2022) by Alex Xu, ByteByteGo newsletter, including its items “How to deploy services” and the summary of InfoQ’s <a href="https://www.infoq.com/articles/architecture-trends-2022/">Software Architecture and Design Trends Report, April 2022</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's Google Docs design */
+Flow($('#f-main'),{w:1000,h:610,minw:820,label:'Clients, WebSocket server, message queue, file operation server with a cache, and three stores',
+regions:[{x:120,y:30,w:760,h:90,t:''},{x:120,y:480,w:760,h:115,t:''}],
+nodes:{c1:{x:250,y:75,w:150,k:'app',t:'Client'},c2:{x:500,y:75,w:150,k:'app',t:'Client'},c3:{x:750,y:75,w:150,k:'app',t:'Client'},
+ws:{x:500,y:185,w:200,t:'WebSocket server',s:'several instances'},mq:{x:500,y:290,w:200,k:'queue',t:'Message queue'},
+fos:{x:500,y:395,w:220,k:'dark',t:'File operation server',s:'collaboration algorithm'},cache:{x:200,y:395,w:140,k:'db',h:56,t:'Cache'},
+meta:{x:250,y:535,w:150,k:'db',t:'File metadata'},cont:{x:500,y:535,w:150,k:'db',t:'File content'},ops:{x:750,y:535,w:150,k:'db',t:'Operations'}},
+edges:{k1:{a:'c1',b:'ws'},k2:{a:'c2',b:'ws',t:'1',lx:12},k3:{a:'c3',b:'ws'},wm:{a:'ws',b:'mq',t:'2',lx:12},mf:{a:'mq',b:'fos',t:'3',lx:12},
+fc:{a:'fos',b:'cache',t:'4',ly:-12},fm:{a:'fos',b:'meta'},fx:{a:'fos',b:'cont',t:'5',lx:12},fo:{a:'fos',b:'ops'}},
+notes:[{x:880,y:395,t:'OT · DS · CRDT',a:'end',c:'m'}],
+steps:[{e:['k1','k3'],t:'1 · Clients send operations',d:'Two people type in the same document. Each client applies its own change at once and sends it to the WebSocket server as an operation, such as insert "a" at position 14.',p:'op'},
+{e:['-k2'],t:'2 · Real-time communication',d:'The WebSocket server holds an open, two-way connection to every client. That is how other people\'s changes can be pushed back without the client asking.',p:'push'},
+{e:['wm'],t:'3 · Persisted in the message queue',d:'Operations go into the message queue, so none is lost while the next stage is busy, and operations for one document stay in order.',p:'op'},
+{e:['mf','fc'],t:'4 · Transformed',d:'The file operation server consumes the operations and generates transformed operations with a collaboration algorithm. The current state of busy documents sits in the cache.',p:'transform'},
+{e:['fm','fx','fo'],t:'5 · Three kinds of data',d:'File metadata (title, owner, sharing), file content, and the log of operations are stored separately.',p:'save'},
+{e:['-mf','-wm','-k1','-k2','-k3'],t:'Back to every client',d:'The transformed operation goes back through the WebSocket server to everyone with the document open, and each copy ends up the same.',p:'op′'}],
+cap:'An original drawing of the design in the post. Numbers follow the post\'s diagram.'});
+
+/* concurrent editing lab: operational transformation */
+const OT=(()=>{
+  const apply=(s,o)=>o.k==='ins'?s.slice(0,o.p)+o.t+s.slice(o.p):o.k==='del'?s.slice(0,o.p)+s.slice(o.p+1):s;
+  /* a transformed against b, where b is already applied; aWins breaks a tie between two inserts */
+  function T(a,b,aWins){if(a.k==='noop'||b.k==='noop')return{...a};
+    if(a.k==='ins'&&b.k==='ins')return(a.p<b.p||(a.p===b.p&&aWins))?{...a}:{...a,p:a.p+b.t.length};
+    if(a.k==='ins'&&b.k==='del')return a.p<=b.p?{...a}:{...a,p:a.p-1};
+    if(a.k==='del'&&b.k==='ins')return a.p<b.p?{...a}:{...a,p:a.p+b.t.length};
+    if(a.p<b.p)return{...a};if(a.p>b.p)return{...a,p:a.p-1};return{k:'noop',p:a.p}}
+  return{apply,T}})();
+window.OT=OT;
+{
+const EX={same:['The cat sat.',['ins','black ',4],['ins','fat ',4]],insdel:['The cat sat.',['ins','black ',4],['del','',4]],deldel:['The cat sat.',['del','',5],['del','',5]],far:['The cat sat.',['ins','black ',4],['ins',' down',11]]};
+let first=1;
+const show=s=>`<code>${esc(s).replace(/ /g,'·')}</code>`;
+function desc(o,s){return o.k==='ins'?`insert “${esc(o.t)}” at ${o.p}`:o.k==='del'?`delete “${esc(s[o.p]??'')}” at ${o.p}`:'nothing (no-op)'}
+function read(i,doc){const k=$('#g-t'+i).value,r=$('#g-p'+i),max=k==='ins'?doc.length:Math.max(0,doc.length-1);r.max=max;if(+r.value>max)r.value=max;
+  $('#g-x'+i).disabled=k!=='ins';$('#g-p'+i+'v').textContent=r.value;return{k:doc.length||k==='ins'?k:'noop',t:$('#g-x'+i).value||'x',p:+r.value}}
+function run(){const doc=$('#g-doc').value,o1=read(1,doc),o2=read(2,doc);
+  const a1=OT.apply(doc,o1),a2=OT.apply(doc,o2);
+  const raw1=OT.apply(a1,o2),raw2=OT.apply(a2,o1);
+  const w1=first===1,o2p=OT.T(o2,o1,!w1),o1p=OT.T(o1,o2,w1);
+  const ot1=OT.apply(a1,o2p),ot2=OT.apply(a2,o1p);
+  const rows=[['Starts with',show(doc),show(doc)],['Applies its own edit',`${desc(o1,doc)}<br>${show(a1)}`,`${desc(o2,doc)}<br>${show(a2)}`],
+    ['Receives the other edit as it was made',`${desc(o2,a1)}<br>${show(raw1)}`,`${desc(o1,a2)}<br>${show(raw2)}`],
+    ['Receives the other edit, transformed',`${desc(o2p,a1)}<br>${show(ot1)}`,`${desc(o1p,a2)}<br>${show(ot2)}`]];
+  $('#g-tab').innerHTML=`<thead><tr><th></th><th>Client 1</th><th>Client 2</th></tr></thead><tbody>${rows.map((r,i)=>`<tr${i===2?` class="${raw1===raw2&&raw1===ot1?'same':'diff'}"`:i===3?` class="${ot1===ot2?'same':'diff'}"`:''}><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</tbody>`;
+  B.stack();
+  const st=$('#g-st');
+  if(raw1!==raw2&&ot1===ot2){st.className='st ok';st.textContent='Without OT: different copies · with OT: identical'}
+  else if(raw1!==ot1&&ot1===ot2){st.className='st ok';st.textContent='Without OT: same copies, wrong text · with OT: what both meant'}
+  else if(ot1===ot2){st.className='st ok';st.textContent='Identical either way: these edits don\'t interfere'}
+  else{st.className='st bad';st.textContent='Copies differ'}
+  const f=w1?o1:o2,s=w1?o2:o1,sp=w1?o2p:o1p,fn=w1?1:2,sn=w1?2:1;
+  $('#g-log').textContent=`File operation server\nqueue: Client ${fn}'s edit, then Client ${sn}'s, both made on version 7\nv8 = Client ${fn}: ${desc(f,doc).replace(/“|”/g,'"')}  (stored as is)\nClient ${sn}'s edit was made without seeing v8, so it is transformed against it:\n     ${desc(s,doc).replace(/“|”/g,'"')}  →  ${desc(sp,OT.apply(doc,f)).replace(/“|”/g,'"')}\nv9 = Client ${sn}: transformed edit\nsends v8 to Client ${sn} (transformed against its own edit) and v9 to Client ${fn}`}
+function load(k){const [d,a,b]=EX[k];$('#g-doc').value=d;[[1,a],[2,b]].forEach(([i,o])=>{$('#g-t'+i).value=o[0];$('#g-x'+i).value=o[1];$('#g-p'+i).max=d.length;$('#g-p'+i).value=o[2]});run()}
+$$('[data-ex]').forEach(b=>b.addEventListener('click',()=>load(b.dataset.ex)));
+$$('[data-first]').forEach(b=>b.addEventListener('click',()=>{first=+b.dataset.first;$$('[data-first]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run()}));
+['#g-doc','#g-t1','#g-t2','#g-x1','#g-x2','#g-p1','#g-p2'].forEach(s=>$(s).addEventListener('input',run));
+['#g-t1','#g-t2'].forEach(s=>$(s).addEventListener('change',run));
+load('insdel');
+}
+
+/* deployment stepper */
+{
+const V={'1.0':'v0','1.1':'v1','1.2':'v2','1.3':'v1','2.0':'v0','2.1':'v1','3.1':'v0','3.1.1':'v1'};
+const D={
+multi:{n:'Multi-service',stages:[{g:[['Production',[['A','1.0'],['B','1.2'],['C','2.0'],['D','3.1']],1]],t:'Four services run their current versions.'},
+ {g:[['Production',[['A','1.1'],['B','1.3'],['C','2.1'],['D','3.1.1']],1]],t:'All four are upgraded at the same time. Easy to do, but the new versions\' dependencies on each other are hard to manage and test, and rolling back safely is hard.'}]},
+bg:{n:'Blue-green',stages:[{g:[['Staging (blue)',[['A','1.1'],['B','1.1']],0],['Production (green)',[['C','1.0'],['D','1.0']],1]],t:'Two identical environments. Staging (blue) is one version ahead and is being tested; production (green) takes all user traffic.'},
+ {g:[['Production (blue)',[['A','1.1'],['B','1.1']],1],['Staging (green)',[['C','1.0'],['D','1.0']],0]],t:'Testing is done, so user traffic switches to blue, which becomes production. Rollback is a switch back to green, but paying for two production-quality environments can be expensive.'}]},
+canary:{n:'Canary',stages:[{g:[['Service A',[['A','1.0'],['A','1.0'],['A','1.0'],['A','1.0']],1]],t:'Four instances run V1.0.'},
+ {g:[['Service A',[['A','1.1'],['A','1.0'],['A','1.1'],['A','1.0']],1]],t:'Some instances move to V1.1, so a subset of users gets it. There is no staging, so this is the test, in production, and the canary must be watched.'},
+ {g:[['Service A',[['A','1.1'],['A','1.1'],['A','1.1'],['A','1.1']],1]],t:'Verified, so the rest move over. Cheaper than blue-green, and rollback only touches the upgraded instances.'}]},
+ab:{n:'A/B test',stages:[{g:[['Service A',[['A','1.0'],['A','1.0'],['A','1.0'],['A','1.0']],1]],t:'Four instances run V1.0.'},
+ {g:[['Service A',[['A','1.1'],['A','1.2'],['A','1.1'],['A','1.0']],1]],t:'Different versions run side by side as experiments: V1.1 for 50% of users, V1.2 for 25%, the rest stay on V1.0. A cheap way to test features in production, as long as the rollout is controlled so no feature reaches users by accident.'}]}};
+let dep='canary',stg=0;
+function draw(){const S=D[dep],s=S.stages[stg];
+  $('#d-view').innerHTML=s.g.map(([name,ins,live])=>`<div class="env${live?' live':''}"><p>${esc(name)}${live?' <span>serves users</span>':''}</p><div class="inst">${ins.map(([n,v])=>`<div class="${V[v]||'v0'}">Service ${n}<b>V${v}</b></div>`).join('')}</div></div>`).join('');
+  $('#d-text').textContent=s.t;$('#d-st').textContent=`${S.n} · stage ${stg+1} of ${S.stages.length}`;
+  $('#d-next').disabled=stg>=S.stages.length-1;$('#d-back').disabled=stg===0}
+$$('[data-dep]').forEach(b=>b.addEventListener('click',()=>{dep=b.dataset.dep;stg=0;$$('[data-dep]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));draw()}));
+$('#d-next').addEventListener('click',()=>{stg++;draw()});$('#d-back').addEventListener('click',()=>{stg--;draw()});
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'A collaborative editor on AWS: API Gateway WebSockets, Kinesis, an ECS transformer, ElastiCache, DynamoDB and S3',az:'A collaborative editor on Azure: Web PubSub, Event Hubs, a Container Apps transformer, Azure Managed Redis, Cosmos DB and Blob Storage'},
+nodes:{t1:{x:70,y:90,k:'user',any:['Teacher','browser']},t2:{x:70,y:250,k:'user',any:['Teacher','laptop']},
+ws:{x:290,y:170,w:190,k:'svc',aws:['API Gateway','WebSocket API','an API Gateway WebSocket API'],az:['Web PubSub','group per document','Azure Web PubSub'],r:'WebSocket server',n:'Holds the connections; group or connection list per document.'},
+ing:{x:290,y:330,w:190,k:'svc',aws:['Lambda','$default route','the route function on AWS Lambda'],az:['Functions','event handler','the event handler on Azure Functions'],r:'Receives each operation'},
+mq:{x:560,y:330,w:190,k:'queue',aws:['Kinesis Data Streams','key = document ID','Amazon Kinesis Data Streams'],az:['Event Hubs','key = document ID','Azure Event Hubs'],r:'Message queue',n:'Ordered within a shard or partition.'},
+fos:{x:830,y:330,w:200,k:'dark',aws:['ECS on Fargate','transformer','the transformer service on Amazon ECS'],az:['Container Apps','transformer','the transformer app on Azure Container Apps'],r:'File operation server'},
+cache:{x:830,y:170,w:190,k:'db',aws:['ElastiCache','open documents','Amazon ElastiCache'],az:['Azure Managed Redis','open documents','Azure Managed Redis'],r:'Cache'},
+meta:{x:560,y:480,w:170,k:'db',aws:['DynamoDB','file metadata','a DynamoDB metadata table'],az:['Cosmos DB','file metadata','a Cosmos DB metadata container'],r:'File metadata'},
+ops:{x:830,y:480,w:190,k:'db',aws:['DynamoDB','operations log','a DynamoDB operations table'],az:['Cosmos DB','operations log','a Cosmos DB operations container'],r:'Operations',n:'Key: document ID + version.'},
+cont:{x:1020,y:480,w:140,k:'db',aws:['S3','snapshots','Amazon S3'],az:['Blob Storage','snapshots','Azure Blob Storage'],r:'File content'}},
+edges:{a1:{a:'t1',b:'ws',t:'connect',ly:-12},a2:{a:'t2',b:'ws'},r1:{a:'ws',b:'ing',t:'op, base v41',lx:-56},q1:{a:'ing',b:'mq',ly:-12},q2:{a:'mq',b:'fos',ly:-12},
+c1:{a:'fos',b:'cache',t:'state',lx:30},o1:{a:'fos',b:'ops',t:'v43',lx:22},s1:{a:'fos',b:'cont',t:'snapshot',lx:44,ly:-4},m1:{a:'fos',b:'meta',t:'edited at',lx:-34,ly:-6},
+b1:{a:'fos',b:'ws',t:'push v43',ap:[830,304],via:[[830,240],[620,240],[620,170]],bp:[385,170],lx:70,ly:-14}},
+steps:[{e:['a1','a2'],t:'Two teachers open the same plan',d:{aws:'Both browsers connect to {ws}. Each connection ID is stored against document 42, so the server knows who to tell about changes.',az:'Both browsers connect to {ws} and join the group for document 42, so a message to that group reaches both.'},p:'connect'},
+{e:['c1','-c1'],t:'Load the document',d:'{fos} loads the latest snapshot from {cont} and any newer operations from {ops}, and keeps the result in {cache} while the document is open. Both teachers see version 41.',p:'v41'},
+{e:['r1','q1'],t:'An edit goes into the queue',d:{aws:'One teacher types a word. The operation, made on version 41, reaches {ing}, which puts it on {mq} with the document ID as the partition key.',az:'One teacher types a word. The operation, made on version 41, reaches {ing}, which sends it to {mq} with the document ID as the partition key.'},p:'op'},
+{e:['q2'],t:'One ordered stream per document',d:'All operations for document 42 sit in one shard or partition in arrival order, and one consumer in {fos} handles them, so there is a single order to transform against.',p:'op'},
+{e:['o1','m1'],t:'Transform and record',d:'The other teacher\'s edit, also made on version 41, was already stored as version 42. The new operation is transformed against it and written as version 43 with a condition that the version is new. The metadata\'s last-edited time is updated.',p:'v43'},
+{e:['b1'],t:'Push to everyone',d:{aws:'{fos} posts the transformed operation to each connection of document 42 through the API Gateway connections API. The sender receives it as an acknowledgment.',az:'{fos} sends the transformed operation to the document\'s group in {ws}. The sender receives it as an acknowledgment.'},p:'v43'},
+{e:['s1'],t:'Snapshot every few hundred operations',d:'Every 500 operations the server writes the full text to {cont} and records the snapshot\'s version, so the next load starts close to the end.',p:'snapshot'},
+{e:['a2','-a2'],t:'A laptop goes to sleep',d:{aws:'An API Gateway WebSocket connection closes after 10 idle minutes and lasts at most two hours anyway. The client reconnects, says it has version 43, and gets every operation after that from {ops}.',az:'The connection drops while the laptop sleeps. The client reconnects, says it has version 43, and gets every operation after that from {ops}.'},p:'since v43'}],
+extra:[['Collaboration algorithm','OT in the transformer, or a CRDT library such as Yjs','Same choice; the cloud doesn\'t change it','With a CRDT, clients can merge without the central transformer.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How is a SQL statement executed in the database?</title>
+<meta name="description" content="The eight steps from network to locks, a SQL engine lab with a parser, an optimizer that weighs index against full scans, a buffer pool and row locks, plus Netflix's push messaging, DynamoDB's architecture, and tuning a slow query on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.q-ed{display:flex;gap:8px;margin-bottom:10px}
+.q-ed input{flex:1;font:13px var(--fm);padding:8px 10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);min-height:44px;box-sizing:border-box;min-width:0}
+.q-ex{flex-wrap:wrap}.q-ex .tb{font-size:12.5px}
+.q-pipe{list-style:none;margin:14px 0;padding:0;border-top:1px solid var(--rule)}
+.q-pipe li{display:grid;grid-template-columns:minmax(150px,190px) 1fr;gap:12px;padding:8px 0;border-bottom:1px solid var(--rule);font-size:13.5px}
+.q-pipe li b{font:600 12px/1.6 var(--fm)}
+.q-pipe li.q-bad b,.q-pipe li.q-bad span{color:var(--red)}
+.q-pipe li.q-skip{opacity:.55}
+.q-h{font-size:14px;margin:10px 0 6px}
+.q-pool{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.q-slot{border:1px solid var(--rule-strong);background:#fff;font:12px var(--fm);padding:8px 6px;text-align:center;min-height:38px}
+.q-slot small{display:block;font-size:10.5px;color:var(--muted)}
+.q-slot.q-hit{background:#E3FFE5;border-color:var(--green-deep)}
+.q-slot.q-miss{background:var(--tint);border-color:var(--blue)}
+#q-res td{font-family:var(--fm);font-size:12.5px}
+</style>
+</head>
+<body data-root="../" data-post="sql-execution">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>51</span></nav>
+<h1>How is a SQL statement executed in the database?</h1>
+<p class="lead">A SQL statement goes through eight steps between the network and the disk: parsed, planned, executed, fetched through the storage engine, and, if it changes data, wrapped in a transaction and locks. This page animates the eight steps, then runs your own statements through a small engine so you can watch the optimizer pick a plan and the buffer pool hit or miss. The same issue covers how Netflix pushes messages to millions of devices and how DynamoDB is built; both are drawn here. It ends with tuning a slow query on AWS and Azure.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">SQL engine lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep20-how-sql-works-under-the-hood">Original post · Aug 20, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="steps"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Eight steps</p>
+<h2 id="steps-h" data-toc="The eight steps">The eight steps</h2>
+<p class="lead">Every database is built differently; the post's diagram shows designs many of them share, in three layers: a network interface, a relational engine and a storage engine.</p>
+<div class="cols">
+<div class="prose">
+<ol>
+<li><b>Network.</b> The statement reaches the database over a transport protocol such as TCP.</li>
+<li><b>Command parser.</b> Syntactic and semantic analysis: is it valid SQL, and do the tables and columns exist? The output is a query tree.</li>
+<li><b>Optimizer.</b> Turns the query tree into an execution plan: which index to use, in which order to join, how to sort.</li>
+<li><b>Executor.</b> Runs the plan and pulls the data it needs.</li>
+</ol>
+</div>
+<div class="prose">
+<ol start="5">
+<li><b>Access methods.</b> The data-fetching logic, which reads rows from the storage engine: a table scan, an index lookup.</li>
+<li><b>Buffer manager.</b> If the statement only reads, a SELECT, the access methods pass it on to the buffer manager, which looks for the pages in its cache and reads them from the data files if they aren't there.</li>
+<li><b>Transaction manager.</b> An UPDATE or INSERT goes to the transaction manager.</li>
+<li><b>Lock manager.</b> While a transaction runs, the data it touches is locked. The lock manager guarantees that, which is part of how a transaction keeps its ACID properties.</li>
+</ol>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="SQL engine lab">SQL engine lab: from text to rows</h2>
+<p class="lead">A table <code>users(id, name, city, age)</code> of 1,000 rows, 20 to a page, so 50 pages. There is a primary key index on <code>id</code>, and you can add one on <code>city</code>. The buffer pool holds 8 pages and keeps them between statements.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One statement at a time</span><span id="q-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="q-ed"><input id="q-sql" type="text" value="SELECT name, city FROM users WHERE id = 42" spellcheck="false" autocomplete="off" aria-label="SQL statement"><button type="button" class="tb pri" id="q-run">Run</button></div>
+<div class="ctl q-ex"><span class="muted">Try</span><button type="button" class="tb" data-qx="SELECT name, city FROM users WHERE id = 42">id = 42</button><button type="button" class="tb" data-qx="SELECT * FROM users WHERE city = 'Oslo'">city = 'Oslo'</button><button type="button" class="tb" data-qx="SELECT name FROM users WHERE id > 990">id &gt; 990</button><button type="button" class="tb" data-qx="SELECT name, age FROM users WHERE age > 70 LIMIT 5">age &gt; 70 LIMIT 5</button><button type="button" class="tb" data-qx="UPDATE users SET city = 'Lima' WHERE id = 42">UPDATE id 42</button><button type="button" class="tb" data-qx="SELECT nmae FROM users">a typo</button></div>
+<div class="ctl"><label class="chk"><input type="checkbox" id="q-cidx"> Index on city</label><label class="chk"><input type="checkbox" id="q-lock"> Session B is updating user 42 and hasn't committed</label><button type="button" class="tb" id="q-reset">Reset</button></div>
+<ol class="q-pipe" id="q-pipe"></ol>
+<div class="cols">
+<div><h3 class="q-h">Buffer pool, 8 pages</h3><div class="q-pool" id="q-pool"></div><div class="kv" id="q-kv"></div></div>
+<div><h3 class="q-h">Result</h3><div id="q-res"></div></div>
+</div>
+<p class="muted">Costs use PostgreSQL's default weights: 1 for a page read in sequence, 4 for a random page read, 0.01 per row processed. A real optimizer estimates row counts from statistics; this one counts them exactly.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="netflix"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="netflix-h" data-toc="Netflix push messaging">How Netflix scales push messaging to millions of devices</h2>
+<p class="lead">From an article on Netflix's engineering blog. The requirements: 220 million users, near real time, many backend systems sending notifications, and clients on iOS, Android, smart TVs, Roku, Amazon Fire TV Stick and web browsers.</p>
+<figure id="f-nf"></figure>
+<div class="cols" style="margin-top:24px">
+<div class="prose">
+<ol>
+<li>Push notification events are triggered by the clock, by user actions or by systems.</li>
+<li>They go to the event management engine,</li>
+<li>which listens for specific events and forwards them to different queues, filled by priority-based forwarding rules.</li>
+<li>The event priority-based processing cluster processes the events and generates the notification data for devices.</li>
+</ol>
+</div>
+<div class="prose">
+<ol start="5">
+<li>The notification data is stored in Cassandra.</li>
+<li>The notification goes to the outbound messaging systems.</li>
+<li>Android devices get it through FCM, Apple devices through APNs, and web, TV and other streaming devices through Netflix's own Zuul Push.</li>
+</ol>
+<p>Separate queues per priority mean a flood of low-priority events can't delay an urgent one. FCM and APNs are explained in <a href="push-notifications.html">How are notifications pushed to our devices?</a></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="dynamo"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="dynamo-h" data-toc="Inside DynamoDB">Inside Amazon DynamoDB</h2>
+<p class="lead">DynamoDB handled 89 million requests per second at its Prime Day peak. The post draws its architecture from the 2022 paper, "Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service".</p>
+<figure id="f-ddb"></figure>
+<div class="cols" style="margin-top:24px">
+<div class="prose">
+<ul>
+<li><b>Request routers</b> authenticate each request and look up which storage nodes hold the item's partition.</li>
+<li><b>Each partition is a Multi-Paxos group</b> of replicas in different availability zones. The elected leader takes the writes and strongly consistent reads; a write is acknowledged once a quorum has it in its log.</li>
+</ul>
+</div>
+<div class="prose">
+<ul>
+<li><b>A storage node</b> keeps a write-ahead log and a B-tree for each replica it holds. The logs are archived to S3 periodically, for backups and point-in-time recovery.</li>
+<li><b>Encryption keys</b> come from AWS KMS and are cached, so a busy table doesn't call KMS on every request.</li>
+</ul>
+<p>How partitioning and replication work in general: <a href="partitioning.html">Vertical and horizontal partitioning</a>, and <a href="latency-consistency.html">latency and consistency trade-offs</a>.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="api"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="api-h" data-toc="What is an API?">What is an API?</h2>
+<div class="cols">
+<div class="prose">
+<p>The issue shared RapidAPI's illustrated answer. An application programming interface lets two programs talk to each other. On the web, an API sits between an application and a web server and carries the data between them, in three steps:</p>
+<ol>
+<li><b>Request.</b> The client application starts an API call with an HTTP request, such as <code>GET /nectar/pinkflower</code>.</li>
+<li><b>Receive.</b> The API takes the valid request to the server and collects the data.</li>
+<li><b>Response.</b> The API sends the data back to the application, usually as JSON.</li>
+</ol>
+</div>
+<div class="card"><h3>HTTP/1 to HTTP/2 to HTTP/3</h3><p>The issue's video on how HTTP evolved is covered in <a href="http-versions.html">HTTP/1 to HTTP/3</a>, and the API styles that run on top of it in <a href="api-styles.html">SOAP, REST, GraphQL and RPC</a>.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: finding a slow query</h2>
+<p class="lead">Ahmed's team runs a booking app on managed PostgreSQL. One report has slowed to 20 seconds, and the app sometimes stalls on writes. Each fix lands on one of the post's eight steps.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Look before tuning.</b> <code>pg_stat_statements</code>, available on both clouds, lists the statements that take the most total time; <code>EXPLAIN (ANALYZE)</code> shows the plan the optimizer chose and what it cost.</li>
+<li><b>Most fixes are indexes or plans.</b> A missing index turns a lookup into a full scan, like the lab's age query. Stale statistics make the optimizer misjudge row counts.</li>
+<li><b>Short transactions.</b> Locks last until commit; a transaction left open holds them and makes others wait, as in the lab with session B.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For database questions.</p></div>
+<ol class="steps">
+<li><p>Know the path: parse, plan, execute, storage engine, buffer pool, transaction and locks.</p></li>
+<li><p>Explain why an index can lose to a full scan: random reads cost more than sequential ones.</p></li>
+<li><p>Size the buffer pool to the working set; a table scan bigger than the pool evicts everything.</p></li>
+<li><p>Keep transactions short so locks are released quickly.</p></li>
+<li><p>Pool connections in front of the database, so the network step isn't a new handshake each time.</p></li>
+<li><p>For NoSQL at scale, describe partitioning plus replicated logs, as in DynamoDB.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What does the command parser produce?</summary><div><p>A query tree, after checking the syntax and that the tables and columns exist.</p></div></details>
+<details class="qa"><summary>Why might the optimizer ignore an index on city?</summary><div><p>If many rows match and they are spread over every page, fetching them one random page at a time costs more than reading the whole table in order.</p></div></details>
+<details class="qa"><summary>What does the buffer manager do on a cache miss?</summary><div><p>Reads the page from the data file into the buffer pool, evicting another page if the pool is full.</p></div></details>
+<details class="qa"><summary>Why does an UPDATE wait when another session is changing the same row?</summary><div><p>The other transaction holds a lock on the row until it commits or rolls back.</p></div></details>
+<details class="qa"><summary>In DynamoDB, which replica takes the writes?</summary><div><p>The leader of the partition's Multi-Paxos group; a write is acknowledged once a quorum of replicas has logged it.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep20-how-sql-works-under-the-hood">“EP20: How SQL works under the hood. Also...”</a> (Aug 20, 2022), ByteByteGo newsletter, with the items on how a SQL statement is executed, how Netflix scales push messaging (from Netflix's engineering blog), Amazon DynamoDB (after the 2022 USENIX ATC paper "Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service"), HTTP versions, and RapidAPI's illustration of what an API is. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: eight steps in three layers */
+Flow($('#f-main'),{w:1000,h:640,minw:820,label:'How a SQL statement is executed: it arrives through the network interface, the command parser builds a query tree, the optimizer makes a plan, the executor runs it through access methods, read-only statements go to the buffer manager, and writes go through the transaction manager and lock manager',
+regions:[{x:150,y:110,w:700,h:100,t:'Network interface'},{x:150,y:230,w:700,h:180,t:'Relational engine'},{x:150,y:430,w:700,h:195,t:'Storage engine'}],
+nodes:{sql:{x:500,y:45,w:200,h:52,k:'doc',t:'SQL statement'},cc:{x:640,y:165,w:200,h:52,t:'Client communication'},cl:{x:330,y:165,w:200,h:52,t:'Cluster communication'},
+cp:{x:330,y:290,w:190,h:52,k:'svc',t:'Command parser'},qo:{x:670,y:290,w:190,h:52,k:'svc',t:'Query optimizer'},qe:{x:330,y:370,w:190,h:52,k:'svc',t:'Query executor'},
+am:{x:330,y:490,w:190,h:52,t:'Access methods'},bm:{x:670,y:490,w:190,h:52,t:'Buffer manager'},tm:{x:330,y:580,w:190,h:52,t:'Transaction manager'},lm:{x:670,y:580,w:190,h:52,t:'Lock manager'}},
+edges:{s1:{a:'sql',b:'cc',t:'1 · TCP',lx:30},s2:{a:'cc',b:'cp',t:'2',lx:-6,ly:-10},s3:{a:'cp',b:'qo',t:'3 · query tree',ly:-12},s4:{a:'qo',b:'qe',t:'4 · plan',lx:20,ly:-6},s5:{a:'qe',b:'am',t:'5',lx:16},
+s6:{a:'am',b:'bm',t:'6 · read only',ly:-12},s7:{a:'am',b:'tm',t:'7 · write',lx:36},s8:{a:'tm',b:'lm',t:'8 · lock',ly:-12}},
+steps:[{e:['s1'],n:['cc'],t:'1 · Network',d:'The statement reaches the database over a transport protocol such as TCP.',p:'SQL'},
+{e:['s2'],n:['cp'],t:'2 · Parse',d:'The command parser checks the syntax and the meaning, such as whether the columns exist, and builds a query tree.',p:'tree'},
+{e:['s3'],n:['qo'],t:'3 · Optimize',d:'The optimizer turns the query tree into an execution plan, choosing between indexes and scans by estimated cost.',p:'plan'},
+{e:['s4','s5'],n:['qe','am'],t:'4, 5 · Execute',d:'The executor runs the plan, and the access methods supply the logic to fetch the data from the storage engine.',p:'rows'},
+{e:['s6'],n:['bm'],t:'6 · Read',d:'A read-only statement goes to the buffer manager, which looks for the pages in its cache or reads them from the data files.',p:'page'},
+{e:['s7','s8'],n:['tm','lm'],t:'7, 8 · Write',d:'An UPDATE or INSERT goes to the transaction manager, and the lock manager locks the data for the length of the transaction, which keeps its ACID properties.',p:'lock'}]});
+
+/* SQL engine lab */
+{
+const CITIES=['Lagos','Lima','Oslo','Pune','Quito','Riga','Seoul','Tunis','Delhi','Austin'],COLS=['id','name','city','age'],PER=20,NP=50,POOL=8;
+let rows,pool,cityIdx,lockB;
+function reset(){rows=[];for(let id=1;id<=1000;id++)rows.push({id,name:'user'+id,city:CITIES[id%10],age:18+(id*7)%60});pool=[];$('#q-cidx').checked=false;$('#q-lock').checked=false;run()}
+const page=id=>'p'+Math.floor((id-1)/PER);
+const lit=v=>/^'.*'$/.test(v)?v.slice(1,-1):/^\d+$/.test(v)?+v:v;
+const cmp=(a,op,b)=>op==='='?a==b:op==='!='?a!=b:op==='>'?a>b:op==='<'?a<b:op==='>='?a>=b:a<=b;
+function parse(sql){
+  const s=sql.trim().replace(/;$/,'');let m=s.match(/^SELECT\s+(.+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+(\w+)\s*(>=|<=|!=|=|>|<)\s*('[^']*'|\d+))?(?:\s+LIMIT\s+(\d+))?$/i);
+  if(m)return {kind:'select',cols:m[1].split(',').map(c=>c.trim()),table:m[2],where:m[3]?{col:m[3],op:m[4],val:lit(m[5])}:null,limit:m[6]?+m[6]:null};
+  m=s.match(/^UPDATE\s+(\w+)\s+SET\s+(\w+)\s*=\s*('[^']*'|\d+)\s+WHERE\s+(\w+)\s*=\s*(\d+)$/i);
+  if(m)return {kind:'update',table:m[1],set:{col:m[2],val:lit(m[3])},where:{col:m[4],op:'=',val:+m[5]}};
+  return null}
+function touch(p,log){const i=pool.indexOf(p);if(i>=0){pool.splice(i,1);pool.push(p);log.push([p,'hit'])}else{if(pool.length>=POOL)pool.shift();pool.push(p);log.push([p,'miss'])}}
+function run(){
+  const sql=$('#q-sql').value,steps=[],plog=[];let res=null,st='ok',stl='done',plan='',bytes=new TextEncoder().encode(sql).length;
+  cityIdx=$('#q-cidx').checked;lockB=$('#q-lock').checked;
+  steps.push(['Network','Received '+bytes+' bytes over TCP from the client.']);
+  const q=parse(sql);
+  if(!q){steps.push(['Parser','Syntax error: this lab understands SELECT cols FROM users [WHERE col op value] [LIMIT n], and UPDATE users SET col = value WHERE id = n.','bad']);return show(steps,plog,null,'bad','syntax error','')}
+  const bad=[q.table!=='users'?'table "'+q.table+'" does not exist':null,...(q.kind==='select'?q.cols.filter(c=>c!=='*'&&!COLS.includes(c)).map(c=>'column "'+c+'" does not exist'):[]),q.where&&!COLS.includes(q.where.col)?'column "'+q.where.col+'" does not exist':null,q.set&&!COLS.includes(q.set.col)?'column "'+q.set.col+'" does not exist':null].filter(Boolean);
+  if(bad.length){steps.push(['Parser','Syntax is fine, but the semantic check fails: '+bad.join('; ')+'.','bad']);return show(steps,plog,null,'bad','semantic error','')}
+  if(q.kind==='update'&&q.set.col==='id'){steps.push(['Parser','This lab doesn\'t let you change the primary key.','bad']);return show(steps,plog,null,'bad','not allowed','')}
+  const tree=q.kind==='select'?'Select(columns=['+q.cols.join(', ')+'], from=users'+(q.where?', where=('+q.where.col+' '+q.where.op+' '+JSON.stringify(q.where.val)+')':'')+(q.limit?', limit='+q.limit:'')+')':'Update(table=users, set='+q.set.col+'='+JSON.stringify(q.set.val)+', where=(id = '+q.where.val+'))';
+  steps.push(['Parser','Syntax and names check out. Query tree: '+tree]);
+  const match=q.where?rows.filter(r=>cmp(r[q.where.col],q.where.op,q.where.val)):rows.slice();
+  const idx=q.where&&(q.where.col==='id'||(q.where.col==='city'&&cityIdx&&q.where.op==='='))?q.where.col:null;
+  const seq=NP*1+1000*0.01,pages=new Set(match.map(r=>page(r.id)));const icost=idx?2*4+pages.size*4+match.length*0.01:null;
+  const useIdx=idx&&icost<seq;plan=useIdx?'Index scan on '+idx:'Full table scan';
+  steps.push(['Optimizer','Estimated '+match.length+' matching row'+(match.length===1?'':'s')+'. Full scan: '+seq.toFixed(0)+(idx?'; index scan on '+idx+': '+icost.toFixed(0)+' ('+pages.size+' random page'+(pages.size===1?'':'s')+')':'; no usable index'+(q.where&&q.where.col==='city'&&!cityIdx?' on city':''))+'. Plan: '+plan.toLowerCase()+'.']);
+  let out=[];
+  if(useIdx){[idx==='id'?'id:root':'city:root',idx==='id'?'id:leaf':'city:leaf'].forEach(p=>touch(p,plog));const sorted=[...match].sort((a,b)=>a.id-b.id);for(const r of sorted){touch(page(r.id),plog);out.push(r);if(q.limit&&out.length>=q.limit)break}}
+  else{for(let p=0;p<NP;p++){touch('p'+p,plog);const inP=rows.slice(p*PER,p*PER+PER).filter(r=>!q.where||cmp(r[q.where.col],q.where.op,q.where.val));for(const r of inP){out.push(r);if(q.limit&&out.length>=q.limit)break}if(q.limit&&out.length>=q.limit)break}}
+  const hits=plog.filter(x=>x[1]==='hit').length,miss=plog.length-hits;
+  steps.push(['Executor','Runs the plan'+(q.limit?' and stops after '+q.limit+' rows':'')+': '+out.length+' row'+(out.length===1?'':'s')+' '+(q.kind==='select'?'returned':'to change')+'.']);
+  steps.push(['Access methods',useIdx?'B-tree lookup: root page, leaf page, then the data page for each row.':'Heap scan: read the table page by page'+(q.limit&&out.length>=q.limit?', stopping early':'')+'.']);
+  if(q.kind==='select'){steps.push(['Buffer manager','Read-only, so straight to the buffer pool: '+plog.length+' page request'+(plog.length===1?'':'s')+', '+hits+' hit'+(hits===1?'':'s')+', '+miss+' read from disk.'+(plog.length>POOL&&!useIdx?' The scan is bigger than the pool, so it pushes out everything else.':'')]);
+    steps.push(['Transaction manager','Not needed for a read-only statement.','skip']);steps.push(['Lock manager','No row locks taken for a plain read.','skip']);res=out}
+  else{const id=q.where.val;steps.push(['Buffer manager',out.length?'The page holding row '+id+' is loaded: '+hits+' hit'+(hits===1?'':'s')+', '+miss+' miss'+(miss===1?'':'es')+'.':'Only the two index pages are read: the index has no entry for id '+id+'.']);
+    if(!out.length){steps.push(['Transaction manager','BEGIN; no row has id '+id+', so nothing changes; COMMIT.']);steps.push(['Lock manager','No row, no lock.','skip']);return show(steps,plog,[],'wait','0 rows updated',plan)}
+    if(lockB&&id===42){steps.push(['Transaction manager','BEGIN.']);steps.push(['Lock manager','Row 42 is locked by session B, which hasn\'t committed. This UPDATE waits until session B commits or rolls back.','bad']);return show(steps,plog,null,'wait','waiting for a lock',plan)}
+    const r=rows[id-1],old=r[q.set.col];r[q.set.col]=q.set.col==='age'?+q.set.val:q.set.val;
+    steps.push(['Transaction manager','BEGIN; write a log record ('+q.set.col+': '+JSON.stringify(old)+' → '+JSON.stringify(r[q.set.col])+'); change the page in the buffer pool, marking it dirty; COMMIT flushes the log.']);
+    steps.push(['Lock manager','Locks row '+id+' before the change and releases it at COMMIT, so no other transaction can change it in between.']);res=[r]}
+  show(steps,plog,res,'ok',q.kind==='select'?out.length+' row'+(out.length===1?'':'s'):'1 row updated',plan)}
+function show(steps,plog,res,cls,label,plan){
+  const icon={bad:'✕',skip:'–'};
+  $('#q-pipe').innerHTML=steps.map(([n,t,c],i)=>'<li class="q-'+(c||'ok')+'"><b>'+(i+1)+' · '+n+'</b><span>'+esc(t)+'</span></li>').join('');
+  const used=new Map(plog.map(x=>[x[0],x[1]]));
+  $('#q-pool').innerHTML=Array.from({length:POOL},(_,i)=>{const p=pool[i];if(!p)return '<div class="q-slot">empty</div>';const u=used.get(p);return '<div class="q-slot'+(u?' q-'+u:'')+'">'+p+(u?'<small>'+u+'</small>':'')+'</div>'}).join('');
+  const hits=plog.filter(x=>x[1]==='hit').length;
+  $('#q-kv').innerHTML='<div><b>'+(plan||'none')+'</b><span>plan</span></div><div><b>'+plog.length+'</b><span>page requests</span></div><div><b>'+hits+'</b><span>cache hits</span></div>';
+  $('#q-res').innerHTML=res?(res.length?'<table class="stack"><thead><tr>'+COLS.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+res.slice(0,6).map(r=>'<tr>'+COLS.map(c=>'<td>'+esc(String(r[c]))+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(res.length>6?'<p class="muted">…and '+(res.length-6)+' more</p>':''):'<p class="muted">No rows.</p>'):'<p class="muted">Nothing returned.</p>';
+  const st=$('#q-st');st.className='st '+cls;st.textContent=label}
+$('#q-run').addEventListener('click',run);$('#q-sql').addEventListener('keydown',e=>{if(e.key==='Enter')run()});
+$$('[data-qx]').forEach(b=>b.addEventListener('click',()=>{$('#q-sql').value=b.dataset.qx;run()}));
+['#q-cidx','#q-lock'].forEach(q=>$(q).addEventListener('input',run));$('#q-reset').addEventListener('click',reset);
+reset();
+}
+
+/* Netflix push messaging */
+Flow($('#f-nf'),{w:1080,h:420,minw:880,label:'Netflix push messaging: events from the clock, users and systems go to the event management engine, which forwards them to priority queues; a priority-based processing cluster generates notifications, stores them in Cassandra and hands them to outbound messaging, which uses FCM for Android, APNs for Apple devices and Zuul Push for web and TV',
+nodes:{src:{x:100,y:200,w:150,h:80,k:'doc',t:'Events',s:'clock, users, systems'},em:{x:300,y:200,w:170,h:56,k:'svc',t:'Event management\nengine'},
+q1:{x:500,y:120,w:150,k:'queue',t:'High priority'},q2:{x:500,y:200,w:150,k:'queue',t:'Medium'},q3:{x:500,y:280,w:150,k:'queue',t:'Low'},
+pc:{x:700,y:200,w:170,h:60,k:'dark',t:'Priority-based\nprocessing cluster'},cas:{x:700,y:350,w:160,k:'db',t:'Cassandra'},
+out:{x:900,y:200,w:160,h:56,k:'svc',t:'Outbound\nmessaging'},fcm:{x:900,y:60,w:150,k:'ext',t:'FCM · Android'},apn:{x:1000,y:330,w:130,k:'ext',t:'APNs · Apple'}},
+edges:{n1:{a:'src',b:'em',t:'1, 2',ly:-12},n3a:{a:'em',b:'q1'},n3b:{a:'em',b:'q2',t:'3',ly:-10},n3c:{a:'em',b:'q3'},n4a:{a:'q1',b:'pc'},n4b:{a:'q2',b:'pc',t:'4',ly:-10},n4c:{a:'q3',b:'pc'},n5:{a:'pc',b:'cas',t:'5 · store',lx:38},n6:{a:'pc',b:'out',t:'6',ly:-12},
+n7a:{a:'out',b:'fcm',t:'7',lx:14},n7b:{a:'out',b:'apn'}},
+notes:[{x:900,y:270,t:'Zuul Push: web, TV,',c:'m'},{x:900,y:286,t:'other streaming devices',c:'m'}],
+steps:[{e:['n1'],n:['em'],t:'1, 2 · Events in',d:'Events are triggered by the clock, by user actions or by systems, and sent to the event management engine.',p:'event'},
+{e:['n3a','n3b','n3c'],n:['q1','q2','q3'],t:'3 · Priority queues',d:'The engine listens for specific events and forwards them to queues filled by priority-based forwarding rules.',p:'event'},
+{e:['n4a','n4b','n4c'],n:['pc'],t:'4 · Process',d:'The event priority-based processing cluster turns events into notification data for each device.',p:'notif'},
+{e:['n5','n6'],n:['cas','out'],t:'5, 6 · Store and send',d:'The notification data is stored in Cassandra, and the notification goes to the outbound messaging systems.',p:'push'},
+{e:['n7a','n7b'],n:['fcm','apn'],t:'7 · Delivered',d:'FCM for Android, APNs for Apple devices, and Netflix\'s own Zuul Push for web, TVs and other streaming devices.',p:'push'}]});
+
+/* DynamoDB */
+Flow($('#f-ddb'),{w:1000,h:470,minw:820,label:'DynamoDB request path: a request router sends the request to the partition\'s Multi-Paxos group, whose leader writes to storage nodes holding a B-tree and a write-ahead log; keys come from AWS KMS through a cache, and logs are archived to S3',
+regions:[{x:330,y:150,w:340,h:130,t:'One partition · Multi-Paxos group'}],
+nodes:{cl:{x:500,y:40,k:'user',t:'Client'},rr:{x:500,y:110,w:200,h:44,k:'svc',t:'Request router'},
+r1:{x:400,y:225,w:80,h:44,k:'svc',t:'leader'},r2:{x:500,y:225,w:80,h:44,t:'replica'},r3:{x:600,y:225,w:80,h:44,t:'replica'},
+sn:{x:500,y:350,w:300,h:64,k:'svc',t:'Storage node',s:'B-tree · write-ahead log'},kms:{x:150,y:350,w:150,h:52,k:'ext',t:'AWS KMS'},kc:{x:290,y:350,w:70,h:52,k:'db',t:'cache'},s3:{x:820,y:420,w:150,k:'db',t:'S3'}},
+edges:{d1:{a:'cl',b:'rr'},d2:{a:'rr',b:'r1',t:'to the leader',lx:-74,ly:-22},d3:{a:'r1',b:'r2',t:'log',ly:-12},d4:{a:'r2',b:'r3'},d5:{a:'r1',b:'sn',t:'B-tree + WAL',lx:-56,ly:18},d6:{a:'kms',b:'kc'},d7:{a:'kc',b:'sn'},d8:{a:'sn',b:'s3',t:'periodic archive',lx:30,ly:-14}},
+steps:[{e:['d1','d2'],n:['rr','r1'],t:'Route',d:'The request router authenticates the request and finds the partition that holds the key, then sends it to that partition\'s leader.',p:'PUT'},
+{e:['d3','d4'],n:['r2','r3'],t:'Replicate',d:'The leader writes a log record and sends it to the replicas in other availability zones; the write is acknowledged once a quorum has logged it.',p:'log'},
+{e:['d5'],n:['sn'],t:'Store',d:'Each storage node keeps a write-ahead log and a B-tree per replica it holds.',p:'write'},
+{e:['d6','d7'],n:['kms','kc'],t:'Encrypt',d:'Encryption keys come from AWS KMS and are cached, so not every request calls KMS.',p:'key'},
+{e:['d8'],n:['s3'],t:'Archive',d:'Write-ahead logs are archived to S3 periodically, which backups and point-in-time recovery build on.',p:'log'}]});
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1100,h:500,minw:900,label:{aws:'Finding a slow query on AWS: the app on ECS Fargate connects through RDS Proxy to an RDS for PostgreSQL primary, reports read from a read replica, and pg_stat_statements with CloudWatch shows the slow statements',az:'Finding a slow query on Azure: the app on Container Apps connects through the built-in PgBouncer to an Azure Database for PostgreSQL flexible server, reports read from a read replica, and pg_stat_statements with Azure Monitor shows the slow statements'},
+nodes:{app:{x:100,y:230,w:170,h:56,k:'svc',aws:['Booking app','ECS on Fargate','the booking app on ECS Fargate'],az:['Booking app','Container Apps','the booking app on Container Apps'],r:'App'},
+pool:{x:360,y:230,w:180,h:56,aws:['Connection pool','RDS Proxy','RDS Proxy'],az:['Connection pool','built-in PgBouncer','the flexible server\'s built-in PgBouncer'],r:'Step 1: connections'},
+pri:{x:640,y:230,w:200,k:'db',aws:['Primary','RDS for PostgreSQL','the RDS for PostgreSQL primary'],az:['Primary','PostgreSQL flexible','the Azure Database for PostgreSQL flexible server'],r:'Steps 2 to 8: the engine',n:'pg_stat_statements, EXPLAIN (ANALYZE)'},
+rep:{x:640,y:420,w:200,k:'db',aws:['Read replica','for reports','an RDS read replica'],az:['Read replica','for reports','a read replica'],r:'Read-only work'},
+mon:{x:930,y:230,w:170,aws:['Monitoring','CloudWatch','Amazon CloudWatch'],az:['Monitoring','Azure Monitor','Azure Monitor'],r:'Monitoring'},
+rpt:{x:360,y:420,w:180,any:['Report job','nightly','the report job']}},
+edges:{c1:{a:'app',b:'pool',t:'SQL',ly:-12},c2:{a:'pool',b:'pri',t:'pooled',ly:-12},c3:{a:'pri',b:'rep',t:'replicate',lx:40},c4:{a:'rpt',b:'rep',t:'SELECT',ly:-12},c5:{a:'pri',b:'mon',t:'metrics, logs',ly:-12}},
+steps:[{e:['c1','c2'],n:['pool'],t:'Step 1: connections',d:'Every request used to open a new connection. {pool} keeps a few connections open and shares them, so the network step is no longer a handshake per request.',p:'SQL'},
+{e:['c5'],n:['mon'],t:'Find the slow one',d:'pg_stat_statements on {pri} shows the report query on top by total time; its logs and metrics go to {mon}.',p:'stats'},
+{e:['c2'],n:['pri'],t:'Steps 2 to 5: the plan',d:'EXPLAIN (ANALYZE) shows a full table scan on bookings filtered by date: there is no index on the date column. Adding one turns the scan into an index range scan, and the report takes under a second.',p:'plan'},
+{e:['c3','c4'],n:['rep','rpt'],t:'Step 6: reads elsewhere',d:'The nightly report is read-only, so it moves to {rep}. Its big scans no longer push the booking pages out of the primary\'s buffer pool.',p:'SELECT'},
+{e:['c2'],n:['pri'],t:'Steps 7 and 8: the stalls',d:'The write stalls came from a job that opened a transaction, updated rows, then called a slow external API before committing, holding the row locks the whole time. Committing before the call releases them at once.',p:'lock'}]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

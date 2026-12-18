@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a CDN works</title>
+<meta name="description" content="CNAME chains, geo load balancing, edge, regional and origin-shield tiers, cache headers, and a real LRU cache simulation that shows what hit ratio buys you.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="cdn">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>22</span></nav>
+<h1>How a CDN works</h1>
+<p class="lead">Bob lives in New York and visits an online shop whose servers are in London. The post follows his request through a CDN in 11 steps: two DNS aliases hand the lookup to the CDN, the CDN picks an edge server near Bob, and a cache miss climbs through regional and central servers to the origin. This page walks the same 11 steps, then covers cache tiers, cache headers and dynamic content.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Cache hit-ratio simulator</span><a class="chip" href="https://blog.bytebytego.com/p/how-does-cdn-work">Original post · Feb 22, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Why</p>
+<h2 id="what-it-buys" data-toc="What a CDN buys you">What a CDN buys you</h2>
+<ul>
+<li><b>Latency:</b> content served from a point of presence (PoP) a few milliseconds away, and TLS handshakes terminated nearby.</li>
+<li><b>Origin offload:</b> at a 95% hit ratio, the origin sees 1 request in 20.</li>
+<li><b>Bandwidth cost:</b> CDN egress is usually cheaper than cloud egress, and the origin ships each object once per tier.</li>
+<li><b>Availability:</b> serve stale content if the origin is down.</li>
+<li><b>Security:</b> absorb DDoS at the edge, run a WAF, hide the origin's IP.</li>
+</ul>
+</div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>~70 ms</b><span>London ↔ New York round trip</span></div>
+<div class="stat"><b>&lt;20 ms</b><span>Typical user ↔ edge in a metro</span></div>
+<div class="stat"><b>90–99%</b><span>Hit ratio for static assets</span></div>
+<div class="stat"><b>300+</b><span>PoPs at a large CDN (about)</span></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="routing"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Request routing</p>
+<h2 id="cname" data-toc="How users reach the edge">How users reach the edge</h2>
+<div class="cols">
+<div class="prose">
+<p>You don't change any links to use a CDN. You change one DNS record. In the post, the shop's authoritative name server holds an alias: <code>www.myshop.com</code> points to <code>www.myshop.cdn.com</code>, a name in the CDN's namespace. The CDN's name server answers that with another name, <code>www.myshop.lb.com</code>, which belongs to the CDN's load balancer.</p>
+<p>The load balancer then picks the edge server. The post lists what it looks at: the user's IP address, the user's ISP, the content requested, and server load. In practice it sees the resolver's IP, or the user's subnet if the resolver sends EDNS Client Subnet.</p>
+<p>The alternative is <b>anycast</b>: every PoP announces the same IP, and internet routing (BGP) delivers packets to the nearest one. Many CDNs combine both.</p>
+</div>
+<pre class="term"><span class="pr">$</span> dig +noall +answer www.myshop.com
+www.myshop.com.        3600 IN CNAME  myshop.cdn.example.
+myshop.cdn.example.      60 IN CNAME  lb.geo.cdn.example.
+lb.geo.cdn.example.      20 IN A      <span class="hot">198.51.100.23</span>   <span class="dim"># nearest edge</span>
+
+<span class="pr">$</span> curl -sI https://www.myshop.com/logo.png | grep -i -E 'age|cache|x-'
+cache-control: public, max-age=86400
+age: 5121
+x-cache: <span class="hot">HIT</span> from edge-lhr-14</pre>
+</div>
+</div></section>
+
+<section class="sec" id="tiers"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="hit-ratio" data-toc="Hit-ratio simulator">Hit-ratio simulator</h2>
+<p class="lead">In the post, an edge server that doesn't have the content asks a regional CDN server, then a central CDN server, and only then the origin. The post calls this the CDN distribution network. Below is a real simulation of two of those tiers: 30,000 requests over a catalog of 10,000 objects, chosen with a Zipf (power-law) popularity curve, through LRU caches at the edge and at a regional tier. Bigger caches and more skewed popularity both raise the hit ratio. Every miss costs a longer round trip.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">CDN cache simulation</span><span class="label" id="c-h"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng" for="c-s">Popularity skew (Zipf s) <b id="c-sv"></b><input type="range" id="c-s" min="0.5" max="1.3" step="0.05" value="0.9"></label>
+<label class="rng" for="c-e">Edge cache size <b id="c-ev"></b><input type="range" id="c-e" min="0.5" max="40" step="0.5" value="5"></label>
+<label class="rng" for="c-r">Regional cache size <b id="c-rv"></b><input type="range" id="c-r" min="0" max="80" step="1" value="30"></label>
+</div>
+<div class="bars" id="c-bars"></div>
+<div class="kv" id="c-kv"></div>
+<p class="muted" style="font-size:14px">Round trips assumed: user ↔ edge 15 ms, edge ↔ regional 35 ms, regional ↔ origin 110 ms, origin processing 60 ms.</p>
+</div>
+</div>
+<div class="cols3">
+<div class="card"><span class="label">Tier 1</span><h4>Edge PoPs</h4><p>Many small caches close to users. Hold the hottest content. Most requests end here.</p></div>
+<div class="card"><span class="label">Tier 2</span><h4>Regional caches</h4><p>Fewer, larger caches. An edge miss asks the region before the origin, so a popular object is fetched from the origin once per region, not once per PoP.</p></div>
+<div class="card"><span class="label">Tier 3</span><h4>Origin shield</h4><p>One designated cache in front of the origin. Collapses simultaneous misses for the same object into one origin request.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="headers"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Controlling the cache</p>
+<h2 id="cache-headers" data-toc="Cache headers and purging">Cache headers and purging</h2>
+<div class="cols">
+<table class="stack"><thead><tr><th>Header</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>Cache-Control: public, max-age=31536000, immutable</code></td><td>Cache for a year anywhere; never revalidate. Use with hashed filenames.</td></tr>
+<tr><td><code>s-maxage=600</code></td><td>Shared caches (CDN) keep it 10 minutes, overriding max-age.</td></tr>
+<tr><td><code>stale-while-revalidate=60</code></td><td>Serve the stale copy immediately while fetching a fresh one in the background.</td></tr>
+<tr><td><code>stale-if-error=86400</code></td><td>If the origin errors, keep serving stale content for a day.</td></tr>
+<tr><td><code>private</code> / <code>no-store</code></td><td>Never in a shared cache: personalised pages, account data.</td></tr>
+<tr><td><code>Vary: Accept-Encoding</code></td><td>Separate cached copies per encoding. Varying on cookies destroys hit ratio.</td></tr>
+<tr><td><code>ETag</code> / <code>Last-Modified</code></td><td>Revalidation: a 304 Not Modified is cheaper than re-sending the body.</td></tr>
+</tbody></table>
+<div>
+<h3 style="margin-top:0">Changing cached content</h3>
+<ol class="steps">
+<li><p><b>Version the URL</b> (<code>app.3f9a1c.js</code>). New deploy, new name, no invalidation needed. The best option for static assets.</p></li>
+<li><p><b>Purge by URL or tag</b> through the CDN's API. Takes seconds to minutes to reach every PoP.</p></li>
+<li><p><b>Short TTLs</b> with revalidation for content that changes unpredictably (HTML, API responses).</p></li>
+</ol>
+<div class="callout warn"><span class="label">Cache keys</span><p>By default the key is the full URL including the query string. Tracking parameters like <code>?utm_source=</code> turn one object into thousands. Strip or sort query parameters in the CDN config.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="beyond"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Beyond static files</p>
+<h2 id="dynamic" data-toc="Dynamic content and edge compute">Dynamic content and edge compute</h2>
+<p class="lead">The post says edge servers cache two kinds of content: static content such as web pages, pictures and videos, and dynamic content, meaning the results of edge computing.</p>
+<div class="cols3">
+<div class="card"><span class="label">Connection reuse</span><h4>Warm paths to the origin</h4><p>The user's TLS handshake ends at a nearby edge. The edge keeps long-lived, tuned connections to the origin, so uncacheable requests still save round trips.</p></div>
+<div class="card"><span class="label">Edge compute</span><h4>Code at the PoP</h4><p>Small functions run at the edge: redirects, A/B bucketing, auth checks, personalizing cached HTML, image resizing.</p></div>
+<div class="card"><span class="label">Security</span><h4>DDoS and WAF</h4><p>Hundreds of PoPs spread an attack across the CDN's capacity. Lock the origin so it only accepts traffic from the CDN.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Bob's request again, with the shop's origin in a London cloud region and the cloud provider's own CDN in front. The post's 11 steps still apply; the names change.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Tiers differ.</b> CloudFront has the same shape as the post: edge locations, regional edge caches, and an optional Origin Shield in one region, which plays the central server's role. Azure Front Door has POPs and Microsoft's backbone to the origin, but no regional cache tier to configure.</li>
+<li><b>Edge selection.</b> CloudFront's DNS picks an edge by latency; Front Door uses anycast, so the network itself sends Bob to the nearest POP.</li>
+<li><b>Lock the origin.</b> Only the CDN should reach it: origin access control for S3, CloudFront's managed prefix list on the ALB's security group; on Azure, Private Link origins or the <code>X-Azure-FDID</code> header check.</li>
+<li><b>Code at the edge.</b> CloudFront Functions and Lambda@Edge run code at the edge. Front Door offers a rules engine (redirects, header changes, URL rewrites) rather than general code.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Mention the CDN early for any read-heavy design with media or static assets, then be ready to go one level deeper.</p></div>
+<ol class="steps">
+<li><p>Routing: CNAME into the CDN, GeoDNS or anycast to the nearest PoP.</p></li>
+<li><p>Tiers: edge → regional → central (shield) → origin.</p></li>
+<li><p>Push (upload ahead) vs. pull (fetch on first miss).</p></li>
+<li><p>Cache-Control, versioned URLs, purge APIs.</p></li>
+<li><p>Hit ratio drives cost and origin load; measure it.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Edge hit ratio drops from 98% to 90%. How much does origin traffic change?</summary><div><p>Misses go from 2% to 10%, so origin traffic rises 5× (ignoring regional tiers). Small changes in hit ratio have big effects on the origin.</p></div></details>
+<details class="qa"><summary>Why does the CDN's final A record have a TTL of 20 seconds?</summary><div><p>So it can steer users quickly: away from a failing or overloaded PoP, or to a better one as conditions change.</p></div></details>
+<details class="qa"><summary>Push CDN or pull CDN for a video platform's new uploads?</summary><div><p>Usually pull with pre-warming for expected hits: most uploads are rarely watched, so pushing everything everywhere wastes storage. Popular releases can be pushed ahead of time.</p></div></details>
+<details class="qa"><summary>Can you cache a page that shows the user's name?</summary><div><p>Not as a whole in a shared cache. Cache the shell and load the personal part separately, or assemble it at the edge with edge compute.</p></div></details>
+<details class="qa"><summary>What does an origin shield prevent?</summary><div><p>A "thundering herd" of misses: when a new object becomes popular, hundreds of PoPs would each fetch it from the origin. With a shield, they all ask one cache, which fetches it once.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-does-cdn-work">“How does CDN work?”</a> (Feb 22, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:530,minw:840,label:'How a CDN routes and serves a request',
+regions:[{x:360,y:20,w:630,h:380,t:'CDN provider',fill:1}],
+nodes:{user:{x:50,y:320,k:'user',t:'Bob'},res:{x:220,y:190,w:150,k:'svc',t:'DNS resolver'},auth:{x:220,y:70,w:170,t:'myshop.com DNS',s:'authoritative'},
+cdndns:{x:490,y:90,w:170,t:'CDN DNS',s:'www.myshop.cdn.com'},gslb:{x:800,y:190,w:200,k:'svc',t:'CDN load balancer',s:'www.myshop.lb.com'},
+edge:{x:470,y:320,w:150,k:'dark',t:'Edge server',s:'New York'},reg:{x:670,y:320,w:150,t:'Regional CDN',s:'Virginia'},shield:{x:870,y:320,w:150,t:'Central CDN'},
+origin:{x:870,y:470,w:160,h:60,k:'db',t:'Origin',s:'London web server'}},
+edges:{e1:{a:'user',b:'res',t:'www.myshop.com?',lx:-46},e2:{a:'res',b:'auth',o:-10,t:'A?',lx:-16},e2r:{a:'auth',b:'res',o:-10,t:'alias myshop.cdn',lx:62},
+e3:{a:'res',b:'cdndns',o:-8},e3r:{a:'cdndns',b:'res',o:-8,t:'myshop.lb.com',ly:22,lx:20},e4:{a:'res',b:'gslb',o:-9},e4r:{a:'gslb',b:'res',o:-9,t:'edge IP',lx:120,ly:14},
+e6:{a:'user',b:'edge',t:'GET /logo.png',ly:-12},e7:{a:'edge',b:'reg',t:'miss'},e8:{a:'reg',b:'shield',t:'miss'},e9:{a:'shield',b:'origin',t:'fetch',lx:-26}},
+steps:[{e:['e1'],t:'1–2 · Local cache, then the resolver',d:'Bob types <code>www.myshop.com</code>. His browser checks the local DNS cache, finds nothing, and asks the DNS resolver, usually run by his ISP.',p:'www?'},
+{e:['e2','e2r'],t:'3–4 · The shop\'s DNS returns an alias',d:'The resolver resolves the name recursively and ends at the shop\'s authoritative name server. Without a CDN it would return an IP. With a CDN it returns an alias: <code>www.myshop.cdn.com</code>.',p:'alias'},
+{e:['e3','e3r'],t:'5–6 · The CDN\'s name server',d:'The resolver asks the CDN\'s authoritative name server to resolve <code>www.myshop.cdn.com</code>. It returns the name of the CDN load balancer, <code>www.myshop.lb.com</code>.',p:'lb.com'},
+{e:['e4'],t:'7 · Pick the edge',d:'The resolver asks the CDN load balancer. It chooses the best edge server from the user\'s IP address, the user\'s ISP, the content requested, and server load.',p:'where?'},
+{e:['e4r','-e1'],n:['gslb','res','user'],t:'8–9 · The edge IP returns',d:'The load balancer returns the IP of an edge server in New York, and the resolver passes it to the browser.',p:'198.51.100.23'},
+{e:['e6'],t:'10 · Load from the edge',d:'Bob\'s browser loads the content from the New York edge, a few milliseconds away instead of an ocean away. Edge servers cache static content (pages, pictures, videos) and the results of edge computing.',p:'GET'},
+{e:['e7','e8','e9'],t:'11 · A miss goes upward',d:'If the edge doesn\'t have it, it asks the regional CDN server, then the central CDN server, and if needed the origin: the London web server.',p:'miss'},
+{e:['-e9','-e8','-e7','-e6'],n:['origin','shield','reg','edge','user'],t:'Cached on the way back',d:'Each tier keeps a copy according to Cache-Control. The next visitor in New York gets it straight from the edge.',p:'logo.png'}],
+cap:'The post\'s 11 steps: DNS aliases route Bob to an edge; misses climb through the CDN distribution network.'});
+
+/* cache sim */
+const g=id=>$('#'+id),N=10000,REQ=30000;
+function zipfSampler(s){const w=new Float64Array(N);let sum=0;for(let i=0;i<N;i++){sum+=1/Math.pow(i+1,s);w[i]=sum}return r=>{const x=r*sum;let lo=0,hi=N-1;while(lo<hi){const m=(lo+hi)>>1;if(w[m]<x)lo=m+1;else hi=m}return lo}}
+class LRU{constructor(c){this.c=c;this.m=new Map()}get(k){if(!this.m.has(k))return false;this.m.delete(k);this.m.set(k,1);return true}put(k){if(this.c<=0)return;if(this.m.has(k))this.m.delete(k);this.m.set(k,1);if(this.m.size>this.c)this.m.delete(this.m.keys().next().value)}}
+let tmr=null;
+function sim(){const s=+g('c-s').value,ep=+g('c-e').value,rp=+g('c-r').value;g('c-sv').textContent=s.toFixed(2);g('c-ev').textContent=ep+'% · '+Math.round(N*ep/100)+' objects';g('c-rv').textContent=rp?rp+'% · '+Math.round(N*rp/100)+' objects':'off';
+  clearTimeout(tmr);tmr=setTimeout(()=>{
+  let seed=12345;const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff};
+  const z=zipfSampler(s),E=new LRU(Math.round(N*ep/100)),R=new LRU(Math.round(N*rp/100));let eh=0,rh=0,oh=0;
+  for(let i=0;i<REQ;i++){const k=z(rnd());if(E.get(k)){eh++;continue}if(rp&&R.get(k)){rh++;E.put(k);continue}oh++;R.put(k);E.put(k)}
+  const lat=(eh*15+rh*(15+35)+oh*(15+35+110+60))/REQ,noCdn=110+60+40;
+  const rows=[['Edge hits',eh,'g'],['Regional hits',rh,''],['Origin fetches',oh,'r']];
+  g('c-bars').innerHTML=rows.map(([l,v,c])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${v/REQ*100}%"></span></span><span class="v">${(v/REQ*100).toFixed(1)}%</span></div>`).join('');
+  g('c-kv').innerHTML=[[(eh/REQ*100).toFixed(1)+'%','Edge hit ratio'],[(100-oh/REQ*100).toFixed(1)+'%','Offloaded from origin'],[Math.round(lat)+' ms','Average latency'],[Math.round(noCdn)+' ms','Without a CDN (far origin)']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  g('c-h').textContent=`${REQ.toLocaleString()} requests · ${N.toLocaleString()} objects`},60)}
+['c-s','c-e','c-r'].forEach(i=>g(i).addEventListener('input',sim));sim();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:580,minw:900,label:{aws:'CDN on AWS for a London shop',az:'CDN on Azure for a London shop'},
+regions:[{x:400,y:20,w:500,h:510,t:{aws:'CloudFront',az:'Azure Front Door'}}],
+nodes:{bob:{x:60,y:300,k:'user',any:['Bob','New York']},
+res:{x:230,y:190,w:160,k:'ext',any:['ISP resolver','recursive','ISP DNS resolver']},
+dns:{x:230,y:70,w:180,k:'svc',aws:['Route 53','www → alias','Amazon Route 53 (alias to the distribution)'],az:['Azure DNS','www → CNAME','Azure DNS (CNAME to the Front Door endpoint)'],r:'Shop\'s authoritative DNS',n:'Alias to the CDN\'s name.'},
+cdndns:{x:540,y:80,w:220,k:'svc',aws:['CloudFront DNS','d111…cloudfront.net','CloudFront DNS (latency-based edge choice)'],az:['Front Door DNS','myshop.azurefd.net','Front Door endpoint name (anycast)'],r:'CDN name server and load balancer',n:'Picks the edge for Bob.'},
+edge:{x:540,y:300,w:180,k:'dark',aws:['Edge location','New York','CloudFront edge location in New York'],az:['Front Door POP','New York','Azure Front Door POP in New York'],r:'Edge server',n:'TLS ends here; most requests end here.'},
+mid:{x:800,y:300,w:170,k:'svc',aws:['Regional cache','+ Origin Shield','CloudFront regional edge cache and Origin Shield in eu-west-2'],az:['Microsoft network','POP to origin','Microsoft global network (no regional cache tier)'],r:'Regional and central servers',n:'Collapse misses before the origin.'},
+origin:{x:1010,y:300,w:150,k:'svc',aws:['ALB London','eu-west-2 · ECS','Application Load Balancer and ECS in eu-west-2 (London)'],az:['App Service','UK South','Azure App Service in UK South (London)'],r:'Origin: London web server',n:'Pages and APIs.'},
+static:{x:1010,y:470,w:150,k:'db',aws:['S3 London','images · CSS · JS','Amazon S3 bucket in eu-west-2'],az:['Blob UK South','images · CSS · JS','Azure Blob Storage in UK South'],r:'Origin: static files',n:'Pictures and videos.'},
+fn:{x:540,y:470,w:180,k:'svc',aws:['CloudFront Functions','redirects · headers','CloudFront Functions and Lambda@Edge'],az:['Rules engine','redirects · headers','Azure Front Door rules engine'],r:'Edge computing',n:'Results can be cached like any content.'}},
+edges:{c1:{a:'bob',b:'res',t:'www.myshop.com?',lx:-50},c2:{a:'res',b:'dns',o:-8,ly:0,lx:-14,t:'3'},c3:{a:'dns',b:'res',o:-8,t:'4 alias',lx:40},c4:{a:'res',b:'cdndns',o:-8,t:'5, 7',ly:-12},c5:{a:'cdndns',b:'res',o:-8,t:'6, 8 edge IP',lx:24,ly:16},
+c6:{a:'bob',b:'edge',t:'10 GET',ly:-12},c7:{a:'edge',b:'mid',t:'11 miss',ly:-12},c8:{a:'mid',b:'origin',t:'miss',ly:-12},c9:{a:'mid',b:'static',t:'miss',lx:-20,ly:10},c10:{a:'edge',b:'fn',t:'run',lx:24}},
+steps:[{e:['c1'],t:'1–2. Bob asks his resolver',d:'Bob types <code>www.myshop.com</code>. Nothing in his local cache, so his ISP\'s resolver gets the query.',p:'www?'},
+{e:['c2','c3'],t:'3–4. The shop\'s DNS',d:{aws:'The resolver works down to {dns}. The record for <code>www</code> is an alias to the CloudFront distribution, <code>d111111abcdef8.cloudfront.net</code>, the "myshop.cdn.com" of the post.',az:'The resolver works down to {dns}. The record for <code>www</code> is a CNAME to the Front Door endpoint, <code>myshop-abc123.z01.azurefd.net</code>, the "myshop.cdn.com" of the post.'},p:'alias'},
+{e:['c4','c5'],t:'5–8. The CDN picks an edge',d:{aws:'The resolver asks CloudFront\'s DNS, which acts as the post\'s CDN load balancer: it picks the edge location with the lowest latency for Bob\'s resolver and returns its IPs.',az:'The resolver follows Front Door\'s names to an anycast address. Every POP announces it, so the network routes Bob to the nearest POP. This is the load balancer step done by routing.'},p:'edge IP'},
+{e:['-c1'],t:'9. Back to the browser',d:'The resolver returns the edge IP to Bob\'s browser.',p:'IP'},
+{e:['c6','c10'],t:'10. Load from New York',d:'Bob\'s browser connects to {edge}. TLS ends there. The product images and CSS are cached, and {fn} adds a country header for the page.',p:'hit'},
+{e:['c7','c8','c9'],t:'11. A miss crosses the ocean once',d:{aws:'A new product photo isn\'t in New York yet. The edge asks the regional edge cache, then Origin Shield in London, and the shield fetches it once from {static}. The HTML comes from {origin}.',az:'A new product photo isn\'t at the New York POP yet. Front Door fetches it over Microsoft\'s network from {static}; the HTML comes from {origin}.'},p:'miss'},
+{e:['-c7','-c6'],t:'Next visitor',d:'The photo is now cached at the edge, so the next shopper in New York gets it without going to London.',p:'hit'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

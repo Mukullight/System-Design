@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find the process eating your server</title>
+<meta name="description" content="Brendan Gregg's Linux observability map made clickable, a live vmstat symptom simulator, the USE method, the five tools in depth, playbooks for CPU, memory, disk and network, and eBPF tracing.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+main{--bg:#fff;--acc:var(--blue);--mut:var(--muted);--line:var(--rule)}
+.scroll{overflow-x:auto}
+.hero .maph{color:#fff;margin-top:clamp(36px,4vw,56px);max-width:30ch}
+.hero .tb[aria-pressed=true]{background:var(--green);color:#000}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}
+.ctrl .gap{flex:1}
+.stepper{display:flex;gap:8px}
+.hgrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px;align-items:start;margin-top:22px}
+.map{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px}
+.map .lbl{grid-column:1/13;font:500 11.5px var(--fm);text-transform:uppercase;letter-spacing:.06em;padding-top:6px;color:rgba(255,255,255,.85)}
+.map button{min-height:46px;border:1px solid rgba(255,255,255,.4);background:#fff;color:var(--ink);font:500 13.5px/1.15 var(--fb);padding:6px 4px;cursor:pointer;transition:background-color .3s,color .3s,transform .3s}
+.map button:hover{border-color:var(--green)}
+.map button small{display:block;font:400 11px/1.25 var(--fm);opacity:.68;margin-top:3px}
+.map button.hw{background:var(--tint)}
+.map button.seen{background:var(--accent-soft)}
+.map button.all{outline:2px dashed var(--green);outline-offset:-5px}
+.map button.on{background:var(--green);color:var(--ink);border-color:var(--ink);transform:scale(1.03);position:relative;z-index:1}
+.map button.go{animation:pulse 1.3s ease-out infinite}
+.map button:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(131,255,137,.75)}100%{box-shadow:0 0 0 14px rgba(131,255,137,0)}}
+.panel{background:#fff;color:var(--ink);padding:18px 18px 6px;border:1px solid var(--rule)}
+.panel h3{margin-top:4px}
+.panel code{background:var(--tint);border-color:rgba(16,24,235,.2);color:var(--ink)}
+.panel .cmd code{background:none;color:inherit}
+.narr{background:var(--tint);border:1px solid rgba(16,24,235,.22);padding:12px 14px 4px;margin-bottom:14px}
+.nh{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font:500 11.5px var(--fm);text-transform:uppercase;letter-spacing:.05em;color:var(--blue)}
+.pbar{height:4px;background:var(--rule);margin:8px 0 10px;overflow:hidden}
+.pbar i{display:block;height:100%;background:var(--blue);transition:width .4s}
+.tool{border-top:1px solid var(--rule);padding:12px 0 8px}
+.th{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.th b{font:500 15px var(--fm)}
+.tag{font:400 11px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);border:1px solid var(--rule);padding:1px 6px}
+.pkg{margin-left:auto;font:400 12px var(--fm);color:var(--muted)}
+.tool p{margin:4px 0 6px;font-size:15px}
+.tbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font:500 12px var(--fm);text-transform:uppercase;letter-spacing:.04em}
+.seg{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.seg button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;padding:0 14px;display:inline-flex;align-items:center;font:500 14px var(--fb);background:var(--soft);border:1px solid var(--rule);color:var(--ink)}
+.seg button:hover{border-color:var(--ink)}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.seg button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.psim{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:28px;margin-top:20px;align-items:start}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:start}
+.sixty{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,470px),1fr));column-gap:32px}
+.sixty li::after{display:none}
+.note{font-size:14px;color:var(--muted)}
+p.warn{font-size:15px;border-left:3px solid var(--red);padding-left:12px}
+.t5{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:32px;padding-block:28px;border-top:1px solid var(--ink)}
+.tn{font:500 clamp(30px,4vw,42px)/1 var(--fm);color:var(--blue);letter-spacing:-.02em}
+.q{font:italic 400 20px/1.4 var(--fd);color:var(--muted)}
+.pcols{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:10px 20px;margin:14px 0}
+.pcols div{font-size:15px;line-height:1.45}
+.pcols b{display:block;font:500 13.5px var(--fm);color:var(--blue)}
+.u{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.3fr);gap:2px 14px;align-items:center;border-top:1px solid var(--rule);padding:4px 0;font-size:15px}
+.pbk{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,500px),1fr));gap:36px 40px;margin-top:20px}
+.pbk article{border-top:1px solid var(--ink);padding-top:14px}
+.pbk .why{color:var(--muted);font-size:15px}
+.traps{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:24px 32px;margin-top:20px}
+.traps div{border-top:1px solid var(--ink);padding-top:12px}
+.traps h3{font-size:21px}
+.traps p{font-size:15px}
+.ebpf{width:100%;min-width:640px;height:auto;display:block;color:var(--ink);background:var(--grid-light),#fff;border:1px solid var(--rule)}
+.ebpf text{font-family:var(--fm)}
+.ebpf line{stroke:var(--blue)}
+.ebpf marker path{fill:var(--blue)}
+.flame{display:flex;flex-direction:column-reverse;gap:2px;margin:12px 0}
+.fr{position:relative;height:30px}
+.fr span{position:absolute;top:0;bottom:0;font:12.5px/30px var(--fm);padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#1d0b06;border:1px solid #fff}
+#q{font:400 16px var(--fb);min-height:44px;padding:0 14px;border:1.5px solid var(--rule-strong);background:#fff;color:var(--ink);width:min(100%,440px);border-radius:0}
+#q:focus{outline:0;border-color:var(--blue);box-shadow:0 0 0 3px var(--tint)}
+#ref table td:last-child code{white-space:pre-wrap}
+.pk2{font:400 12px var(--fm);color:var(--muted)}
+.blue blockquote{margin:16px 0 0;padding:20px 22px;background:rgba(255,255,255,.1);border:1px solid var(--rule-dark);color:#fff;font:400 clamp(18px,1.6vw,21px)/1.45 var(--fd);max-width:78ch}
+.blue .two{gap:40px}
+@media(max-width:880px){.hgrid,.psim,.two,.t5{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:881px){.panel{position:sticky;top:84px;max-height:calc(100vh - 104px);overflow:auto}}
+@media(max-width:640px){.map button small{display:none}.map button{font-size:12.5px}.u{grid-template-columns:minmax(0,1fr)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body data-root="../" data-post="linux-performance">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero" id="map">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Observability</span><span>/</span><span>17</span></nav>
+<h1>Find the process eating your server</h1>
+<p class="lead">How do you diagnose a mysterious process that's taking too much CPU, memory or IO? The post calls it a popular interview question and answers with Brendan Gregg's diagram of Linux tools, plus one line on each of five: vmstat, iostat, netstat, lsof and pidstat. This page covers those five in depth, how to read what they print, and what to run next.</p>
+<div class="meta"><span class="chip">24 min read</span><span class="chip">Clickable stack map</span><span class="chip">Live vmstat simulator</span><span class="chip">70+ tools</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-diagnose-a-mysterious-process">Original post · Mar 7, 2022</a></div>
+
+<h2 id="map-h" data-toc="Clickable tools map" class="maph">The Linux stack, and the tools that watch each layer</h2>
+<p class="lead">Brendan Gregg's map from the post, made clickable. Pick a layer to see its tools and commands, or follow a request down through the stack and back.</p>
+<div class="ctrl">
+<button type="button" class="tb trace" data-t="disk" aria-pressed="false">Follow a disk read</button>
+<button type="button" class="tb trace" data-t="net" aria-pressed="false">Follow a network send</button>
+<button type="button" class="tb trace" data-t="cpu" aria-pressed="false">Follow a busy thread</button>
+<span class="gap"></span>
+<span class="stepper">
+<button type="button" id="prev" class="tb" aria-label="Previous step">Back</button>
+<button type="button" id="play" class="tb pri">Pause</button>
+<button type="button" id="next" class="tb" aria-label="Next step">Next</button>
+</span>
+</div>
+<div class="ctrl">
+<button type="button" class="tb" data-l="all">Every layer: perf, Ftrace, LTTng, BCC, bpftrace</button>
+<button type="button" class="tb" data-l="sys">Whole system: sar, /proc, dmesg, dstat</button>
+</div>
+<div class="hgrid">
+<div id="mapgrid" class="map"></div>
+<aside id="panel" class="panel"></aside>
+</div>
+
+</header>
+
+
+<section class="sec" id="sim"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="sim-h" data-toc="vmstat symptom simulator">Read the symptoms in vmstat</h2>
+<p class="lead">Pick a problem. The terminal prints a new vmstat line every second, as it would on a real server, and the columns that give the problem away are marked in red. Below it is the next command you'd run; on the right, how to reason it through.</p>
+<div id="scen" class="seg" role="group" aria-label="Scenario"></div>
+<div class="psim">
+<div>
+<div class="tbar"><span>Live: <code>vmstat 1</code></span><button type="button" id="simpause" class="tb">Pause</button></div>
+<pre id="vm" class="term"></pre>
+<div class="tbar"><span>Drill-down</span></div>
+<pre id="drill" class="term"></pre>
+<p class="note">Simulated output from a 4-CPU, 16 GB server.</p>
+</div>
+<div>
+<h3>What it tells you</h3>
+<ol id="simsteps" class="steps"></ol>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="method"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Method</p>
+<h2 id="method-h" data-toc="USE and the 60-second check">The method: sweep everything, then drill down</h2>
+<p class="lead">A list of tools is not a method. The common mistake is to run the first tool you remember, see something odd, and chase it. Instead, define the problem, sweep every resource quickly, and only then go deep.</p>
+<div class="two">
+<div>
+<h3>Before any command: define the problem</h3>
+<ol class="steps">
+<li><p><b>What exactly is wrong?</b> Slow responses (latency), less work done (throughput), errors, or a resource alarm with no user impact?</p></li>
+<li><p><b>Since when, and what changed?</b> A deploy, a config change, more traffic, a kernel update, a cron job, a noisy neighbor?</p></li>
+<li><p><b>How wide is it?</b> One host or the whole fleet? One endpoint or all of them? Fleet-wide problems usually point at a shared dependency.</p></li>
+<li><p><b>Is there history?</b> <code>sar</code>, <code>atop</code> logs or your metrics system show what the box looked like before you logged in.</p></li>
+</ol>
+</div>
+<div>
+<h3>The USE method</h3>
+<p>For <b>every</b> resource, check <b>Utilization</b> (how busy it is), <b>Saturation</b> (how much work is queued waiting for it) and <b>Errors</b>. It works because it's a checklist: you don't stop at the first odd number. Software limits count as resources too.</p>
+<p><b>Pressure stall information</b> (kernel 4.20+) answers "is this resource actually slowing tasks down?" directly: <code>cat /proc/pressure/cpu</code>. Its <code>some avg10=</code> value is the percentage of the last 10 seconds that some task was stalled waiting on that resource.</p>
+</div>
+</div>
+<div class="scroll" style="margin-top:12px"><table class="stack">
+<thead><tr><th>Resource</th><th>Utilization</th><th>Saturation</th><th>Errors</th></tr></thead>
+<tbody>
+<tr><td>CPU</td><td><code>mpstat -P ALL 1</code> (100 − %idle)</td><td><code>vmstat</code> r above CPU count, <code>runqlat</code>, <code>/proc/pressure/cpu</code></td><td>Machine-check errors in <code>dmesg</code></td></tr>
+<tr><td>Memory</td><td><code>free -m</code>: used vs. available</td><td><code>vmstat</code> si/so, <code>sar -B</code> pgscand/s, <code>/proc/pressure/memory</code></td><td>OOM kills in <code>dmesg</code></td></tr>
+<tr><td>Disk</td><td><code>iostat -x</code> %util</td><td><code>iostat -x</code> aqu-sz and await, <code>/proc/pressure/io</code></td><td>I/O errors in <code>dmesg</code>, <code>smartctl -a /dev/sda</code></td></tr>
+<tr><td>Network</td><td><code>sar -n DEV 1</code> vs. link speed</td><td><code>nstat</code> drops and overflows, <code>ss</code> queues, <code>tc -s qdisc</code></td><td><code>ip -s link</code> errors, <code>ethtool -S</code></td></tr>
+<tr><td>File descriptors</td><td><code>ls /proc/PID/fd | wc -l</code> vs. <code>ulimit -n</code></td><td></td><td>"Too many open files" (EMFILE) in logs</td></tr>
+<tr><td>Threads and PIDs</td><td><code>ps -eLf | wc -l</code> vs. <code>/proc/sys/kernel/threads-max</code></td><td></td><td>fork fails with "Resource temporarily unavailable"</td></tr>
+<tr><td>Container CPU quota</td><td><code>cpu.stat</code> usage_usec</td><td><code>cpu.stat</code> nr_throttled, throttled_usec</td><td></td></tr>
+<tr><td>Container memory limit</td><td><code>memory.current</code> vs. <code>memory.max</code></td><td><code>memory.pressure</code></td><td><code>memory.events</code> oom_kill</td></tr>
+</tbody></table></div>
+
+<h3 style="margin-top:32px">The 60-second checklist</h3>
+<p>Brendan Gregg's first-minute routine from his time at Netflix. Run these in order as soon as you log in; between them they cover every resource.</p>
+<ol id="sixty" class="steps sixty"></ol>
+</div></section>
+
+<section class="sec" id="five"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The five tools</p>
+<h2 id="five-h" data-toc="vmstat, iostat, netstat, lsof, pidstat">The five tools from the post, in depth</h2>
+<p class="lead">The post gives each tool a one-line description. Below is what each one prints, what the columns mean, and the commands you'll actually use.</p>
+
+<article class="t5">
+<div>
+<h3 class="tn">vmstat</h3>
+<p class="q">"Reports information about processes, memory, paging, block IO, traps, and CPU activity."</p>
+<p>The first command on a slow box. Each line summarizes the whole machine for one interval, so you can see at a glance which resource is under pressure.</p>
+<div class="pcols">
+<div><b>r</b>Tasks running or waiting for a CPU. Consistently above the CPU count means CPU saturation.</div>
+<div><b>b</b>Tasks blocked in uninterruptible sleep, usually waiting on disk.</div>
+<div><b>swpd</b>Swap in use (kB). Growing means memory is short.</div>
+<div><b>free</b>Unused RAM. Low is normal: Linux uses spare RAM as cache.</div>
+<div><b>buff, cache</b>Buffers and page cache. The kernel reclaims these when needed.</div>
+<div><b>si, so</b>Swapped in and out per second. Any steady value means memory pressure.</div>
+<div><b>bi, bo</b>Blocks read from and written to disk per second (1 block = 1 KB).</div>
+<div><b>in, cs</b>Interrupts and context switches per second.</div>
+<div><b>us, sy</b>CPU time in user code vs. in the kernel.</div>
+<div><b>id</b>Idle CPU time.</div>
+<div><b>wa</b>Idle while waiting for I/O. High means disk is the bottleneck.</div>
+<div><b>st</b>Time stolen by the hypervisor. VMs only.</div>
+</div>
+<p class="warn"><b>Watch out:</b> the first line is an average since boot, so skip it. Inside a container, vmstat shows the whole host.</p>
+</div>
+<div>
+<pre class="term"><span class="pr">$</span> vmstat 1 4
+procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----
+ r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st
+<span class="dim"> 1  0      0 612034 210432 5203380    0    0     5    22  140  260  4  1 94  1  0</span>
+ <span class="hot">9</span>  0      0 611920 210432 5203412    0    0     0    16 4120 8812 <span class="hot">91</span>  6  <span class="hot">3</span>  0  0
+<span class="hot">11</span>  0      0 611884 210432 5203440    0    0     0    40 4388 9102 <span class="hot">92</span>  6  <span class="hot">2</span>  0  0
+<span class="hot">10</span>  0      0 611860 210432 5203466    0    0     0    12 4251 8990 <span class="hot">93</span>  5  <span class="hot">2</span>  0  0</pre>
+<p class="note">Grey line: since boot, ignore. Red: r ≈ 10 on 4 CPUs, us 92, id 2. That's a CPU-bound workload.</p>
+<div class="uses">
+<div class="u"><span>Live, one line a second</span><div class="cmd"><code>vmstat 1</code></div></div>
+<div class="u"><span>Wide columns so big numbers line up</span><div class="cmd"><code>vmstat -w 1</code></div></div>
+<div class="u"><span>Memory in MB</span><div class="cmd"><code>vmstat -S M 1</code></div></div>
+<div class="u"><span>One minute of timestamped samples for a ticket</span><div class="cmd"><code>vmstat -t 5 12</code></div></div>
+<div class="u"><span>Counters since boot: forks, faults, interrupts</span><div class="cmd"><code>vmstat -s</code></div></div>
+<div class="u"><span>Read and write totals per disk</span><div class="cmd"><code>vmstat -d</code></div></div>
+</div>
+</div>
+</article>
+
+<article class="t5">
+<div>
+<h3 class="tn">iostat</h3>
+<p class="q">"Reports CPU and input/output statistics of the system."</p>
+<p>Shows which disk is busy, how slow it is, and whether requests are piling up. Always use <code>-x</code>; the default output leaves out latency.</p>
+<div class="pcols">
+<div><b>r/s, w/s</b>Reads and writes completed per second (IOPS).</div>
+<div><b>rkB/s, wkB/s</b>Throughput.</div>
+<div><b>rrqm/s, wrqm/s</b>Requests merged with neighbors before being sent to the device.</div>
+<div><b>r_await, w_await</b>Average ms per request, including time in the queue. This is the latency your app feels.</div>
+<div><b>rareq-sz, wareq-sz</b>Average request size in kB. Small sizes mean random I/O.</div>
+<div><b>aqu-sz</b>Average requests queued or in flight. Consistently above 1 on a single disk means saturation.</div>
+<div><b>%util</b>Share of time the device had at least one request. Misleading on SSD, NVMe and RAID.</div>
+<div><b>%iowait</b>In the avg-cpu block. Same as vmstat wa.</div>
+</div>
+<p class="warn"><b>Watch out:</b> an NVMe drive at 100% %util may still have plenty of capacity, because it serves many requests in parallel. Trust await and aqu-sz. Ignore svctm; it's deprecated.</p>
+</div>
+<div>
+<pre class="term"><span class="pr">$</span> iostat -xzy 1 1
+avg-cpu:  %user   %nice %system %iowait  %steal   %idle
+           4.12    0.00    5.88   <span class="hot">54.90</span>    0.00   35.10
+
+Device     r/s     w/s   rkB/s     wkB/s  r_await  w_await  aqu-sz   %util
+nvme0n1   12.0    34.0   192.0     544.0     0.21     0.35    0.01    1.20
+sdb       41.0  1830.0   164.0  117120.0    12.30   <span class="hot">182.60</span>  <span class="hot">334.10</span>  <span class="hot">100.00</span></pre>
+<p class="note">Some columns trimmed. sdb is saturated: 334 requests queued, 183 ms per write. The NVMe drive is idle.</p>
+<div class="uses">
+<div class="u"><span>Extended stats, hide idle devices, skip the since-boot report</span><div class="cmd"><code>iostat -xzy 1</code></div></div>
+<div class="u"><span>Throughput in MB</span><div class="cmd"><code>iostat -xmzy 1</code></div></div>
+<div class="u"><span>One device and its partitions</span><div class="cmd"><code>iostat -xy -p sdb 1</code></div></div>
+<div class="u"><span>LVM names instead of dm-0, dm-1</span><div class="cmd"><code>iostat -xzyN 1</code></div></div>
+<div class="u"><span>Timestamp each report</span><div class="cmd"><code>iostat -xzyt 1</code></div></div>
+<div class="u"><span>CPU summary only</span><div class="cmd"><code>iostat -c 1</code></div></div>
+</div>
+</div>
+</article>
+
+<article class="t5">
+<div>
+<h3 class="tn">netstat <span class="muted">and ss</span></h3>
+<p class="q">"Displays statistical data related to IP, TCP, UDP, and ICMP protocols."</p>
+<p>Sockets, connection states and protocol counters. <code>netstat</code> comes from the old net-tools package; modern systems use <code>ss</code>, <code>ip</code> and <code>nstat</code>, which are faster and show more. The connection states are where most of the clues are:</p>
+<div class="pcols">
+<div><b>LISTEN</b>Waiting for connections. Recv-Q is the accept backlog; Send-Q is its limit. Recv-Q near Send-Q means new connections are being dropped.</div>
+<div><b>ESTABLISHED</b>Open connections. Recv-Q is data your app hasn't read yet; Send-Q is data the peer hasn't acknowledged.</div>
+<div><b>TIME_WAIT</b>Closed by this side and held about 60 s. Normal; tens of thousands means connections aren't being reused.</div>
+<div><b>CLOSE_WAIT</b>The peer closed but your app never called close(). A growing count is a connection leak in your code.</div>
+<div><b>SYN_SENT</b>Outgoing connection waiting for a reply. Many means the remote side is down or firewalled.</div>
+<div><b>SYN_RECV</b>Handshake half done. A pile-up suggests a SYN flood or a full accept queue.</div>
+</div>
+<p class="warn"><b>Watch out:</b> without sudo, <code>-p</code> only shows your own processes. netstat reads /proc and gets slow with 100k+ sockets; ss doesn't.</p>
+</div>
+<div>
+<pre class="term"><span class="pr">$</span> ss -s
+Total: 19312
+TCP:   18843 (estab 412, closed 18290, orphaned 3, timewait <span class="hot">18290</span>)
+
+<span class="pr">$</span> ss -tan state close-wait | wc -l
+<span class="hot">2407</span>
+
+<span class="pr">$</span> netstat -s | grep -i -E 'retrans|overflow'
+    48211 segments retransmitted
+    <span class="hot">1203 times the listen queue of a socket overflowed</span></pre>
+<p class="note">Three separate problems: no connection reuse (TIME_WAIT), a socket leak (CLOSE_WAIT), and an app that accepts connections too slowly (listen overflow).</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Question</th><th>netstat</th><th>Modern equivalent</th></tr></thead>
+<tbody>
+<tr><td>Listening ports and owners</td><td><code>netstat -tulpn</code></td><td><code>ss -tulpn</code></td></tr>
+<tr><td>All TCP connections</td><td><code>netstat -tanp</code></td><td><code>ss -tanp</code></td></tr>
+<tr><td>Count by state</td><td><code>netstat -tan | awk '{print $6}' | sort | uniq -c</code></td><td><code>ss -s</code></td></tr>
+<tr><td>Protocol counters</td><td><code>netstat -s</code></td><td><code>nstat -az</code></td></tr>
+<tr><td>Interface errors</td><td><code>netstat -i</code></td><td><code>ip -s link</code></td></tr>
+<tr><td>Routes</td><td><code>netstat -rn</code></td><td><code>ip route</code></td></tr>
+<tr><td>RTT and retransmits per connection</td><td></td><td><code>ss -ti dst 10.0.4.12</code></td></tr>
+</tbody></table></div>
+</div>
+</article>
+
+<article class="t5">
+<div>
+<h3 class="tn">lsof</h3>
+<p class="q">"Lists open files of the current system."</p>
+<p>On Linux nearly everything is a file: regular files, directories, libraries, sockets, pipes, devices. lsof shows which process holds which, which answers "who's using this port", "why is the disk still full" and "why can't I unmount".</p>
+<div class="pcols">
+<div><b>cwd</b>The process's current working directory.</div>
+<div><b>txt</b>The program's binary.</div>
+<div><b>mem</b>Memory-mapped files and shared libraries.</div>
+<div><b>3r, 41u, 57w</b>File descriptor number plus mode: r read, w write, u both.</div>
+<div><b>REG, DIR</b>Regular file, directory.</div>
+<div><b>IPv4, IPv6</b>Network socket. NAME shows both ends and the state.</div>
+<div><b>unix, FIFO</b>Local sockets and pipes.</div>
+<div><b>(deleted)</b>Removed from disk but still open, so its space is not freed.</div>
+</div>
+<p class="warn"><b>Watch out:</b> always add <code>-n -P</code>. Without them lsof does DNS and port-name lookups and can take minutes on a busy server. Compare a process's FD count with its limit in <code>/proc/PID/limits</code>.</p>
+</div>
+<div>
+<pre class="term"><span class="pr">$</span> lsof -nP -p 4182
+COMMAND    PID USER  FD   TYPE  DEVICE    SIZE/OFF    NODE NAME
+api-serv  4182 app  cwd    DIR   259,2        4096 1310721 /opt/app
+api-serv  4182 app  txt    REG   259,2    48211960 2883591 /opt/app/bin/api-server
+api-serv  4182 app    3r   REG   259,2     6123120 2884010 /opt/app/data/geo.db
+api-serv  4182 app   41u  IPv4  991823         0t0     TCP 10.0.1.5:8080->10.0.4.12:51544 (ESTABLISHED)
+api-serv  4182 app   57w   REG   259,2 <span class="hot">39812301824</span> 3932172 /var/log/app/app.log.1 <span class="hot">(deleted)</span></pre>
+<p class="note">A 39 GB rotated log, deleted but still held open: <code>df</code> counts it, <code>du</code> can't see it.</p>
+<div class="uses">
+<div class="u"><span>Everything one process has open</span><div class="cmd"><code>lsof -nP -p &lt;PID&gt;</code></div></div>
+<div class="u"><span>Who is using a port</span><div class="cmd"><code>lsof -nP -i :8080</code></div></div>
+<div class="u"><span>All listening TCP sockets</span><div class="cmd"><code>lsof -nP -iTCP -sTCP:LISTEN</code></div></div>
+<div class="u"><span>Connections to one host</span><div class="cmd"><code>lsof -nP -i @10.0.4.12</code></div></div>
+<div class="u"><span>Deleted files still holding disk space</span><div class="cmd"><code>lsof -nP +L1</code></div></div>
+<div class="u"><span>Why can't I unmount this?</span><div class="cmd"><code>lsof /mnt/data</code></div></div>
+<div class="u"><span>Everything a user has open</span><div class="cmd"><code>lsof -nP -u app</code></div></div>
+<div class="u"><span>Fast FD count, no lsof needed</span><div class="cmd"><code>ls /proc/&lt;PID&gt;/fd | wc -l</code></div></div>
+</div>
+</div>
+</article>
+
+<article class="t5">
+<div>
+<h3 class="tn">pidstat</h3>
+<p class="q">"Monitors the utilization of system resources by all or specified processes, including CPU, memory, device IO, task switching, threads, etc."</p>
+<p>Once vmstat tells you which resource is struggling, pidstat tells you which process (and which thread) is responsible. Unlike top, it prints a running log, so you can compare samples and paste them into a ticket.</p>
+<div class="pcols">
+<div><b>-u %usr %system %wait</b>CPU split. %wait is time ready to run but waiting for a CPU. %CPU can exceed 100 on multi-core machines.</div>
+<div><b>-r minflt/s majflt/s RSS</b>Page faults and resident memory. Major faults read from disk. Watch RSS over time for leaks.</div>
+<div><b>-d kB_rd/s kB_wr/s iodelay</b>Disk I/O per process. iodelay is clock ticks spent waiting on block I/O.</div>
+<div><b>-w cswch/s nvcswch/s</b>Voluntary switches (blocked on I/O or locks) vs. involuntary (preempted: CPU contention).</div>
+<div><b>-t</b>Per thread, with TGID (process) and TID (thread).</div>
+<div><b>-v threads fd-nr</b>Thread and open-file counts. Steady growth means a leak.</div>
+</div>
+<p class="warn"><b>Watch out:</b> processes that start and exit between samples are missed; use <code>execsnoop</code> for those. <code>-I</code> makes %CPU a share of all CPUs instead of one.</p>
+</div>
+<div>
+<pre class="term"><span class="pr">$</span> pidstat -t -p 4182 1 1
+Average:  UID  TGID   TID    %usr %system  %guest   %wait    %CPU  Command
+Average: 1000  4182     -  <span class="hot">388.00</span>    7.00    0.00   <span class="hot">35.00</span>  395.00  api-server
+Average: 1000     -  4190   <span class="hot">99.00</span>    1.00    0.00    9.00  100.00  |__worker-1
+Average: 1000     -  4191   <span class="hot">98.00</span>    2.00    0.00    8.00  100.00  |__worker-2
+Average: 1000     -  4192   97.00    2.00    0.00    9.00   99.00  |__worker-3
+Average: 1000     -  4188    0.00    0.00    0.00    0.00    0.00  |__gc</pre>
+<p class="note">One process using all 4 cores, spread across its worker threads, and still waiting 35% of the time for more CPU.</p>
+<div class="uses">
+<div class="u"><span>CPU per process, every second</span><div class="cmd"><code>pidstat 1</code></div></div>
+<div class="u"><span>Memory and page faults</span><div class="cmd"><code>pidstat -r 1</code></div></div>
+<div class="u"><span>Disk I/O per process</span><div class="cmd"><code>pidstat -d 1</code></div></div>
+<div class="u"><span>Context switches</span><div class="cmd"><code>pidstat -w 1</code></div></div>
+<div class="u"><span>Find the hot thread</span><div class="cmd"><code>pidstat -t -p &lt;PID&gt; 1</code></div></div>
+<div class="u"><span>Thread and FD counts (leaks)</span><div class="cmd"><code>pidstat -v -p &lt;PID&gt; 5</code></div></div>
+<div class="u"><span>Only processes matching a name</span><div class="cmd"><code>pidstat -C nginx 1</code></div></div>
+<div class="u"><span>CPU, memory and disk on one line, for logs</span><div class="cmd"><code>pidstat -urdh 5</code></div></div>
+</div>
+</div>
+</article>
+</div></section>
+
+<section class="sec soft" id="play"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Playbooks</p>
+<h2 id="play-h" data-toc="Playbooks by symptom">Playbooks: what to run for each symptom</h2>
+<p class="lead">Once the sweep points at a resource, work down these in order. Replace &lt;PID&gt;, &lt;TID&gt; and &lt;IP&gt; with your values. Commands ending in -bpfcc are the Ubuntu names of BCC tools.</p>
+<div id="pbk" class="pbk"></div>
+</div></section>
+
+<section class="sec" id="tracing"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Profilers and tracers</p>
+<h2 id="tracing-h" data-toc="perf, flame graphs and eBPF">Beyond counters: profilers and tracers</h2>
+<p class="lead">Counters tell you which resource is in trouble. Tracers tell you why: the exact function, file, connection or stack trace. That's the long arrow on the left of Gregg's map, which reaches every layer.</p>
+<div class="two">
+<div>
+<ol class="steps">
+<li><p><b>perf</b>: the kernel's built-in profiler. Samples CPU stacks (<code>perf record -g</code>), reads hardware counters (<code>perf stat</code>: instructions per cycle, cache misses) and traces events. The usual first step for "where is the CPU going?".</p></li>
+<li><p><b>Ftrace</b>: a tracer built into every kernel, under <code>/sys/kernel/tracing</code>. Function graphs and event tracing with nothing to install; <code>trace-cmd</code> is its friendlier front end.</p></li>
+<li><p><b>LTTng</b>: records kernel and user-space events to files with very low overhead, for detailed timeline analysis afterward.</p></li>
+<li><p><b>BCC</b>: a toolkit of 100+ ready-made eBPF tools. Most lowercase names on the map (<code>biolatency</code>, <code>execsnoop</code>, <code>tcplife</code>, <code>offcputime</code>…) come from it.</p></li>
+<li><p><b>bpftrace</b>: a short language for writing your own eBPF tools, often as one-liners. Good for questions no ready-made tool answers.</p></li>
+</ol>
+<p class="note">eBPF tools need root and a reasonably recent kernel (4.9 at minimum; 5.x or later works best).</p>
+</div>
+<figure>
+<div class="scroll">
+<svg class="ebpf" viewBox="0 0 820 330" role="img" aria-label="How eBPF tools work: a tool compiles to BPF bytecode, the kernel verifies it and attaches it to hooks, events update in-kernel maps, and the tool reads only the summary.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<rect x="0" y="0" width="820" height="128" fill="currentColor" fill-opacity=".05"/>
+<rect x="0" y="142" width="820" height="188" fill="currentColor" fill-opacity=".1"/>
+<text x="16" y="26" font-size="14" font-weight="700" fill="currentColor">User space</text>
+<text x="16" y="168" font-size="14" font-weight="700" fill="currentColor">Kernel</text>
+<rect x="30" y="46" width="200" height="56" fill="var(--bg)" stroke="currentColor"/>
+<text x="130" y="70" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">BCC tool or</text>
+<text x="130" y="89" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">bpftrace script</text>
+<rect x="320" y="46" width="160" height="56" fill="var(--bg)" stroke="currentColor"/>
+<text x="400" y="79" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">BPF bytecode</text>
+<rect x="580" y="46" width="210" height="56" fill="var(--bg)" stroke="currentColor"/>
+<text x="685" y="70" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Summary on screen</text>
+<text x="685" y="89" text-anchor="middle" font-size="13" fill="currentColor">histograms, counts, stacks</text>
+<line x1="230" y1="74" x2="317" y2="74" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="274" y="66" text-anchor="middle" font-size="13" fill="currentColor">compiles</text>
+<line x1="400" y1="102" x2="400" y2="177" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="410" y="124" font-size="13" fill="currentColor">bpf() syscall</text>
+<rect x="320" y="180" width="160" height="50" fill="var(--bg)" stroke="currentColor"/>
+<text x="400" y="201" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Verifier + JIT</text>
+<text x="400" y="219" text-anchor="middle" font-size="13" fill="currentColor">proves it's safe</text>
+<line x1="400" y1="230" x2="400" y2="259" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="410" y="250" font-size="13" fill="currentColor">attaches to</text>
+<rect x="30" y="262" width="105" height="42" fill="var(--bg)" stroke="currentColor"/>
+<text x="82" y="288" text-anchor="middle" font-size="13" fill="currentColor">kprobes</text>
+<rect x="145" y="262" width="120" height="42" fill="var(--bg)" stroke="currentColor"/>
+<text x="205" y="288" text-anchor="middle" font-size="13" fill="currentColor">tracepoints</text>
+<rect x="275" y="262" width="100" height="42" fill="var(--bg)" stroke="currentColor"/>
+<text x="325" y="288" text-anchor="middle" font-size="13" fill="currentColor">uprobes</text>
+<rect x="385" y="262" width="115" height="42" fill="var(--bg)" stroke="currentColor"/>
+<text x="442" y="288" text-anchor="middle" font-size="13" fill="currentColor">perf events</text>
+<line x1="500" y1="283" x2="577" y2="283" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="539" y="274" text-anchor="middle" font-size="13" fill="currentColor">every event</text>
+<rect x="580" y="240" width="210" height="66" fill="var(--bg)" stroke="var(--acc)" stroke-width="2.5"/>
+<text x="685" y="263" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">BPF maps</text>
+<text x="685" y="281" text-anchor="middle" font-size="13" fill="currentColor">counts and histograms</text>
+<text x="685" y="298" text-anchor="middle" font-size="13" fill="currentColor">built inside the kernel</text>
+<line x1="685" y1="240" x2="685" y2="105" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="695" y="166" font-size="13" fill="currentColor">tool reads</text>
+<text x="695" y="184" font-size="13" fill="currentColor">the summary</text>
+</svg>
+</div>
+<figcaption>Why eBPF tools are cheap enough for production: the counting happens inside the kernel at each event, and only the summary crosses into user space. strace, by contrast, stops the process at every syscall.</figcaption>
+</figure>
+</div>
+
+<div class="two" style="margin-top:32px">
+<div>
+<h3>bpftrace one-liners</h3>
+<p>Syscalls per second, by process name:</p>
+<div class="cmd"><code>bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); } interval:s:1 { print(@); clear(@); }'</code></div>
+<p>Every new process as it starts:</p>
+<div class="cmd"><code>bpftrace -e 'tracepoint:sched:sched_process_exec { printf("%d %s\n", pid, comm); }'</code></div>
+<p>CPU stack samples for one process (press Ctrl-C to print):</p>
+<div class="cmd"><code>bpftrace -e 'profile:hz:99 /pid == &lt;PID&gt;/ { @[ustack] = count(); }'</code></div>
+<p>Size distribution of file reads by one process:</p>
+<div class="cmd"><code>bpftrace -e 'kretprobe:vfs_read /pid == &lt;PID&gt;/ { @bytes = hist(retval); }'</code></div>
+<p>Page faults by process:</p>
+<div class="cmd"><code>bpftrace -e 'software:page-faults:1 { @[comm] = count(); }'</code></div>
+</div>
+<div>
+<h3>Reading a flame graph</h3>
+<p>Record CPU stacks with <code>perf record -F 99 -g -p &lt;PID&gt; -- sleep 30</code>, then render them with Brendan Gregg's FlameGraph scripts (see the CPU playbook above).</p>
+<div class="flame" id="flame"></div>
+<p class="note">Example flame graph from a made-up profile.</p>
+<ol class="steps">
+<li><p>Each box is a function. The box under it is its caller.</p></li>
+<li><p>Width is the share of CPU samples, so wide means expensive. The x-axis is sorted alphabetically, not by time.</p></li>
+<li><p>The top edge is what was actually running on the CPU. Wide plateaus there are your hot spots.</p></li>
+<li><p>Here, <code>parse_body</code> takes 55% of the CPU, mostly in <code>json_parse_value</code>, and garbage collection takes another 20%.</p></li>
+</ol>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="traps"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Traps</p>
+<h2 id="traps-h" data-toc="Classic traps">Classic traps</h2>
+<p class="lead">Readings that fool people, and what they actually mean.</p>
+<div id="trapgrid" class="traps"></div>
+</div></section>
+
+<section class="sec" id="ref"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Reference</p>
+<h2 id="ref-h" data-toc="Every tool on the map">Every tool on the map, and a few more</h2>
+<p class="lead">Filter by tool, layer or problem. Most of these need sudo. On Ubuntu, BCC tools end in -bpfcc (<code>biolatency-bpfcc</code>); on RHEL and Fedora they live in <code>/usr/share/bcc/tools/</code> without the suffix.</p>
+<label for="q" style="display:block;font-weight:600;margin-bottom:6px">Filter tools</label>
+<input id="q" type="search" placeholder="Try disk, retrans, memory or leak" autocomplete="off">
+<p id="qn" class="note" style="margin-top:8px"></p>
+<div class="scroll"><table class="stack" id="reftab"><thead><tr><th>Tool</th><th>Layer</th><th>What it shows</th><th>Try</th></tr></thead><tbody></tbody></table></div>
+</div></section>
+
+<section class="sec soft" id="install"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Install</p>
+<h2 id="install-h" data-toc="Installing the tools">Installing them</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Package</th><th>Tools</th><th>Debian / Ubuntu</th><th>RHEL / Fedora</th></tr></thead>
+<tbody>
+<tr><td>procps</td><td>vmstat, free, top, ps, slabtop, pmap</td><td><code>apt install procps</code></td><td><code>dnf install procps-ng</code></td></tr>
+<tr><td>sysstat</td><td>iostat, pidstat, mpstat, sar</td><td><code>apt install sysstat</code></td><td><code>dnf install sysstat</code></td></tr>
+<tr><td>iproute2</td><td>ss, ip, nstat, tc</td><td><code>apt install iproute2</code></td><td><code>dnf install iproute</code></td></tr>
+<tr><td>net-tools</td><td>netstat (legacy)</td><td><code>apt install net-tools</code></td><td><code>dnf install net-tools</code></td></tr>
+<tr><td>BCC</td><td>biolatency, execsnoop, tcplife, offcputime and 100+ more</td><td><code>apt install bpfcc-tools</code></td><td><code>dnf install bcc-tools</code></td></tr>
+<tr><td>bpftrace</td><td>bpftrace</td><td><code>apt install bpftrace</code></td><td><code>dnf install bpftrace</code></td></tr>
+<tr><td>perf</td><td>perf, turbostat</td><td><code>apt install linux-tools-common linux-tools-$(uname -r)</code></td><td><code>dnf install perf</code></td></tr>
+<tr><td>Others</td><td>lsof, strace, ltrace, tcpdump, ethtool, iotop, numactl, blktrace</td><td><code>apt install lsof strace ltrace tcpdump ethtool iotop numactl blktrace</code></td><td>Same names with <code>dnf install</code></td></tr>
+</tbody></table></div>
+<p style="margin-top:14px"><b>Turn on sar history now, before you need it:</b> <code>systemctl enable --now sysstat</code>. On Debian and Ubuntu, also set <code>ENABLED="true"</code> in <code>/etc/default/sysstat</code>. Without this, sar can't show you what happened at 3 a.m.</p>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The same diagnosis on a cloud VM. The tools on the box are the same; the cloud adds the alarm that starts it, a way in without an open SSH port, a way to run the checklist on the whole fleet, and a few causes that only exist in the cloud. The example: at 03:10 one of twelve web servers runs at 95% CPU.</p>
+<div id="cl-main"></div>
+<h3>Causes that only show up in the cloud</h3>
+<ul>
+<li><b>CPU credits.</b> Burstable instances (T family on AWS, B-series on Azure) run at full speed only while they have credits. When credits run out the CPU is capped, which looks like a slow process with no obvious cause. Check <code>CPUCreditBalance</code> in CloudWatch or "CPU Credits Remaining" in Azure Monitor.</li>
+<li><b>Steal time.</b> A high <code>st</code> column in vmstat or top means the hypervisor is giving your vCPU's time to someone else. Move to a larger or non-burstable size.</li>
+<li><b>Disk limits.</b> EBS volumes and Azure managed disks have IOPS and throughput caps. When a process hits them, iostat shows high <code>await</code> and a long queue while the disk itself looks idle. Compare with <code>VolumeQueueLength</code> (AWS) or "Data Disk IOPS Consumed Percentage" (Azure).</li>
+<li><b>Network allowance.</b> Instance types have packet-per-second and bandwidth limits. <code>ethtool -S eth0</code> on AWS shows counters such as <code>pps_allowance_exceeded</code>.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Interview</p>
+<h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2>
+<p class="lead">Interviewers look for a method, and the right tool for each layer. Walk through it in this order:</p>
+<div class="two">
+<ol class="steps">
+<li><p><b>Clarify.</b> What's the symptom, since when, what changed, one host or many?</p></li>
+<li><p><b>Check the obvious.</b> <code>dmesg</code> for OOM kills and hardware errors, <code>uptime</code> for load trend, recent deploys.</p></li>
+<li><p><b>Sweep every resource.</b> The 60-second checklist, applying USE to each one.</p></li>
+<li><p><b>Find the process, then the thread.</b> <code>pidstat</code>, <code>top -H</code>, <code>pidstat -t</code>.</p></li>
+<li><p><b>Find the code path.</b> CPU: <code>perf</code> and a flame graph. Waiting: <code>offcputime</code>. Disk: <code>biosnoop</code>. Network: <code>ss -ti</code>, <code>tcpretrans</code>.</p></li>
+<li><p><b>Check the environment.</b> Container limits and throttling, steal time, the kernel log.</p></li>
+<li><p><b>Fix and verify</b> with the same metrics, then write down what you found.</p></li>
+</ol>
+<blockquote>"First I'd clarify the symptom: what's slow, since when, and what changed. Then I'd sweep the box top-down with <code>uptime</code>, <code>dmesg</code>, <code>vmstat</code>, <code>mpstat</code>, <code>pidstat</code>, <code>iostat</code>, <code>free</code> and <code>sar -n</code>, checking utilization, saturation and errors for each resource. Once I know which resource it is, I'd narrow down to the process and thread with <code>pidstat</code>, then to the code path with <code>perf</code> and a flame graph, or with eBPF tools like <code>biosnoop</code> or <code>offcputime</code> if it's waiting rather than computing. I'd also check <code>lsof</code> for leaked files or sockets and whether a container limit is throttling it. Then I'd fix it and confirm the same metrics recover."</blockquote>
+</div>
+</div></section>
+
+
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Five questions</h2>
+<details class="qa"><summary>vmstat shows r = 12 on a 4-CPU machine and id = 1. What's going on?</summary><div><p>CPU saturation: three runnable tasks per CPU and no idle time. Next, find who with <code>pidstat 1</code> or <code>top</code>, then which code with <code>perf top</code> or a flame graph.</p></div></details>
+<details class="qa"><summary>wa is 40% but %util on every disk is low. Possible?</summary><div><p>Yes. wa is idle time while some I/O is pending, which can include network filesystems such as NFS, or a single slow device among many. Check <code>iostat -x</code> per device, <code>nfsiostat</code>, and <code>/proc/pressure/io</code>.</p></div></details>
+<details class="qa"><summary>free shows only 200 MB free on a 16 GB box. Is memory the problem?</summary><div><p>Probably not. Linux fills spare RAM with page cache. Look at the "available" column, and at swap activity (si/so) and major faults. Only those indicate real memory pressure.</p></div></details>
+<details class="qa"><summary>A container is slow but the host looks idle. What do you check?</summary><div><p>Its cgroup CPU quota: <code>nr_throttled</code> and <code>throttled_usec</code> in <code>cpu.stat</code>. A container capped at 2 CPUs is throttled at 2 CPUs of use even if the host has 62 idle.</p></div></details>
+<details class="qa"><summary>Why is <code>lsof</code> slow on a busy server, and how do you speed it up?</summary><div><p>By default it resolves IP addresses to hostnames and ports to service names. Add <code>-n -P</code> to skip lookups, and filter by <code>-p PID</code>.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-diagnose-a-mysterious-process">“How to diagnose a mysterious process that's taking too much CPU, memory, IO, etc”</a> (Mar 7, 2022) by Alex Xu, ByteByteGo newsletter. Map based on Brendan Gregg's <a href="https://www.brendangregg.com/linuxperf.html">Linux performance observability tools</a> diagram (2021), which the post uses. The 60-second checklist and USE method are also Gregg's. Terminal outputs on this page are illustrative.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cmd=c=>`<div class="cmd"><code>${esc(c)}</code></div>`;
+const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const addCopy=()=>$$('.cmd:not(.has)').forEach(d=>{d.classList.add('has');d.insertAdjacentHTML('beforeend','<button type="button" class="cp" aria-label="Copy command">Copy</button>')});
+
+/* tools: name -> [layer, what it shows, example, package, not-on-map] */
+const T={
+"top":["Applications","Live view of processes by CPU and memory. Press 1 for per-CPU, H for threads, P or M to sort.","top -H -p <PID>","procps"],
+"atop":["Applications","Like top, plus disk and network per process. Keeps daily logs you can replay after an incident.","atop -r /var/log/atop/atop_$(date +%Y%m%d)","atop"],
+"ps":["Applications","Snapshot of processes. Custom columns show state, wait channel and memory.","ps -eo pid,ppid,stat,%cpu,%mem,rss,wchan:20,cmd --sort=-%cpu | head","procps"],
+"pidstat":["Applications","Per-process CPU, memory, disk and context switches, printed every interval.","pidstat -u -r -d -w 1","sysstat"],
+"ltrace":["System libraries","Traces calls into shared libraries (malloc, strlen, getaddrinfo). High overhead.","ltrace -c -p <PID>","ltrace"],
+"gethostlatency":["System libraries","Latency of every DNS lookup made through libc, with the process that made it.","gethostlatency-bpfcc","bpfcc-tools"],
+"memleak":["System libraries","Tracks allocations that are never freed and prints the stacks that made them.","memleak-bpfcc -p <PID> 30","bpfcc-tools",1],
+"strace":["System call interface","Every syscall with arguments and duration. Uses ptrace, so it can slow the target 10x or more.","strace -f -tt -T -p <PID>","strace"],
+"syscount":["System call interface","Counts syscalls by type, with latency, using eBPF. A low-overhead strace -c.","syscount-bpfcc -p <PID> -L","bpfcc-tools",1],
+"perf trace":["System call interface","strace-style output built on perf, far cheaper. --duration shows only calls slower than N ms.","perf trace -p <PID> --duration 10","linux-tools",1],
+"opensnoop":["VFS","Every file open as it happens: process, path, result. Finds config churn and missing files.","opensnoop-bpfcc -p <PID>","bpfcc-tools"],
+"lsof":["VFS","Open files, sockets and pipes per process. +L1 finds deleted files still holding disk space.","lsof -nP -p <PID>","lsof"],
+"fatrace":["VFS","System-wide file access events (open, read, write, close) using fanotify.","fatrace -t","fatrace"],
+"filelife":["VFS","Files created and deleted quickly, with how long they lived. Finds temp-file churn.","filelife-bpfcc","bpfcc-tools"],
+"pcstat":["VFS","How much of a file sits in the page cache, which tells you whether reads hit RAM or disk.","pcstat /var/lib/mysql/ibdata1","pcstat (Go binary)"],
+"cachestat":["VFS","Page cache hits and misses per second, system-wide.","cachestat-bpfcc 1","bpfcc-tools",1],
+"filetop":["VFS","top for file reads and writes, by file name and process.","filetop-bpfcc -C 5","bpfcc-tools",1],
+"ext4dist":["File systems","Histograms of ext4 read, write, open and fsync latency.","ext4dist-bpfcc 10 1","bpfcc-tools"],
+"ext4slower":["File systems","Each ext4 operation slower than a threshold in ms. Versions exist for btrfs, nfs, xfs and zfs.","ext4slower-bpfcc 10","bpfcc-tools"],
+"mdflush":["Volume manager","Flush requests on md software RAID devices.","mdflush-bpfcc","bpfcc-tools"],
+"iostat":["Block device","Per-device IOPS, throughput, latency (await), queue size and utilization.","iostat -xzy 1","sysstat"],
+"biosnoop":["Block device","One line per disk I/O: process, disk, size and latency.","biosnoop-bpfcc","bpfcc-tools"],
+"biolatency":["Block device","Histogram of disk I/O latency. -D splits it per disk.","biolatency-bpfcc -D 10 1","bpfcc-tools"],
+"biotop":["Block device","top for disk I/O: which processes issue the most I/O and how slow it is.","biotop-bpfcc -C 5","bpfcc-tools"],
+"blktrace":["Block device","Detailed block-layer trace: queue, merge, dispatch and completion of every request.","blktrace -d /dev/sda -o - | blkparse -i -","blktrace"],
+"iotop":["Block device","Interactive per-process disk read and write rates.","iotop -oPa","iotop",1],
+"ss":["Sockets","Sockets with state, queues and owning process. -i adds RTT, congestion window and retransmits.","ss -tanp","iproute2"],
+"nstat":["Sockets","Kernel network counters: retransmits, listen overflows, drops.","nstat -az | grep -i -E 'retrans|drop|overflow'","iproute2"],
+"tcplife":["TCP/UDP","One line per closed TCP connection: process, addresses, bytes each way and lifetime.","tcplife-bpfcc","bpfcc-tools"],
+"tcpretrans":["TCP/UDP","Each TCP retransmission as it happens, with addresses and state.","tcpretrans-bpfcc","bpfcc-tools"],
+"udpconnect":["TCP/UDP","UDP connect() calls. A bpftrace tool from Gregg's BPF Performance Tools book.","bpftrace udpconnect.bt","bpftrace (book tools)"],
+"tcpconnect":["TCP/UDP","Each outgoing TCP connection with process and destination.","tcpconnect-bpfcc","bpfcc-tools",1],
+"tcpdump":["Net device","Captures packets on an interface. Save to a file and open it in Wireshark.","tcpdump -i eth0 -nn port 443 -w cap.pcap","tcpdump"],
+"execsnoop":["Scheduler","Every new process with its arguments. Catches short-lived processes top never shows.","execsnoop-bpfcc","bpfcc-tools"],
+"mpstat":["Scheduler","CPU breakdown per core. One hot core means a single-threaded bottleneck or IRQ imbalance.","mpstat -P ALL 1","sysstat"],
+"profile":["Scheduler","Samples CPU stack traces. -f writes folded stacks ready for a flame graph.","profile-bpfcc -F 99 -f -p <PID> 30 > out.folded","bpfcc-tools"],
+"runqlen":["Scheduler","Histogram of how many tasks wait in each CPU's run queue.","runqlen-bpfcc 10 1","bpfcc-tools"],
+"runqlat":["Scheduler","Histogram of how long tasks wait for a CPU after becoming runnable.","runqlat-bpfcc 10 1","bpfcc-tools",1],
+"offcputime":["Scheduler","Stack traces of where threads block (locks, I/O, sleep) and for how long.","offcputime-bpfcc -p <PID> 30","bpfcc-tools"],
+"softirqs":["Scheduler","Time in software interrupts: network receive and transmit, timers, block completions.","softirqs-bpfcc 10 1","bpfcc-tools"],
+"vmstat":["Virtual memory","One line per interval: run queue, memory, swap, I/O, interrupts and CPU split.","vmstat -w 1","procps"],
+"free":["Virtual memory","Memory totals. The available column is what new work can actually use.","free -m","procps"],
+"slabtop":["Virtual memory","Kernel slab caches (dentry, inode, kmalloc). Finds memory held by the kernel.","slabtop -o -s c | head -20","procps"],
+"smem":["Virtual memory","Per-process memory with PSS, which splits shared pages fairly between processes.","smem -tk -s pss","smem",1],
+"pmap":["Virtual memory","Memory map of one process: each mapping and its resident size.","pmap -x <PID> | tail -1","procps",1],
+"hardirqs":["Device drivers","Time spent in hardware interrupt handlers, per device.","hardirqs-bpfcc 10 1","bpfcc-tools"],
+"criticalstat":["Device drivers","Long stretches with interrupts or preemption disabled. Needs a kernel built with those tracepoints.","criticalstat-bpfcc","bpfcc-tools"],
+"perf":["CPUs","The Linux profiler: CPU sampling, hardware counters (IPC, cache misses) and tracepoints.","perf stat -p <PID> -- sleep 10","linux-tools"],
+"turbostat":["CPUs","Real clock frequency, turbo, C-states, temperature and power from CPU registers.","turbostat --interval 5","linux-tools"],
+"showboost":["CPUs","Current turbo boost frequency, from Gregg's msr-cloud-tools.","showboost","msr-cloud-tools"],
+"rdmsr":["CPUs","Reads a raw model-specific CPU register.","rdmsr -a 0x198","msr-tools"],
+"tiptop":["CPUs","top using hardware counters: instructions per cycle and cache misses per task.","tiptop","tiptop"],
+"numastat":["DRAM","Memory per NUMA node, per process. Memory on the remote node is slower.","numastat -p <PID>","numactl"],
+"ip":["Network controller","Interface state and counters (errors, drops), routes and addresses.","ip -s link show eth0","iproute2"],
+"nicstat":["Network controller","Per-interface throughput and utilization as a share of link speed.","nicstat 1","nicstat"],
+"netstat":["Network controller","Legacy tool for sockets, protocol counters and interfaces. Replaced by ss, ip and nstat.","netstat -s","net-tools"],
+"nethogs":["Network controller","Bandwidth per process.","nethogs eth0","nethogs",1],
+"ethtool":["Ports","Link speed, duplex and NIC driver counters, including ring-buffer drops.","ethtool -S eth0","ethtool"],
+"snmpget":["Ports","Reads counters from the switch side of the link over SNMP.","snmpget -v2c -c public switch1 IF-MIB::ifInErrors.3","snmp"],
+"lldptool":["Ports","Which switch and port the NIC is plugged into (LLDP neighbor info).","lldptool -t -n -i eth0","lldpad"],
+"swapon":["Disks","Which swap devices exist and how full they are.","swapon --show","util-linux"],
+"SCSI log":["Disks","Kernel messages about disk errors, timeouts and resets.","dmesg -T | grep -i -E 'i/o error|scsi|nvme|reset'","kernel"],
+"sar":["Whole system","Records system stats all day once the sysstat service is on. -f replays a saved day (sa15 = the 15th).","sar -q -f /var/log/sysstat/sa15","sysstat"],
+"/proc":["Whole system","The kernel's live state as files: per-process status, io, fds and stack; system meminfo and pressure.","cat /proc/<PID>/status /proc/pressure/cpu","kernel"],
+"dmesg":["Whole system","Kernel log: OOM kills, hardware errors, dropped packets, hung tasks.","dmesg -T | tail -50","util-linux"],
+"dstat":["Whole system","vmstat, iostat and network rates combined in one view. Maintained today as dool.","dstat -cdngy 1","dstat / dool"],
+"Ftrace":["Every layer","The tracer built into the kernel, under /sys/kernel/tracing. trace-cmd is its front end.","trace-cmd record -e sched:sched_switch -P <PID>","trace-cmd"],
+"LTTng":["Every layer","Low-overhead tracer that records kernel and user events to files for later analysis.","lttng create s1 && lttng enable-event -k sched_switch && lttng start","lttng-tools"],
+"BCC":["Every layer","A collection of 100+ eBPF tools, including most lowercase names on this map.","ls /usr/sbin/*-bpfcc","bpfcc-tools"],
+"bpftrace":["Every layer","A one-line language for eBPF: count, time or trace almost any kernel or user function.","bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'","bpftrace"]
+};
+
+/* layers: id -> [name, what it is, what goes wrong, tools] */
+const L={
+apps:["Applications","Your process's own code: request handlers, business logic, garbage collection.","Hot loops, memory leaks, lock contention, too many threads. Start here to find which process is responsible.",["top","atop","ps","pidstat"]],
+libs:["System libraries","glibc and friends: thin wrappers around syscalls, plus memory allocation and DNS lookups.","Allocator churn (malloc and free), slow DNS resolution inside getaddrinfo.",["ltrace","gethostlatency","memleak"]],
+sci:["System call interface","The boundary into the kernel. Every read, write, open, futex and epoll call crosses it.","Too many tiny syscalls, futex storms from lock contention, syscalls that block for a long time.",["strace","syscount","perf trace"]],
+vfs:["VFS","The virtual file system: one interface over every filesystem, plus the page cache that keeps file data in RAM.","Page cache misses that send reads to disk, file descriptor leaks, open() storms.",["opensnoop","lsof","fatrace","filelife","pcstat","cachestat","filetop"]],
+fs:["File systems","ext4, xfs, btrfs: map file offsets to disk blocks, journal metadata, handle fsync.","Slow fsync, journal contention, fragmentation. ext4slower shows the latency your app actually feels.",["ext4dist","ext4slower"]],
+vol:["Volume manager","LVM and md (software RAID) map logical volumes onto physical disks.","RAID rebuilds, flush storms, a degraded array.",["mdflush"]],
+blk:["Block device","The block layer queues, merges and schedules I/O requests before the driver sends them.","Queue buildup (aqu-sz), high await, one process hogging the disk.",["iostat","biosnoop","biolatency","biotop","blktrace","iotop"]],
+sock:["Sockets","Per-connection send and receive buffers between your app and the TCP stack.","Recv-Q growing (app not reading), Send-Q growing (network or peer slow), CLOSE_WAIT leaks.",["ss","nstat"]],
+tcp:["TCP/UDP","Reliable delivery: handshakes, congestion window, retransmission timers.","Retransmits from packet loss, listen-queue overflows, port exhaustion from TIME_WAIT.",["tcplife","tcpretrans","udpconnect","tcpconnect"]],
+ip:["IP","Routing and the netfilter (iptables, nftables) hooks.","A wrong route, a full conntrack table, firewall drops.",["ip","nstat"]],
+net:["Net device","The network interface and its queueing discipline (qdisc). tcpdump taps in here.","qdisc drops under bursts, MTU mismatches.",["tcpdump"]],
+sched:["Scheduler","Decides which runnable thread gets which CPU, and for how long.","More runnable threads than CPUs, one hot CPU, threads that block instead of running.",["execsnoop","mpstat","profile","runqlen","runqlat","offcputime","softirqs"]],
+vm:["Virtual memory","Maps process memory to RAM pages and manages the page cache, swap and the OOM killer.","Swapping, direct-reclaim stalls, major faults, OOM kills, kernel slab growth.",["vmstat","free","slabtop","pidstat","smem","pmap"]],
+drv:["Device drivers","Kernel code that talks to disks and NICs, mostly through interrupts.","Interrupt storms, all IRQs landing on one CPU, long non-preemptible sections.",["hardirqs","softirqs","criticalstat"]],
+cpu:["CPUs","The cores: clock speed, turbo, caches, instructions per cycle.","Thermal or power throttling, low IPC from cache misses, steal time on VMs.",["perf","turbostat","showboost","rdmsr","tiptop","mpstat"]],
+dram:["DRAM","Main memory, split into NUMA nodes on multi-socket servers.","Memory bandwidth saturation, remote-node access on NUMA systems.",["numastat","perf","tiptop"]],
+bridge:["I/O bridge","The PCIe fabric that connects CPUs to storage and network controllers.","Rarely the cause, but bus saturation shows up as high device latency at low utilization.",["perf","tiptop"]],
+ioc:["I/O controller","The storage controller: NVMe, SAS HBA or RAID card.","Controller queue limits, a failed write-cache battery forcing slow write-through.",["iostat","biolatency"]],
+nic:["Network controller","The NIC: DMA rings, offloads, interrupt coalescing.","Receive ring overflows (drops), link at the wrong speed or duplex, saturated bandwidth.",["nicstat","ip","netstat","nethogs"]],
+disk:["Disks","The storage media: SSD, NVMe or spinning disk. Swap lives here too.","Media errors, timeouts, worn SSDs, swap traffic competing with real I/O.",["iostat","swapon","SCSI log"]],
+port:["Ports","The physical link and the switch port at the other end.","CRC errors from bad cables, duplex mismatch, a congested switch port.",["ethtool","snmpget","lldptool"]],
+all:["Every layer: tracers","These can attach to almost any kernel or user function, so they cover the whole stack. Most lowercase tools on this map are built with BCC or bpftrace.","Use them after counters have narrowed the problem to one layer.",["perf","Ftrace","LTTng","BCC","bpftrace"]],
+sys:["Whole system","Sources that summarize the whole machine, including history from before you logged in.","Check dmesg first: it often names the problem outright, such as an OOM kill or a disk error.",["sar","/proc","dmesg","dstat"]]
+};
+
+const G=[["apps",1,13,2,3],["libs",1,13,3,4],["sci",1,13,4,5],["vfs",1,5,5,6],["sock",5,9,5,6],["sched",9,13,5,7],["fs",1,5,6,7],["tcp",5,9,6,7],["vol",1,5,7,8],["ip",5,9,7,8],["vm",9,13,7,9],["blk",1,5,8,9],["net",5,9,8,9],["drv",1,13,9,10],["cpu",1,7,11,12],["dram",7,13,11,12],["bridge",1,13,12,13],["ioc",1,7,13,14],["nic",7,13,13,14],["disk",1,7,14,15],["port",7,13,14,15]];
+const HW=new Set(["cpu","dram","bridge","ioc","nic","disk","port"]);
+
+/* walkthroughs: [layer, narration] */
+const TR={
+disk:{n:"A disk read",s:[
+["apps","Your code calls read() on a file. From now until it returns, this thread is waiting, not computing, so top shows little CPU."],
+["libs","glibc's read() is a thin wrapper: it issues the syscall almost immediately."],
+["sci","The thread enters the kernel. strace -T and syscount -L time the whole round trip from here."],
+["vfs","VFS checks the page cache. On a hit, data is copied from RAM in microseconds and the trip ends here. On a miss, it continues down. cachestat shows the hit ratio."],
+["fs","ext4 maps the file offset to disk blocks. ext4slower times operations from this point down, which is the latency the app actually feels."],
+["vol","LVM or md remaps the logical block to a physical disk."],
+["blk","The block layer queues the request, merges neighbors and dispatches it. Queue time shows up in iostat aqu-sz and await; biosnoop logs this exact I/O with its latency."],
+["sched","The thread sleeps in state D (uninterruptible). It counts toward load average while using no CPU. offcputime shows this wait."],
+["drv","The NVMe or SCSI driver hands the command to the hardware."],
+["bridge","The command crosses PCIe to the storage controller."],
+["ioc","The controller queues it for the device."],
+["disk","The media returns the data: about 0.1 ms on NVMe, 5 to 10 ms on a spinning disk. Errors and timeouts land in dmesg."],
+["drv","A completion interrupt fires. hardirqs measures time spent here."],
+["sched","The thread is woken and waits in the run queue for a CPU. runqlat measures that wait."],
+["apps","Data is copied into the buffer and read() returns. Total time = cache miss + queueing + device + wake-up."]]},
+net:{n:"A network send",s:[
+["apps","Your code calls send() on a TCP socket, for example inside an HTTP client."],
+["libs","For a new connection, getaddrinfo() resolves the hostname first. gethostlatency times every lookup."],
+["sci","The thread enters the kernel through send() or sendmsg()."],
+["sock","Data is copied into the socket's send buffer and send() usually returns at once. If the buffer is full, the thread blocks. ss shows the backlog as Send-Q."],
+["tcp","TCP cuts the data into segments, limited by the congestion window. Lost segments are resent after a timeout: tcpretrans shows each one, nstat counts them."],
+["ip","IP picks a route and runs netfilter rules. A full conntrack table drops packets here."],
+["net","The packet waits in the interface queue (qdisc). This is where tcpdump captures it."],
+["drv","The NIC driver places it in the transmit ring. Network send and receive work runs in softirqs."],
+["bridge","The NIC reads the packet from memory over PCIe (DMA)."],
+["nic","The NIC puts frames on the wire. nicstat and ip -s link show throughput, errors and drops."],
+["port","The frame leaves through the port to the switch. ethtool shows link speed and duplex; snmpget reads the switch's own counters."]]},
+cpu:{n:"A busy thread",s:[
+["apps","A request arrives and a worker thread becomes runnable."],
+["sched","The scheduler puts it in a CPU's run queue. If every CPU is busy it waits: vmstat r, pidstat %wait and runqlat measure that wait."],
+["cpu","The thread runs. profile and perf record sample its stack about 99 times a second; the samples become a flame graph."],
+["dram","Each cache miss stalls the core while data comes from DRAM. perf stat shows instructions per cycle: below 1 often means memory stalls. numastat shows remote-node memory."],
+["vm","Touching new memory triggers page faults. Minor faults are cheap; major faults read from disk (pidstat -r, majflt/s)."],
+["drv","Interrupts briefly take the CPU away. hardirqs and softirqs show how much."],
+["sched","The thread blocks on a lock or I/O and leaves the CPU: a voluntary context switch in pidstat -w. offcputime shows where it waits."],
+["cpu","Or its time slice runs out and another thread takes the core: an involuntary switch. Many of those means more runnable threads than CPUs."]]}
+};
+
+/* ---------- map ---------- */
+const map=$('#mapgrid'), panel=$('#panel');
+map.innerHTML='<div class="lbl" style="grid-row:1">Operating system</div><div class="lbl" style="grid-row:10">Hardware</div>'+G.map(([id,a,b,c,d])=>`<button type="button" id="ly-${id}" data-l="${id}" class="${HW.has(id)?'hw':''}" style="grid-column:${a}/${b};grid-row:${c}/${d}">${L[id][0]}<small>${L[id][3].filter(t=>!T[t][4]).slice(0,3).join(' · ')}</small></button>`).join('');
+
+const toolHTML=t=>{const v=T[t];return `<div class="tool"><div class="th"><b>${esc(t)}</b>${v[4]?'<span class="tag">not on the map</span>':''}<span class="pkg">${esc(v[3])}</span></div><p>${esc(v[1])}</p>${cmd(v[2])}</div>`};
+const detail=id=>{const l=L[id];return `<h3>${l[0]}</h3><p>${l[1]}</p><p><b>What goes wrong here:</b> ${l[2]}</p>${l[3].map(toolHTML).join('')}`};
+
+let tr=null,ti=0,timer=null;
+const playBtn=$('#play');
+const clearMap=()=>$$('#mapgrid button').forEach(b=>b.classList.remove('on','go','seen','all'));
+const pressTrace=()=>$$('.trace').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.t===tr)));
+function setPlay(p){clearInterval(timer);timer=null;playBtn.textContent=p?'Pause':'Play';if(p)timer=setInterval(()=>{const n=TR[tr].s.length;if(ti<n-1){ti++;show()}else setPlay(false)},2800)}
+function show(){
+  const t=TR[tr],s=t.s[ti],n=t.s.length;
+  clearMap();
+  for(let i=0;i<ti;i++)$('#ly-'+t.s[i][0]).classList.add('seen');
+  const b=$('#ly-'+s[0]);b.classList.add('on');if(!rm)b.classList.add('go');
+  panel.innerHTML=`<div class="narr"><div class="nh"><span>Following ${t.n.toLowerCase()}</span><span>Step ${ti+1} of ${n}</span></div><div class="pbar"><i style="width:${(ti+1)/n*100}%"></i></div><p>${s[1]}</p></div>`+detail(s[0]);
+  pressTrace();addCopy();
+}
+function startTrace(k,auto){tr=k;ti=0;show();setPlay(auto)}
+function select(id){
+  setPlay(false);tr=null;clearMap();pressTrace();
+  if(id==='all'||id==='sys')$$('#mapgrid button').forEach(b=>b.classList.add('all'));else $('#ly-'+id).classList.add('on');
+  panel.innerHTML=detail(id);addCopy();
+  if(innerWidth<881){const r=panel.getBoundingClientRect();if(r.top>innerHeight*.6||r.top<0)panel.scrollIntoView({behavior:rm?'auto':'smooth',block:'start'})}
+}
+playBtn.addEventListener('click',()=>{if(!tr){startTrace('disk',true);return}if(timer){setPlay(false);return}if(ti>=TR[tr].s.length-1){ti=0;show()}setPlay(true)});
+$('#prev').addEventListener('click',()=>{if(!tr)return;setPlay(false);if(ti>0){ti--;show()}});
+$('#next').addEventListener('click',()=>{if(!tr){startTrace('disk',false);return}setPlay(false);if(ti<TR[tr].s.length-1){ti++;show()}});
+
+/* ---------- simulator ---------- */
+const COLS=[["r",2],["b",2],["swpd",7],["free",7],["buff",6],["cache",7],["si",5],["so",5],["bi",6],["bo",6],["in",5],["cs",5],["us",3],["sy",3],["id",3],["wa",3],["st",3]];
+const GRP=[["procs",2],["memory",4],["swap",2],["io",2],["system",2],["cpu",5]];
+let gi=0;
+const H1=GRP.map(([n,c])=>{const w=COLS.slice(gi,gi+c).reduce((a,x)=>a+x[1],0)+c-1;gi+=c;const d=w-n.length,l=Math.floor(d/2);return '-'.repeat(l)+n+'-'.repeat(d-l)}).join(' ');
+const H2=COLS.map(([k,w])=>k.padStart(w)).join(' ');
+const hs=x=>`<span class="hot">${x}</span>`;
+const S={
+cpu:{n:"CPU-bound code",v:{r:[9,2],b:[0,0],swpd:[0,0],free:[6120000,15000],buff:[210400,0],cache:[5203000,3000],si:[0,0],so:[0,0],bi:[3,3],bo:[30,20],in:[5200,400],cs:[9800,1500],us:[92,3],sy:[6,1],wa:[0,0],st:[0,0]},hot:["r","us","id"],
+d:`<span class="pr">$</span> pidstat 1 1
+Average:   UID    PID    %usr %system  %guest   %wait    %CPU  Command
+Average:  1000   4182  ${hs('388.00')}    7.00    0.00   ${hs('35.00')}  395.00  api-server
+Average:     0    912    1.00    1.00    0.00    0.00    2.00  sshd
+
+<span class="pr">$</span> perf top -p 4182
+Overhead  Shared Object   Symbol
+  ${hs('41.30%')}  api-server      [.] json_parse_value
+  12.10%  libc.so.6       [.] __memmove_avx_unaligned_erms
+   8.70%  api-server      [.] utf8_validate
+   4.20%  [kernel]        [k] copy_user_enhanced_fast_string`,
+s:["<code>r</code> is 7 to 11 on a 4-CPU box and <code>id</code> is near 0: the CPUs are saturated and work is queuing for them.","<code>wa</code> is 0 and <code>sy</code> is low, so it's not the disk and not syscalls. The time is in user code (<code>us</code> ≈ 92).","<code>pidstat 1</code> names one process at about 395% (all 4 cores). <code>%wait</code> 35 means its threads are also queuing for CPU.","<code>perf top -p</code> (or a flame graph) puts 41% of samples in JSON parsing. That's the code path to fix.","Fix: optimize or cache the hot path, or add cores or instances. In a container, also check you aren't hitting a CPU limit."]},
+io:{n:"Saturated disk",v:{r:[1,1],b:[8,2],swpd:[0,0],free:[2104000,20000],buff:[90200,500],cache:[9810000,30000],si:[0,0],so:[0,0],bi:[200,120],bo:[110000,15000],in:[3100,300],cs:[4200,600],us:[4,2],sy:[6,2],wa:[55,8],st:[0,0]},hot:["b","bo","wa"],
+d:`<span class="pr">$</span> iostat -xzy 1 1
+Device     r/s     w/s   rkB/s     wkB/s  r_await  w_await  aqu-sz   %util
+nvme0n1   12.0    34.0   192.0     544.0     0.21     0.35    0.01    1.20
+sdb       41.0  1830.0   164.0  117120.0    12.30   ${hs('182.60')}  ${hs('334.10')}  ${hs('100.00')}
+
+<span class="pr">$</span> pidstat -d 1 1
+Average:   UID    PID   kB_rd/s    kB_wr/s kB_ccwr/s iodelay  Command
+Average:     0   7731      0.00   ${hs('98304.00')}      0.00     412  tar
+Average:  1000   4182      4.00     312.00      0.00      38  api-server`,
+s:["<code>b</code> (blocked tasks) is 6 to 10 and <code>wa</code> is about 55%: threads are stuck waiting on I/O. Load average will be high even though the CPUs are mostly idle.","<code>bo</code> shows about 110 MB/s of writes.","<code>iostat</code>: <code>sdb</code> is at 100% with 334 requests queued and 183 ms per write. That disk is saturated; the NVMe drive is idle.","<code>pidstat -d</code>: a <code>tar</code> backup is writing 96 MB/s, and the app's I/O is stuck in the queue behind it.","Fix: <code>ionice -c3 -p 7731</code>, rate-limit or reschedule the backup, or move it to another disk."]},
+mem:{n:"Memory leak and swapping",v:{r:[2,1],b:[3,1],swpd:[1200000,0,80000],free:[118000,20000,-600],buff:[9100,800],cache:[182000,30000],si:[3000,1500],so:[4500,2000],bi:[12000,4000],bo:[18000,5000],in:[2600,300],cs:[3900,500],us:[12,3],sy:[18,4],wa:[30,8],st:[0,0]},hot:["swpd","free","si","so"],
+d:`<span class="pr">$</span> pidstat -r 5 1
+Average:   UID    PID  minflt/s  majflt/s       VSZ       RSS   %MEM  Command
+Average:  1000   2210   8120.00    ${hs('412.00')}  15589312  ${hs('13736104')}  ${hs('83.40')}  node
+
+<span class="pr">$</span> dmesg -T | grep -i 'killed process'
+[Wed Dec 16 14:02:11 2026] Out of memory: ${hs('Killed process 2210 (node)')}
+  total-vm:15589312kB, anon-rss:13736104kB`,
+s:["<code>si</code> and <code>so</code> are non-zero every second: the kernel is swapping. That's the clearest sign of memory pressure.","<code>free</code> and <code>cache</code> are tiny and <code>swpd</code> grows each second: the page cache has already been squeezed out.","<code>wa</code> rises because swapping is disk I/O.","<code>pidstat -r</code>: one <code>node</code> process holds 13 GB (83% of RAM) with 412 major faults a second, and its RSS grows on every sample. That's a leak.","<code>dmesg</code> shows the OOM killer ended it. Without a fix it will happen again.","Fix: take heap snapshots or run <code>memleak-bpfcc -p</code> to find the leak, and set a memory limit so it fails fast instead of dragging the whole box into swap."]},
+net:{n:"Packet loss",v:{r:[1,1],b:[0,0],swpd:[0,0],free:[9120000,20000],buff:[310000,0],cache:[4800000,5000],si:[0,0],so:[0,0],bi:[2,2],bo:[40,20],in:[22000,3000],cs:[31000,4000],us:[8,2],sy:[5,1],wa:[0,0],st:[0,0]},hot:["in","cs"],
+d:`<span class="pr">$</span> sar -n ETCP 1 1
+Average:  atmptf/s  estres/s retrans/s isegerr/s   orsts/s
+Average:      0.00      3.00    ${hs('412.00')}      0.00     18.00
+
+<span class="pr">$</span> ethtool -S eth0 | grep -i drop
+     rx_dropped: ${hs('88214')}
+     tx_dropped: 0
+
+<span class="pr">$</span> ss -ti dst 10.0.4.12
+ESTAB  0  0  10.0.1.5:8080  10.0.4.12:51544
+   cubic rto:1204 rtt:${hs('310.5')}/80.2 cwnd:${hs('4')} retrans:0/37`,
+s:["vmstat looks healthy: CPUs about 86% idle, no swap, no I/O wait. If users still report slowness, look at the network.","<code>in</code> and <code>cs</code> are high, which fits a heavy network interrupt load.","<code>sar -n ETCP</code>: 412 retransmits per second. Packets are being lost.","<code>ethtool -S</code>: <code>rx_dropped</code> keeps climbing. The NIC's receive ring overflows during bursts.","<code>ss -ti</code>: RTT is 310 ms and the congestion window has collapsed to 4 because of the losses.","Fix: enlarge the ring (<code>ethtool -G eth0 rx 4096</code>), spread interrupts across CPUs (RSS, irqbalance), and check the switch port's counters."]},
+steal:{n:"Noisy neighbor (steal)",v:{r:[7,2],b:[0,0],swpd:[0,0],free:[5120000,10000],buff:[200000,0],cache:[6100000,3000],si:[0,0],so:[0,0],bi:[2,2],bo:[25,15],in:[3800,300],cs:[7200,900],us:[38,4],sy:[6,1],wa:[0,0],st:[42,6]},hot:["r","st"],
+d:`<span class="pr">$</span> mpstat -P ALL 1 1
+Average:  CPU   %usr  %sys  %iowait  %irq  %soft  %steal  %idle
+Average:  all  38.20  6.10     0.00  0.00   0.40   ${hs('41.80')}  13.50
+Average:    0  37.00  6.00     0.00  0.00   1.00   ${hs('43.00')}  13.00
+Average:    1  39.00  6.00     0.00  0.00   0.00   ${hs('41.00')}  14.00
+Average:    2  38.00  7.00     0.00  0.00   0.00   ${hs('42.00')}  13.00
+Average:    3  39.00  5.00     0.00  0.00   1.00   ${hs('41.00')}  14.00`,
+s:["<code>st</code> is 35 to 50%: the hypervisor is giving your vCPUs' time to other guests on the same physical host.","<code>r</code> is high and <code>id</code> near 0, yet <code>us</code> is only about 38%. The box looks busy, but your code gets far less CPU than it should.","<code>mpstat</code> confirms steal on every CPU. Nothing inside this VM is causing it.","Burstable cloud instances show the same pattern when their CPU credits run out.","Fix: move to another host or instance type, use dedicated or larger instances, and check the CPU credit balance."]},
+spawn:{n:"Short-lived process storm",v:{r:[5,2],b:[0,0],swpd:[0,0],free:[7400000,30000],buff:[220000,100],cache:[4900000,4000],si:[0,0],so:[0,0],bi:[10,8],bo:[60,30],in:[9000,800],cs:[28000,4000],us:[24,4],sy:[41,5],wa:[0,0],st:[0,0]},hot:["sy","cs"],
+d:`<span class="pr">$</span> top -b -n1 | head -9
+%Cpu(s): 24.1 us, ${hs('41.3 sy')},  0.0 ni, 34.0 id,  0.0 wa,  0.0 hi,  0.6 si,  0.0 st
+    PID USER      %CPU  %MEM  COMMAND
+   4182 app        2.0   1.9  api-server
+    912 root       0.7   0.1  sshd
+<span class="dim">   (nothing above 2%)</span>
+
+<span class="pr">$</span> execsnoop-bpfcc
+PCOMM   PID     PPID    RET ARGS
+sh      30121   ${hs('2201')}      0 /bin/sh -c /usr/local/bin/healthcheck.sh
+curl    30122   30121     0 /usr/bin/curl -s http://localhost:8080/health
+sh      30123   ${hs('2201')}      0 /bin/sh -c /usr/local/bin/healthcheck.sh
+curl    30124   30123     0 /usr/bin/curl -s http://localhost:8080/health
+<span class="dim">... about 900 lines per second</span>`,
+s:["<code>sy</code> is about 40% and <code>cs</code> is very high, yet top shows no process above 2%. Something is using CPU that top can't see.","Creating processes (fork, exec, loading binaries) is kernel work, which is why <code>sy</code> is high.","top refreshes every few seconds; a process that lives for 5 ms is never on screen. <code>execsnoop</code> traces every exec as it happens.","It shows a health-check script started about 450 times a second by PID 2201.","Fix: correct the loop or interval in the parent. <code>ps -fp 2201</code> and <code>pstree -sp 2201</code> show what it is."]}
+};
+let sc='cpu',tick=0,rows=[],simPaused=false;
+function gen(){const v=S[sc].v,o={};for(const [k] of COLS){if(k==='id')continue;const [b,j,g=0]=v[k];o[k]=Math.max(k==='free'?60000:0,Math.round(b+g*tick+(Math.random()*2-1)*j))}o.us=Math.min(o.us,100-o.sy-o.wa-o.st);o.id=Math.max(0,100-o.us-o.sy-o.wa-o.st);return o}
+function fmt(o){const hot=S[sc].hot;return COLS.map(([k,w])=>{const s=String(o[k]);const p=' '.repeat(Math.max(0,w-s.length));return p+(hot.includes(k)?hs(s):s)}).join(' ')}
+function drawSim(){$('#vm').innerHTML=`<span class="pr">$</span> vmstat 1\n${H1}\n${H2}\n${rows.map(fmt).join('\n')}`}
+function setScen(k){sc=k;tick=0;rows=[];for(let i=0;i<7;i++){tick++;rows.push(gen())}drawSim();$('#drill').innerHTML=S[k].d;$('#simsteps').innerHTML=S[k].s.map(x=>`<li><p>${x}</p></li>`).join('');$$('#scen button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.s===k)))}
+$('#scen').innerHTML=Object.entries(S).map(([k,v])=>`<button type="button" data-s="${k}" aria-pressed="false">${v.n}</button>`).join('');
+setInterval(()=>{if(simPaused||document.hidden)return;tick++;rows.push(gen());if(rows.length>10)rows.shift();drawSim()},1000);
+$('#simpause').addEventListener('click',e=>{simPaused=!simPaused;e.currentTarget.textContent=simPaused?'Resume':'Pause'});
+
+/* ---------- method: 60 seconds ---------- */
+const SIXTY=[["uptime","Load averages over 1, 5 and 15 minutes: is it getting worse or better? On Linux, load also counts tasks waiting on disk."],
+["dmesg -T | tail","OOM kills, disk errors, dropped packets, hung-task warnings. It often names the problem outright."],
+["vmstat 1","r against the CPU count, b, si/so, wa and st. Skip the first line."],
+["mpstat -P ALL 1","One CPU at 100% while the rest idle: a single-threaded bottleneck or interrupts pinned to one core."],
+["pidstat 1","Which processes are using the CPU, as a rolling log rather than a refreshing screen."],
+["iostat -xz 1","r_await and w_await, aqu-sz and %util per device."],
+["free -m","Read available, not free. buff/cache is reclaimable."],
+["sar -n DEV 1","rxkB/s and txkB/s per interface, compared with the link's speed."],
+["sar -n TCP,ETCP 1","New connections per second (active/s, passive/s) and retrans/s."],
+["top","A final sanity check, and a chance to catch anything that changed while you were looking."]];
+$('#sixty').innerHTML=SIXTY.map(([c,t])=>`<li>${cmd(c)}<p>${t}</p></li>`).join('');
+
+/* ---------- playbooks ---------- */
+const PB=[
+["High CPU","Find the process, then the thread, then the function.",[
+["Which process is burning CPU?","pidstat 1"],
+["Is it in your code (%usr) or the kernel (%system)?","pidstat -u -p <PID> 1"],
+["Which thread?","pidstat -t -p <PID> 1"],
+["Where in the code? Sample stacks for 30 seconds.","perf record -F 99 -g -p <PID> -- sleep 30 && perf report"],
+["Turn the samples into a flame graph (FlameGraph scripts from github.com/brendangregg/FlameGraph).","perf script | ./stackcollapse-perf.pl | ./flamegraph.pl > cpu.svg"],
+["High %system: which syscalls?","syscount-bpfcc -p <PID> -L"],
+["CPU busy but top shows nothing: short-lived processes?","execsnoop-bpfcc"],
+["Waiting for a CPU rather than running?","runqlat-bpfcc 10 1"],
+["Is the CPU itself running slow (thermal or power throttling)?","turbostat --interval 5"],
+["JVM: turn a hot thread ID into hex, then find it in a thread dump.","printf '%x\\n' <TID> && jstack <PID> | grep -A20 'nid=0x<hex>'"],
+["Python: live profile without restarting.","py-spy top --pid <PID>"]]],
+["High memory","Separate real pressure from normal caching, then find who's growing.",[
+["How much is really available?","free -m"],
+["Is the system swapping? Watch si and so.","vmstat 1"],
+["Is it reclaiming? pgscand/s means direct reclaim, which stalls apps.","sar -B 1"],
+["How much time are tasks stalled on memory?","cat /proc/pressure/memory"],
+["Which process is growing?","pidstat -r 5"],
+["Fair per-process totals, with shared pages split (PSS).","smem -tk -s pss"],
+["One process: resident, swapped and thread count.","grep -E 'VmRSS|VmSwap|Threads' /proc/<PID>/status"],
+["Did the OOM killer run?","dmesg -T | grep -i -E 'out of memory|killed process'"],
+["Is the kernel holding it (slab caches)?","slabtop -o -s c | head -20"],
+["Find the stacks that allocate without freeing.","memleak-bpfcc -p <PID> 30"]]],
+["High disk I/O","Find the device, then the process, then the files.",[
+["Which device is slow or saturated?","iostat -xzy 1"],
+["Which process is doing the I/O?","pidstat -d 1"],
+["Interactive per-process view.","iotop -oPa"],
+["Every I/O with its latency and process.","biosnoop-bpfcc"],
+["Latency distribution per disk.","biolatency-bpfcc -D 10 1"],
+["Which files?","filetop-bpfcc -C 5"],
+["Latency the app actually sees at the filesystem.","ext4slower-bpfcc 10"],
+["Bytes a process really read and wrote.","cat /proc/<PID>/io"],
+["Disk full? Check space and inodes.","df -h && df -i"],
+["Space held by deleted-but-open files.","lsof -nP +L1"],
+["Lower the culprit's I/O priority.","ionice -c3 -p <PID>"]]],
+["High network use or slow network","Check the link, then the connections, then the protocol.",[
+["Throughput per interface, against link speed.","sar -n DEV 1"],
+["Link speed and duplex.","ethtool eth0"],
+["Errors and drops.","ip -s link show eth0 && ethtool -S eth0 | grep -i -E 'drop|err|miss'"],
+["Connections by state.","ss -s"],
+["Which process owns which connection.","ss -tanp"],
+["RTT, congestion window and retransmits for one peer.","ss -ti dst <IP>"],
+["Retransmits and listen-queue overflows.","nstat -az | grep -i -E 'retrans|overflow|drop'"],
+["Every retransmit as it happens.","tcpretrans-bpfcc"],
+["Bandwidth by process.","nethogs eth0"],
+["Slow DNS lookups?","gethostlatency-bpfcc"],
+["Capture packets for Wireshark.","tcpdump -i eth0 -nn host <IP> and port 443 -w cap.pcap"]]],
+["Unknown process","When \"mysterious\" means you don't know what it is.",[
+["What is it and who started it?","ps -fp <PID> && pstree -sp <PID>"],
+["The real binary. \"(deleted)\" is a red flag.","ls -l /proc/<PID>/exe"],
+["Full command line and working directory.","tr '\\0' ' ' < /proc/<PID>/cmdline; echo; ls -l /proc/<PID>/cwd"],
+["Which systemd unit or container owns it?","cat /proc/<PID>/cgroup && systemctl status <PID>"],
+["What is it talking to?","ss -tnp | grep 'pid=<PID>,'"],
+["What is it waiting on right now?","cat /proc/<PID>/wchan; echo; sudo cat /proc/<PID>/stack"],
+["Which package installed it? (rpm -qf on RHEL)","dpkg -S $(readlink -f /proc/<PID>/exe)"],
+["An unknown binary at 100% CPU that no package owns is often a cryptominer. Treat it as a security incident: isolate the host and keep evidence before killing it.",""]]],
+["Containers","Tools inside a container usually show the host's totals, not the container's limits.",[
+["Live usage per container.","docker stats --no-stream"],
+["Per-pod usage in Kubernetes (needs metrics-server).","kubectl top pod --containers"],
+["Find the process's cgroup.","cat /proc/<PID>/cgroup"],
+["Is it being CPU-throttled? Look at nr_throttled and throttled_usec (cgroup v2).","cat /sys/fs/cgroup$(cut -d: -f3 /proc/<PID>/cgroup)/cpu.stat"],
+["Memory limit, usage and OOM kills.","cd /sys/fs/cgroup$(cut -d: -f3 /proc/<PID>/cgroup) && cat memory.max memory.current memory.events"],
+["top, but for cgroups.","systemd-cgtop"],
+["Run host tools inside its network namespace.","nsenter -t <PID> -n ss -tanp"]]]];
+$('#pbk').innerHTML=PB.map(([h,w,st])=>`<article><h3>${h}</h3><p class="why">${w}</p><ol class="steps">${st.map(([t,c])=>`<li><p>${esc(t)}</p>${c?cmd(c):''}</li>`).join('')}</ol></article>`).join('');
+
+/* ---------- traps ---------- */
+const TP=[
+["free shows almost no free memory","Normal. Linux uses spare RAM as page cache and hands it back on demand. Read the available column, and worry only when it's low and si/so are non-zero."],
+["Load average is 30, but the CPUs are idle","Linux load counts tasks in uninterruptible sleep (state D), usually waiting on disk or NFS. Check vmstat b and wa, then iostat."],
+["df says the disk is full; du disagrees","A deleted file is still held open, often a rotated log. lsof +L1 finds it. Restart the process, or truncate the file through /proc/PID/fd/N."],
+["Free space, but writes fail with \"No space left\"","You're out of inodes, usually from millions of tiny files. Check df -i."],
+["%util is 100% on an NVMe drive","%util only means the device was busy at some point in each instant. SSDs and NVMe serve many requests in parallel, so look at await and aqu-sz instead."],
+["CPU is high but top shows no culprit","Short-lived processes (execsnoop), interrupt time (mpstat %irq and %soft, hardirqs, softirqs) or kernel threads."],
+["The process is slow but uses little CPU","It's waiting: on disk, a lock, the network or a CPU quota. offcputime shows where. In containers, check cpu.stat nr_throttled."],
+["kill -9 doesn't kill it","It's in state D, stuck in the kernel on I/O, often a dead NFS server. cat /proc/PID/stack shows where. It exits when the I/O completes or fails."],
+["VSZ is 30 GB on a 16 GB machine","VSZ is reserved address space, not memory in use. Look at RSS, or PSS when pages are shared."],
+["The first vmstat or iostat line looks calm","The first sample is an average since boot. Ignore it, or use iostat -y to skip it."],
+["Running strace made production worse","strace stops the process at every syscall. On busy systems use perf trace, syscount or other eBPF tools."],
+["Thousands of CLOSE_WAIT sockets","The peer closed and your app never called close(): a connection leak in the code. TIME_WAIT is different and normal at high connection rates."],
+["Everything looks fine inside the VM, but it's slow","Check st in vmstat and %steal in mpstat. On burstable cloud instances, check the CPU credit balance."]];
+$('#trapgrid').innerHTML=TP.map(([q,a])=>`<div><h3>${esc(q)}</h3><p>${esc(a)}</p></div>`).join('');
+
+/* ---------- flame graph ---------- */
+const FL=[[["main",0,100]],[["handle_request",0,80],["gc_worker",80,20]],[["parse_body",0,55],["render",55,25],["gc_mark",80,14],["gc_sweep",94,6]],[["json_parse_value",0,48],["utf8_validate",48,7],["template_exec",55,17],["write_resp",72,8],["scan_heap",80,14]],[["json_parse_string",0,30],["memmove",30,10],["memcpy",72,8]]];
+const FC=["#ff9a7a","#ffb48a","#ff8466","#ffc79e","#f7a07c","#ffd0a8"];
+$('#flame').innerHTML=FL.map((r,i)=>`<div class="fr">${r.map(([n,x,w],j)=>`<span title="${n} (${w}%)" style="left:${x}%;width:${w}%;background:${FC[(i+j*2)%FC.length]}">${n}</span>`).join('')}</div>`).join('');
+
+/* ---------- reference ---------- */
+const tb=$('#reftab tbody');
+tb.innerHTML=Object.entries(T).map(([n,v])=>`<tr><td><code>${esc(n)}</code>${v[4]?' <span class="pk2">(not on the map)</span>':''}<div class="pk2">${esc(v[3])}</div></td><td>${esc(v[0])}</td><td>${esc(v[1])}</td><td><code>${esc(v[2])}</code></td></tr>`).join('');
+const trs=[...tb.rows],total=trs.length;
+const filt=()=>{const q=$('#q').value.trim().toLowerCase();let n=0;for(const r of trs){const ok=!q||r.textContent.toLowerCase().includes(q);r.hidden=!ok;if(ok)n++}$('#qn').textContent=q?`Showing ${n} of ${total} tools`:`${total} tools`};
+$('#q').addEventListener('input',filt);filt();
+
+/* ---------- clicks ---------- */
+document.addEventListener('click',async e=>{
+  const cp=e.target.closest('.cp');
+  if(cp)return;
+  const lb=e.target.closest('button[data-l]');if(lb&&L[lb.dataset.l]){select(lb.dataset.l);return}
+  const tb2=e.target.closest('.trace');if(tb2){startTrace(tb2.dataset.t,!rm);return}
+  const sb=e.target.closest('#scen button');if(sb){setScen(sb.dataset.s)}
+});
+
+setScen('cpu');
+startTrace('disk',!rm);
+addCopy();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:540,minw:900,label:{aws:'Diagnosing a busy instance on AWS',az:'Diagnosing a busy VM on Azure'},
+regions:[{x:430,y:170,w:290,h:350,t:{aws:'Auto Scaling group',az:'Virtual Machine Scale Set'}}],
+nodes:{eng:{x:70,y:280,k:'user',any:['On-call','engineer']},
+mon:{x:575,y:80,w:220,k:'svc',aws:['CloudWatch','CPU · procstat · alarm','Amazon CloudWatch with the CloudWatch agent (procstat plugin)'],az:['Azure Monitor','CPU · processes · alert','Azure Monitor with VM insights (Azure Monitor agent)'],r:'Metrics and alarm',n:'Per-process CPU and memory, not just the host total.'},
+notify:{x:270,y:80,w:170,k:'svc',aws:['SNS','page','Amazon SNS to the paging tool'],az:['Action group','page','Azure Monitor action group'],r:'Notification',n:'Pages the on-call engineer.'},
+access:{x:270,y:280,w:170,k:'svc',aws:['Session Manager','no SSH port','AWS Systems Manager Session Manager'],az:['Azure Bastion','no public IP','Azure Bastion'],r:'Shell access',n:'Logged sessions; no inbound port open.'},
+vm:{x:575,y:240,w:220,h:66,k:'dark',aws:['EC2 web-07','vmstat · pidstat · perf','Amazon EC2 instance web-07'],az:['VM web-07','vmstat · pidstat · perf','Azure VM web-07'],r:'The busy host',n:'Where the five tools from the post run.'},
+fleet:{x:575,y:400,w:220,k:'svc',aws:['11 other instances','same image','Other instances in the Auto Scaling group'],az:['11 other VMs','same image','Other VMs in the scale set'],r:'The rest of the fleet',n:'Tells you whether the problem is local.'},
+runcmd:{x:270,y:460,w:170,k:'svc',aws:['Run Command','checklist on all','AWS Systems Manager Run Command'],az:['Run Command','checklist on all','Azure VM Run Command'],r:'Fleet-wide commands',n:'Runs the 60-second checklist on every host.'},
+store:{x:930,y:240,w:170,k:'db',aws:['S3','perf data · flame graph','Amazon S3'],az:['Blob Storage','perf data · flame graph','Azure Blob Storage'],r:'Evidence',n:'Keep profiles and sar logs after the host is gone.'}},
+edges:{m1:{a:'vm',b:'mon',ap:[660,207],bp:[660,105],t:'CPU 95%',lx:40},m2:{a:'mon',b:'notify',t:'alarm',ly:-12},m3:{a:'notify',b:'eng',t:'page',lx:-24},a1:{a:'eng',b:'access',t:'session',ly:-12},a2:{a:'access',b:'vm',t:'shell',ly:-12},
+r1:{a:'eng',b:'runcmd',t:'checklist',lx:-30},r2:{a:'runcmd',b:'fleet',t:'all hosts',ly:-12},s1:{a:'vm',b:'store',t:'perf.data',ly:-12}},
+steps:[{e:['m1','m2','m3'],t:'1. The alarm',d:'web-07 has been above 90% CPU for 5 minutes. {mon} raises an alarm, and {notify} pages the on-call engineer at 03:10.',p:'03:10'},
+{e:['a1','a2'],t:'2. Get a shell',d:'The engineer opens a session through {access}. No SSH key to find and no port open to the internet, and the session is logged.',p:'shell'},
+{e:[],n:['vm'],t:'3. vmstat 1',d:'<code>r</code> is 10 on a 4-vCPU host, <code>us</code> is 92, <code>wa</code> and <code>st</code> are near 0. The box is CPU-bound by user code, and it isn\'t steal time or disk.'},
+{e:[],n:['vm'],t:'4. pidstat 1',d:'One process stands out: PID 4182, the Java web server, at 380% CPU. <code>lsof -p 4182</code> and <code>netstat</code> look normal, so it isn\'t a connection or file leak.'},
+{e:['r1','r2'],t:'5. Is it only this host?',d:'{runcmd} runs the 60-second checklist on the other 11 hosts. They sit at 30% CPU, so the cause is local to web-07, not a shared dependency.',p:'11 hosts'},
+{e:['s1'],t:'6. Find the code path',d:'<code>perf record -F 99 -g -p 4182 -- sleep 30</code>, then a flame graph. Most samples are in one regular expression in a request handler. The data goes to {store} before anything else changes.',p:'perf.data'},
+{e:[],n:['vm','fleet'],t:'7. Fix',d:'The engineer replaces web-07 with a fresh instance from the group and files a bug with the flame graph attached. One kind of request had been hitting a slow regex.'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

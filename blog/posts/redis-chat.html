@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build a simple chat application with Redis</title>
+<meta name="description" content="A chat app on Redis pub/sub and a sorted set, animated in two stages, with a two-server lab that shows what pub/sub alone loses, plus how Airbnb's architecture evolved, wallets in banks versus blockchains, and the chat app on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#c-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.c-send{flex-wrap:wrap;gap:10px}
+.c-send label{display:inline-flex;align-items:center;gap:8px;font-size:14px}
+.c-send select,.c-send input{font:13px var(--fm);padding:8px 10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);min-height:40px;box-sizing:border-box}
+.c-send input{width:16em}
+.c-h{font-size:14px;margin:14px 0 6px}
+.c-pre{font-size:12px;min-height:12em;margin:0}
+.c-log{font:12px/1.6 var(--fm);margin:0;padding-left:1.4em;min-height:12em}
+.c-log b{color:var(--blue);font-weight:600}
+</style>
+</head>
+<body data-root="../" data-post="redis-chat">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Architecture case studies</span><span>/</span><span>64</span></nav>
+<h1>Build a simple chat application with Redis</h1>
+<p class="lead">How do you build a simple chat application with Redis? The post uses Redis pub/sub to carry messages and a sorted set to keep them. This page animates both stages, then runs the design with two servers and lets you take people offline to see what pub/sub alone would lose. The same issue covers how Airbnb's architecture evolved and how blockchains change digital wallets. It ends with the chat app on AWS and Azure.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Chat lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep18-build-a-chat-application-also">Original post · Aug 6, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="stages"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Two stages</p>
+<h2 id="stages-h" data-toc="Connecting, then chatting">Connecting, then chatting</h2>
+<div class="cols">
+<div class="prose">
+<h3>Stage 1: connection initialization</h3>
+<ol>
+<li><b>Steps 1 and 2.</b> Bob opens the chat app, and a WebSocket is set up between the client and the server.</li>
+<li><b>Steps 3 and 4.</b> The pub-sub server opens several connections to Redis. One updates the Redis data models and publishes messages to topics; the others subscribe and listen for updates on topics.</li>
+<li><b>Steps 5 and 6.</b> Bob's app needs the member list and the message history. The server reads them from Redis and sends them to the app.</li>
+<li><b>Steps 7 and 8.</b> Bob is a new member, so a message is published to the <code>member_add</code> topic, and the other participants see Bob online.</li>
+</ol>
+<h3>Stage 2: message handling</h3>
+<ol>
+<li>Bob sends a message to Alice.</li>
+<li>The message is added to a Redis sorted set with <code>ZADD</code>, so messages are ordered by arrival time. The server then publishes it to the <code>messages</code> topic for the subscribers.</li>
+<li>Alice's app receives Bob's message.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>The data in Redis</h3>
+<table class="stack">
+<thead><tr><th>Key</th><th>Type</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td><code>members</code></td><td>Hash</td><td>One field per member, with their details</td></tr>
+<tr><td><code>messages</code></td><td>Sorted set</td><td>Each message, scored by its arrival time</td></tr>
+</tbody>
+</table>
+<p>The post's topics: <code>messages</code>, <code>message_history</code>, <code>member_add</code>, <code>member_delete</code> and <code>member_history</code>.</p>
+<h3>Why both pub/sub and a sorted set</h3>
+<p>Redis pub/sub delivers at most once: a message goes to whoever is subscribed at that moment and is not stored. A client that was offline, or a server that was restarting, never sees it. The sorted set is the record: a returning client asks for everything with a score after the last message it saw. The lab shows the difference.</p>
+<p>The servers need pub/sub because users are spread over several of them: Bob's server publishes once, and every server with a subscriber passes the message on to its own users.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Chat lab">Chat lab: two servers, one Redis</h2>
+<p class="lead">Bob and Peter are connected to server 1, Alice to server 2. Send messages, take someone offline, and bring them back. The log shows the Redis commands the servers send.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Group chat</span><span id="c-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl c-send"><label>From <select id="c-from"><option>Bob</option><option>Alice</option><option>Peter</option></select></label><label>say <input id="c-msg" type="text" value="hi Alice" spellcheck="false" autocomplete="off"></label><button type="button" class="tb pri" id="c-go">Send</button></div>
+<div class="ctl" role="group" aria-label="Online"><span class="muted">Online</span><label class="chk"><input type="checkbox" data-cu="Bob" checked> Bob</label><label class="chk"><input type="checkbox" data-cu="Alice" checked> Alice</label><label class="chk"><input type="checkbox" data-cu="Peter" checked> Peter</label><label class="chk"><input type="checkbox" id="c-hist" checked> Fetch history on reconnect</label><button type="button" class="tb" id="c-reset">Reset</button></div>
+<svg id="c-svg" viewBox="0 0 1000 300" role="img" aria-label="The clients, the two servers and Redis, with what each client has seen"></svg>
+<div class="cols">
+<div><h3 class="c-h">Redis</h3><pre class="code c-pre" id="c-redis"></pre></div>
+<div><h3 class="c-h">Commands</h3><ol class="c-log" id="c-log"></ol></div>
+</div>
+<p id="c-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="scale"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Over to you</p>
+<h2 id="scale-h" data-toc="A large-scale chat stack">What backend stack does a large-scale chat app use?</h2>
+<div class="cols">
+<div class="prose">
+<p>The pieces are the same as in the post, each made bigger:</p>
+<ul>
+<li><b>Connection gateways</b> that hold millions of WebSockets, stateless apart from the connections, so they can be added freely.</li>
+<li><b>A message bus</b> to route a message to whichever gateways hold the recipients: Redis pub/sub at small scale, Kafka or a purpose-built router at large scale.</li>
+<li><b>A message store</b> built for appends and reads by conversation and time: wide-column stores such as Cassandra and ScyllaDB are common. Discord has written about moving its messages from Cassandra to ScyllaDB.</li>
+<li><b>A presence service</b> for who is online, and <b>push notifications</b> for people who are not.</li>
+</ul>
+</div>
+<div class="prose">
+<p>More on this blog:</p>
+<ul>
+<li><a href="erlang-chat.html">Why WhatsApp's chat servers run on Erlang</a>.</li>
+<li><a href="slack-notifications.html">How Slack decides to send a notification</a>.</li>
+<li><a href="push-notifications.html">How notifications are pushed to phones</a>.</li>
+<li><a href="interview-algorithms.html#ring">Consistent hashing</a>, the issue's other video, for spreading users and conversations over servers.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="airbnb"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="airbnb-h" data-toc="Airbnb's architecture">How Airbnb's microservice architecture evolved</h2>
+<p class="lead">Airbnb's architecture went through three main stages. The post is based on Jessica Tai's talk, "The Human Side of Airbnb's Microservice Architecture".</p>
+<figure id="f-air"></figure>
+<div class="cols" style="margin-top:24px">
+<div class="prose">
+<ul>
+<li><b>Monolith, 2008 to 2017.</b> Airbnb began as a simple marketplace for hosts and guests, built as one Ruby on Rails application. The problems: confusing team ownership with unowned code, and slow deployment.</li>
+<li><b>Microservices, 2017 to 2020.</b> Meant to fix those problems, with a dedicated migration team. The key service types: data fetching, business logic data, write workflow, and UI aggregation, each service with one owning team. The new problem: hundreds of services and dependencies were hard for people to manage.</li>
+<li><b>Micro plus macroservices, 2020 on.</b> A hybrid focused on unifying the APIs: an internal backend service talks GraphQL to a central data aggregator, which talks GraphQL to service block facade APIs that hide the microservices behind them.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>Over to you: why do Airbnb and Netflix use GraphQL?</h3>
+<p>Once there are hundreds of services, a client screen needs data from many of them. GraphQL lets one schema describe all of it, lets each client ask for exactly the fields it needs in one request, and puts the fan-out to services in one aggregation layer instead of in every client. The schema doubles as a typed contract between teams, which is the "unified API" the third stage is after.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="wallet"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="wallet-h" data-toc="Wallets: banks vs blockchain">Digital wallets: banks versus blockchains</h2>
+<p class="lead">How does a blockchain change the design of a digital wallet, and why do Visa and PayPal invest in blockchains?</p>
+<table class="stack">
+<thead><tr><th></th><th>In a banking system</th><th>On a blockchain</th></tr></thead>
+<tbody>
+<tr><td>Open an account</td><td>Bob goes to Bank of America, opens account B1234 and deposits $100; the cash goes to the bank's vault. To use Citibank, Bob does it all again.</td><td>Bob generates an address, the place to send funds to, and keeps its private key in a crypto wallet such as MetaMask. No cash is involved.</td></tr>
+<tr><td>Transfer</td><td>Bob sends Alice $50 at Citi: B1234 is debited and Alice's C512 credited, but the money between the banks moves when they settle at the end of the day.</td><td>Bob enters Alice's address, signs a transfer of 2 ETH with the private key, and once it is confirmed Bob's address holds 8 ETH and Alice's 101.</td></tr>
+<tr><td>Withdraw</td><td>Bob takes out the remaining $50 in cash.</td><td>Not applicable: the balance is the cryptocurrency itself.</td></tr>
+<tr><td>Operations</td><td>Query balance, deposit and withdraw, transfer, in each bank's app.</td><td>Query balance, and sign to authorize transfers, from one wallet.</td></tr>
+</tbody>
+</table>
+<div class="cols" style="margin-top:20px">
+<div class="prose"><p>The differences, per the post: a blockchain is a distributed ledger with one interface for the common wallet operations. Instead of an account at each bank there is one address. Transfers are confirmed in near real time rather than waiting for end-of-day settlement, so wallet services from different banks could merge into one global service.</p></div>
+<div class="prose"><p>What the comparison leaves out: the sender pays a network fee on each transfer, so Bob's balance ends a little under 8 ETH. On Ethereum a transfer is in a block within seconds but final only after about two epochs, roughly 13 minutes. And with the private key in your own wallet, there is no bank to call if it is lost.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: a study group chat</h2>
+<p class="lead">Chiamaka's team runs chat rooms for university study groups. It is the post's design, with several pub-sub servers behind a load balancer, managed Redis, and an archive so that old messages can leave memory.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Sticky only by connection.</b> A WebSocket stays on the server it opened on, but any server can take a new one, because Redis pub/sub carries messages between servers.</li>
+<li><b>Keep the sorted set short.</b> Each room keeps its last thousand messages in Redis; a background worker copies messages to the archive, and older history is read from there.</li>
+<li><b>Pub/sub in a cluster.</b> In a Redis cluster, classic pub/sub broadcasts every message to every shard. Redis 7's sharded pub/sub keeps a channel on one shard, which scales better for many rooms.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For a chat system.</p></div>
+<ol class="steps">
+<li><p>Hold connections with WebSockets, on servers that can be added and removed.</p></li>
+<li><p>Route messages between servers with pub/sub, and say what it does when a subscriber is away.</p></li>
+<li><p>Store messages in order per conversation, and let clients catch up from the last one they saw.</p></li>
+<li><p>Track presence, and send push notifications to people who are offline.</p></li>
+<li><p>Partition rooms and users over servers and shards, for example with consistent hashing.</p></li>
+<li><p>Archive old messages to cheaper storage.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why does the pub-sub server open more than one connection to Redis?</summary><div><p>With Redis's classic protocol, a connection in subscribe mode can only subscribe, unsubscribe and ping, so one connection publishes and updates the data while others listen on topics.</p></div></details>
+<details class="qa"><summary>Why are messages kept in a sorted set as well as published?</summary><div><p>Pub/sub doesn't store anything: a client that is offline misses the message. The sorted set, scored by time, lets a returning client fetch what it missed.</p></div></details>
+<details class="qa"><summary>What does publishing to member_add achieve?</summary><div><p>Every server with a subscriber hears that Bob joined and tells its connected users, so Alice sees Bob online.</p></div></details>
+<details class="qa"><summary>What problem did Airbnb's microservices create, and what was the answer?</summary><div><p>Hundreds of services and dependencies became hard for people to manage. The answer was macroservices: unified APIs, with GraphQL aggregation and facades over groups of services.</p></div></details>
+<details class="qa"><summary>Why is a blockchain transfer described as faster than a bank transfer?</summary><div><p>It is confirmed on the shared ledger in near real time, while banks move the money between them only at end-of-day settlement.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep18-build-a-chat-application-also">“EP18: Build a chat application. Also...”</a> (Aug 6, 2022), ByteByteGo newsletter, with the items on a chat application with Redis, the evolution of Airbnb's microservice architecture (from Jessica Tai's talk "The Human Side of Airbnb's Microservice Architecture"), consistent hashing, and digital wallets in banks and on blockchains. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+
+/* hero: the two stages */
+Flow($('#f-main'),{w:1100,h:600,minw:900,label:'A chat app on Redis: Bob\'s app opens a WebSocket to the pub-sub server, which keeps a publishing connection and subscribing connections to Redis, reads members and history from a hash and a sorted set, publishes member_add so Alice sees Bob online, and later stores Bob\'s message with ZADD and publishes it to the messages topic for Alice',
+nodes:{bob:{x:90,y:95,k:'user',t:'Bob'},bapp:{x:290,y:110,w:180,h:64,k:'app',t:'Bob\'s chat app',s:'Alice · Peter'},
+alice:{x:1010,y:95,k:'user',t:'Alice'},aapp:{x:810,y:110,w:180,h:64,k:'app',t:'Alice\'s chat app',s:'Bob · Peter'},
+srv:{x:550,y:300,w:230,h:70,k:'svc',t:'Pub-sub server',s:'IO handler · Redis client'},
+redis:{x:550,y:500,w:280,h:80,k:'db',t:'Redis',s:'Hash members · SortedSet messages'}},
+edges:{s1:{a:'bob',b:'bapp',t:'1 · open',ly:-12},s2:{a:'bapp',b:'srv',o:-12,t:'2 · WebSocket',lx:-34,ly:-6},s6:{a:'srv',b:'bapp',o:-12,t:'6 · members, history',lx:36,ly:10},
+s3:{a:'srv',b:'redis',ap:[510,337],bp:[510,458],t:'3 · publish',lx:-44},s4:{a:'redis',b:'srv',ap:[590,458],bp:[590,337],t:'4 · subscribe',lx:50},
+s5:{a:'redis',b:'srv',ap:[412,490],via:[[360,490],[360,310]],bp:[433,310],t:'5 · read members, history',lx:-70,ly:-90},
+s8:{a:'srv',b:'aapp',t:'8 · Bob is online',lx:36,ly:6}},
+notes:[{x:890,y:440,t:'Topics',c:'b',a:'start'},{x:890,y:460,t:'messages · message_history',c:'m',a:'start'},{x:890,y:478,t:'member_add · member_delete',c:'m',a:'start'},{x:890,y:496,t:'member_history',c:'m',a:'start'}],
+steps:[{e:['s1','s2'],n:['bapp','srv'],t:'Stage 1 · Steps 1 and 2: connect',d:'Bob opens the chat app, and a WebSocket is set up between the client and the pub-sub server.',p:'ws'},
+{e:['s3','s4'],n:['redis'],t:'Steps 3 and 4: connections to Redis',d:'The server opens several connections to Redis: one to update the data models and publish to topics, others to subscribe and listen to topics.',p:'SUBSCRIBE'},
+{e:['s5','s6'],n:['bapp'],t:'Steps 5 and 6: members and history',d:'Bob\'s app needs the member list and the message history. The server reads them from Redis, the members hash and the messages sorted set, and sends them to the app.',p:'history'},
+{e:['s3','s4','s8'],n:['aapp'],t:'Steps 7 and 8: Bob is online',d:'Bob is a new member, so the server publishes to the member_add topic. Every subscribed server hears it, and Alice sees Bob online.',p:'member_add'},
+{e:['s2','s3'],n:['redis'],t:'Stage 2 · Steps 1 and 2: store, then publish',d:'Bob sends a message to Alice. The server adds it to the sorted set with ZADD, scored by arrival time, then publishes it to the messages topic.',p:'hi Alice'},
+{e:['s4','s8'],n:['aapp'],t:'Step 3: Alice receives it',d:'The subscription delivers the message to the server holding Alice\'s connection, which sends it down Alice\'s WebSocket.',p:'hi Alice'}]});
+
+/* chat lab */
+{
+const U={Bob:1,Peter:1,Alice:2};
+let on,msgs,seen,log,clock,last;
+function reset(){on={Bob:true,Peter:true,Alice:true};msgs=[];seen={Bob:new Set(),Peter:new Set(),Alice:new Set()};log=[];clock=1000;last='Everyone is online. Send a message.';
+  $$('[data-cu]').forEach(c=>c.checked=true);draw()}
+const cmd=(srv,c)=>{log.push('<b>server '+srv+'</b> '+esc(c))};
+function send(){const from=$('#c-from').value,text=$('#c-msg').value.trim()||'hello';
+  if(!on[from]){last=from+' is offline and can\'t send. Tick '+from+' to reconnect.';draw();return}
+  const id=msgs.length+1,score=++clock,s=U[from];msgs.push({id,score,from,text});
+  cmd(s,'ZADD messages '+score+' "'+from+': '+text+'"');cmd(s,'PUBLISH messages "'+from+': '+text+'"');
+  const got=[];Object.keys(U).forEach(u=>{if(on[u]){seen[u].add(id);if(u!==from)got.push(u)}});
+  const missed=Object.keys(U).filter(u=>!on[u]);
+  last='Server '+s+' stores the message, then publishes it. Servers 1 and 2 are both subscribed to "messages", so each passes it to its connected users: '+(got.length?got.join(' and ')+' get'+(got.length===1?'s':'')+' it.':'no one else is online.')+(missed.length?' '+missed.join(' and ')+(missed.length>1?' are':' is')+' offline: pub/sub doesn\'t keep messages, so the publish never reaches them.':'');draw()}
+function toggle(u,v){on[u]=v;const s=U[u];
+  if(!v){cmd(s,'HSET members '+u+' offline');cmd(s,'PUBLISH member_delete '+u);last=u+' goes offline. Server '+s+' marks it in the members hash and publishes member_delete, so the others see '+u+' leave.';draw();return}
+  cmd(s,'HSET members '+u+' online');const mine=[...seen[u]],lastScore=mine.length?Math.max(...msgs.filter(m=>seen[u].has(m.id)).map(m=>m.score)):999,missed=msgs.filter(m=>!seen[u].has(m.id));
+  if($('#c-hist').checked){cmd(s,'ZRANGE messages ('+lastScore+' +inf BYSCORE');missed.forEach(m=>seen[u].add(m.id));last=u+' reconnects. Server '+s+' asks the sorted set for every message scored after '+lastScore+', the last one '+u+' saw: '+(missed.length?missed.length+' missed message'+(missed.length>1?'s come':' comes')+' back.':'nothing was missed.')}
+  else last=u+' reconnects but nothing fetches the history, so the '+missed.length+' message'+(missed.length===1?'':'s')+' published while '+u+' was away '+(missed.length===1?'is':'are')+' gone for good. That is what pub/sub alone gives you.';
+  cmd(s,'PUBLISH member_add '+u);draw()}
+function draw(){
+  const pos={Bob:[110,70],Peter:[110,215],Alice:[890,140]},sv={1:[360,140],2:[640,140]};
+  let s='';
+  s+='<rect x="430" y="236" width="140" height="48" fill="var(--tint)" stroke="var(--blue)"/>'+T(500,256,'Redis','font:600 12px var(--fm);fill:var(--ink)','middle')+T(500,273,msgs.length+' in the sorted set','font:10.5px var(--fm);fill:var(--muted)','middle');
+  Object.entries(sv).forEach(([k,[x,y]])=>{s+='<rect x="'+(x-70)+'" y="'+(y-24)+'" width="140" height="48" fill="#fff" stroke="var(--blue)"/>'+T(x,y-4,'server '+k,'font:600 12px var(--fm);fill:var(--ink)','middle')+T(x,y+12,'subscribed: messages','font:10.5px var(--fm);fill:var(--muted)','middle');
+    s+='<line x1="'+x+'" y1="'+(y+24)+'" x2="'+(x<500?470:530)+'" y2="236" stroke="var(--blue)" stroke-dasharray="4 3"/>'});
+  Object.entries(pos).forEach(([u,[x,y]])=>{const o=on[u],miss=msgs.filter(m=>!seen[u].has(m.id)).length,sx=sv[U[u]][0];
+    s+='<line x1="'+(x<500?x+95:x-95)+'" y1="'+y+'" x2="'+(x<500?sx-70:sx+70)+'" y2="140" stroke="'+(o?'var(--blue)':'var(--rule-strong)')+'"'+(o?'':' stroke-dasharray="3 4"')+'/>';
+    s+='<rect x="'+(x-95)+'" y="'+(y-52)+'" width="190" height="104" fill="'+(o?'#fff':'var(--soft)')+'" stroke="'+(o?'var(--ink)':'var(--rule-strong)')+'"/>'+T(x-85,y-34,u+(o?'':' · offline'),'font:600 12px var(--fm);fill:'+(o?'var(--ink)':'var(--muted)'));
+    const mine=msgs.filter(m=>seen[u].has(m.id)).slice(-3);mine.forEach((m,i)=>{s+=T(x-85,y-14+i*17,esc((m.from+': '+m.text).slice(0,24)),'font:11px var(--fm);fill:var(--ink)')});
+    if(miss)s+=T(x-85,y+44,miss+' missed','font:600 11px var(--fm);fill:var(--red)')});
+  $('#c-svg').innerHTML=s;
+  $('#c-redis').textContent='HGETALL members\n'+Object.keys(U).map(u=>'  '+u+'  '+(on[u]?'online':'offline')+', server '+U[u]).join('\n')+'\n\nZRANGE messages 0 -1 WITHSCORES\n'+(msgs.length?msgs.map(m=>'  '+m.score+'  '+m.from+': '+m.text).join('\n'):'  (empty)');
+  $('#c-log').innerHTML=log.length?log.slice(-9).map(l=>'<li>'+l+'</li>').join(''):'<li>No commands yet.</li>';
+  $('#c-txt').textContent=last;
+  const tm=Object.keys(U).reduce((a,u)=>a+msgs.filter(m=>!seen[u].has(m.id)).length,0),st=$('#c-st');st.className='st '+(tm?'wait':'ok');st.textContent=tm?tm+' message'+(tm>1?'s':'')+' missed':'everyone caught up';
+}
+$('#c-go').addEventListener('click',send);$('#c-msg').addEventListener('keydown',e=>{if(e.key==='Enter')send()});
+$$('[data-cu]').forEach(c=>c.addEventListener('input',()=>toggle(c.dataset.cu,c.checked)));$('#c-reset').addEventListener('click',reset);
+reset();
+}
+
+/* Airbnb: three stages */
+Flow($('#f-air'),{w:1100,h:420,minw:900,label:'Airbnb\'s architecture in three stages: a Ruby on Rails monolith from 2008 to 2017; microservices from 2017 to 2020, with data fetching, business logic data, write workflow and UI aggregation services; and micro plus macroservices from 2020, where an internal backend service calls a central data aggregator over GraphQL, which calls service block facades over GraphQL',
+regions:[{x:15,y:15,w:320,h:390,t:'Monolith · 2008 to 2017'},{x:360,y:15,w:345,h:390,t:'Microservices · 2017 to 2020'},{x:730,y:15,w:355,h:390,t:'Micro + macro · 2020 on'}],
+nodes:{rails:{x:175,y:165,w:220,h:70,k:'dark',t:'Ruby on Rails\nmonolith'},mdb:{x:175,y:305,w:180,k:'db',t:'One database'},
+ui:{x:532,y:100,w:180,t:'UI aggregation'},df:{x:450,y:215,w:150,t:'Data fetching'},bl:{x:620,y:215,w:150,t:'Business logic\ndata'},ww:{x:532,y:330,w:180,t:'Write workflow'},
+be:{x:907,y:100,w:220,t:'Internal backend service'},agg:{x:907,y:210,w:220,k:'svc',t:'Central data aggregator'},f1:{x:830,y:330,w:140,h:56,k:'dark',t:'Service block\nfacade'},f2:{x:990,y:330,w:140,h:56,k:'dark',t:'Service block\nfacade'}},
+edges:{m1:{a:'rails',b:'mdb'},u1:{a:'ui',b:'df'},u2:{a:'ui',b:'bl'},w1:{a:'ww',b:'df'},w2:{a:'ww',b:'bl'},g1:{a:'be',b:'agg',t:'GraphQL',lx:40},g2:{a:'agg',b:'f1',t:'GraphQL',lx:-36},g3:{a:'agg',b:'f2'}},
+steps:[{e:['m1'],n:['rails'],t:'Monolith',d:'A simple marketplace for hosts and guests, built as one Ruby on Rails application. It led to confusing team ownership, unowned code and slow deployments.',p:'deploy'},
+{e:['u1','u2','w1','w2'],n:['ui','df','bl','ww'],t:'Microservices',d:'A dedicated team migrated to services for data fetching, business logic data, write workflows and UI aggregation, each owned by one team. Hundreds of services and dependencies became hard for people to manage.',p:'call'},
+{e:['g1','g2','g3'],n:['agg','f1','f2'],t:'Micro + macroservices',d:'The focus moved to unified APIs: an internal backend service calls a central data aggregator over GraphQL, which calls service block facades that hide the microservices behind them. Teams specialize in product, data aggregation, and platform.',p:'query'}]});
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1100,h:500,minw:900,label:{aws:'Study group chat on AWS: WebSockets through an Application Load Balancer to pub-sub servers on ECS Fargate, messages and topics in ElastiCache, an archiver task copying old messages to DynamoDB, and SNS mobile push for offline members',az:'Study group chat on Azure: WebSockets through Application Gateway to pub-sub servers on Container Apps, messages and topics in Azure Managed Redis, an archiver job copying old messages to Cosmos DB, and Notification Hubs for offline members'},
+nodes:{st:{x:70,y:240,k:'user',any:['Students','browsers, phones','the students']},
+lb:{x:290,y:240,w:170,h:56,aws:['Load balancer','ALB · WebSockets','an Application Load Balancer'],az:['App Gateway','WebSockets','Application Gateway'],r:'Load balancer'},
+srv:{x:550,y:240,w:180,h:56,k:'dark',aws:['Pub-sub servers','ECS on Fargate','the pub-sub servers on ECS Fargate'],az:['Pub-sub servers','Container Apps','the pub-sub servers on Container Apps'],r:'Chat servers'},
+redis:{x:830,y:240,w:180,k:'db',aws:['Redis','ElastiCache','ElastiCache (Redis OSS or Valkey)'],az:['Redis','Azure Managed Redis','Azure Managed Redis'],r:'Pub/sub and recent messages',n:'members hash, a sorted set per room, topics'},
+wk:{x:830,y:420,w:170,aws:['Archiver','ECS task','the archiver, an ECS task'],az:['Archiver','Container Apps job','the archiver, a Container Apps job'],r:'Archiver'},
+arc:{x:550,y:420,w:170,k:'db',aws:['Archive','DynamoDB','the archive in DynamoDB'],az:['Archive','Cosmos DB','the archive in Cosmos DB'],r:'Message archive',n:'partition key room, sort key time'},
+push:{x:290,y:420,w:170,aws:['Push','SNS mobile push','SNS mobile push'],az:['Push','Notification Hubs','Notification Hubs'],r:'Offline notifications'}},
+edges:{e1:{a:'st',b:'lb',t:'WebSocket',ly:-12},e2:{a:'lb',b:'srv',ly:-12,t:'upgrade'},e3:{a:'srv',b:'redis',o:-12,t:'ZADD, PUBLISH',ly:-12},e4:{a:'redis',b:'srv',o:-12,t:'subscribed',ly:16},
+e5:{a:'redis',b:'wk',t:'old messages',lx:46},e6:{a:'wk',b:'arc',t:'archive',ly:-12},e7:{a:'srv',b:'arc',t:'older history',lx:50},e8:{a:'srv',b:'push',t:'offline members',lx:-30,ly:-16},e9:{a:'push',b:'st',bp:[98,262],t:'notification',lx:-20,ly:14}},
+steps:[{e:['e1','e2','e4'],n:['lb','srv'],t:'Connect',d:'A student opens the room. The WebSocket goes through {lb} to one of {srv}, which reads the members and the last messages from {redis}. Every server is subscribed to the rooms its users are in.',p:'ws'},
+{e:['e3','e4'],n:['redis'],t:'Send',d:'A message is added to the room\'s sorted set and published. Every server subscribed to the room passes it to its own connections, whichever server the sender is on.',p:'msg'},
+{e:['e8','e9'],n:['push'],t:'Offline members',d:'Members who aren\'t connected get a push notification through {push}; when they open the app, it fetches what they missed from the sorted set.',p:'push'},
+{e:['e5','e6'],n:['wk','arc'],t:'Archive',d:'{wk} copies messages to {arc} and trims each room\'s sorted set to its last thousand messages, so Redis memory stays flat.',p:'batch'},
+{e:['e7'],n:['arc'],t:'Older history',d:'Scrolling back past what Redis holds reads from {arc}, partitioned by room and sorted by time.',p:'page'}]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

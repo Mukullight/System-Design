@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Designing Google Maps</title>
+<meta name="description" content="Map tiles on a CDN, location updates at a million writes per second, and routing over road graphs, with a tile calculator and a live Dijkstra versus A* demo.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.rg{display:grid;gap:2px;user-select:none;touch-action:manipulation}
+.rg div{aspect-ratio:1;background:#fff;border:1px solid var(--rule);transition:background-color .15s}
+.rg .hw{background:#E9EAFE}.rg .jam{background:#FFD3D3}.rg .wat{background:#0F0F0F}
+.rg .vis{background:#C9CCFF}.rg .path{background:var(--green);border-color:var(--ink)}
+.rg .s,.rg .t{background:var(--blue)!important;border-color:var(--blue)}
+.tiles svg{width:100%;height:auto;display:block;border:1px solid var(--rule);background:#fff}
+</style>
+</head>
+<body data-root="../" data-post="google-maps">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Location</span><span>/</span><span>13</span></nav>
+<h1>Designing Google Maps</h1>
+<p class="lead">Google started Google Maps in 2005. By March 2021 it had one billion daily active users and covered 99% of the world. The post breaks a simplified version into three high-level components: a location service, map rendering, and a navigation service. This page follows that split, with a tile pyramid, a route search you can run, and a walk through one trip.</p>
+<div class="meta"><span class="chip">20 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Tile calculator and route-finding demo</span><a class="chip" href="https://blog.bytebytego.com/p/design-google-maps">Original post · Jan 25, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="scale"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The design</p>
+<h2 id="requirements" data-toc="Three components">Three components</h2>
+<ul>
+<li><b>Location service.</b> Records each user's location. The app sends an update every few seconds. The data is used to spot new and recently closed roads, to make the map more accurate, and as input to live traffic. Write-heavy.</li>
+<li><b>Map rendering.</b> The map is cut into tiles, pre-calculated at different zoom levels and stored as static images in cloud storage such as S3. A CDN serves them. Read-heavy.</li>
+<li><b>Navigation service.</b> A geocoding service turns an address into latitude and longitude. A route planner finds the top-K shortest paths from A to B, estimates the time for each from current traffic and historical data, and ranks them by time and the user's filters, such as avoiding tolls. Compute-heavy.</li>
+</ul>
+<p>In the post's diagram, the app downloads tiles straight from the CDN and sends everything else through a load balancer. The location service writes to a user location database; the navigation service reads a geocoding database and a road segment database.</p>
+<p>Worked numbers (assumptions used on this page): 1B daily users navigating about 35 minutes a week is 5 minutes a day each. At one GPS point per second that's 1B × 300 / 86,400 ≈ <b>3.5M points per second</b>. Batching 15 points per request cuts it to about <b>230k write requests per second</b>, roughly 1M at peak.</p>
+</div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>1B</b><span>Daily active users</span></div>
+<div class="stat"><b>3.5M</b><span>GPS points per second</span></div>
+<div class="stat"><b>4.4T</b><span>Tiles at zoom 21</span></div>
+<div class="stat"><b>~100 PB</b><span>Tile storage, all zooms (about)</span></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="tiles"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="tile-lab" data-toc="Map tiles and zoom">Map tiles and zoom</h2>
+<div class="cols">
+<div class="prose">
+<p>The globe is projected flat (Web Mercator) and cut into 256 × 256 pixel squares. Zoom 0 is one tile for the whole world. Each zoom level splits every tile into four, so zoom <i>z</i> has 4<sup>z</sup> tiles.</p>
+<p>Tiles are precomputed and stored in object storage, then served through a CDN with a URL the client can compute itself: <code>/tiles/{z}/{x}/{y}.png</code>. The server never has to "render a map" on request.</p>
+<p><b>Vector tiles</b> send roads and labels as geometry instead of pixels: smaller, sharper when zooming, and restylable on the phone.</p>
+</div>
+<div class="sim tiles" style="margin-top:0">
+<div class="sim-h"><span class="label">Tile for <span id="z-city"></span></span><span class="label" id="z-url"></span></div>
+<div class="sim-b">
+<div class="ctl" id="z-cities"></div>
+<label class="rng" for="z-z">Zoom level <b id="z-zv"></b><input type="range" id="z-z" min="0" max="21" value="3"></label>
+<div id="z-svg"></div>
+<div class="kv" id="z-kv"></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="location"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Location service</p>
+<h2 id="location-updates" data-toc="Location updates">Location updates</h2>
+<div class="cols">
+<div class="prose">
+<p>The post says the app sends location updates every few seconds. A common way to do that is to record a GPS fix every second and upload a batch of 15. Batching cuts requests 15× and saves battery, at the cost of slightly stale data on the server.</p>
+<p>The writes land in a wide-column store such as Cassandra, which handles very high write rates and partitions naturally by user. The same events go to Kafka, where other systems consume them independently:</p>
+<ul>
+<li><b>Live traffic:</b> average speeds per road segment, the input to travel-time estimates.</li>
+<li><b>Map accuracy:</b> new roads, and roads that recently closed, detected from where people drive.</li>
+<li><b>Personalization and analytics</b>, in a fuller design.</li>
+</ul>
+</div>
+<div>
+<pre class="code"><span class="c">-- Cassandra: one partition per user, newest first</span>
+<span class="k">CREATE TABLE</span> user_location (
+  user_id   <span class="k">bigint</span>,
+  ts        <span class="k">timestamp</span>,
+  lat <span class="k">double</span>, lng <span class="k">double</span>, speed <span class="k">float</span>,
+  <span class="k">PRIMARY KEY</span> ((user_id), ts)
+) <span class="k">WITH CLUSTERING ORDER BY</span> (ts <span class="k">DESC</span>)
+  <span class="k">AND</span> default_time_to_live = <span class="s">2592000</span>;  <span class="c">-- 30 days</span></pre>
+<div class="callout"><span class="label">Why not SQL?</span><p>The pattern is append-only writes keyed by user and time, read back by user and time range. No joins, no transactions. A wide-column store does exactly that and scales writes by adding nodes.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="routing"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="route-lab" data-toc="Route-finding lab">Route-finding lab</h2>
+<p class="lead">Roads form a weighted graph: travel time is the weight. Dijkstra explores outward in every direction. A* adds a guess of the remaining distance, so it searches toward the goal and visits far fewer nodes. Click cells to add traffic jams (red), then find the route again.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Grid city · blue row is a highway, black is water</span><span id="rt-st" class="st wait">Ready</span></div>
+<div class="sim-b">
+<div class="ctl"><button class="tb" data-alg="dij" aria-pressed="false" type="button">Dijkstra</button><button class="tb" data-alg="astar" aria-pressed="true" type="button">A*</button><span class="gap"></span><button class="tb pri" id="rt-go" type="button">Find route</button><button class="tb" id="rt-clr" type="button">Clear jams</button></div>
+<div class="rg" id="rt-grid"></div>
+<div class="kv" id="rt-kv"></div>
+</div>
+</div>
+<div class="cols3">
+<div class="card"><span class="label">Routing tiles</span><h4>Graph in pieces</h4><p>The world's road graph is too big for one machine's memory. It's cut into routing tiles (by geohash), loaded on demand, and linked at their edges.</p></div>
+<div class="card"><span class="label">Hierarchy</span><h4>Local, arterial, highway</h4><p>Long routes start on local tiles, jump to a coarse highway-only layer, and drop back to local roads near the destination. Search space shrinks dramatically.</p></div>
+<div class="card"><span class="label">Adaptive ETA</span><h4>Reroute in flight</h4><p>Keep an index from road segment to active navigators. When a segment slows down, recompute only for those users and push new ETAs over a WebSocket.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="nav"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Navigation service</p>
+<h2 id="navigation" data-toc="Inside navigation">Inside navigation</h2>
+<p class="lead">The post's navigation service has two parts, geocoding and the route planner. In a larger design the route planner's three jobs (find paths, estimate times, rank) become separate services.</p>
+<ol class="steps">
+<li><p><b>Geocoding:</b> "1600 Amphitheatre Pkwy" → latitude and longitude, from a geocoding database cached in Redis. Reverse geocoding does the opposite for "you are here".</p></li>
+<li><p><b>Route planner:</b> finds the top-K shortest paths from A to B, for example with A* over routing tiles built from the road segment database. This uses only the road graph, so results are cacheable.</p></li>
+<li><p><b>ETA service:</b> estimates travel time for each path from current traffic and historical data, often with ML models trained on past speeds.</p></li>
+<li><p><b>Ranker:</b> orders the paths by time and applies the user's filters, such as avoiding tolls or highways.</p></li>
+<li><p><b>Updaters:</b> consume the Kafka location stream to refresh the traffic database and, offline, the routing tiles.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The three components on each cloud. The example: Leo opens the app in Seattle, drives to the airport with navigation on, and asks for a route that avoids tolls. Note that both clouds also sell a ready-made maps API (Amazon Location Service, Azure Maps). The build below is for running your own.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Tiles are files.</b> Rendering tiles is a batch job, not a request path. Store them in S3 or Blob Storage and serve them through the CDN with long cache lifetimes; a new map version gets a new path prefix.</li>
+<li><b>Cassandra-compatible stores.</b> Amazon Keyspaces and Azure Managed Instance for Apache Cassandra both accept CQL, so the <code>user_location</code> table above works on either. DynamoDB or Cosmos DB with the user id as the partition key would also fit.</li>
+<li><b>Routing graph in memory.</b> The route planner loads routing tiles into memory; the road segment database is its source, not its hot path. Graph databases such as Neptune or Cosmos DB for Apache Gremlin are rarely fast enough for shortest paths at this scale.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Name the three components before drawing anything else.</p></div>
+<ol class="steps">
+<li><p>Rendering: precomputed tiles, object storage, CDN, client-computed URLs.</p></li>
+<li><p>Location: updates every few seconds (batched), a user location database, a stream for traffic and map fixes.</p></li>
+<li><p>Navigation: geocoding, then top-K paths, time estimates from live and historical traffic, ranking with filters.</p></li>
+<li><p>Hierarchical routing tiles for long routes.</p></li>
+<li><p>Adaptive rerouting with a segment → users index and WebSockets.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>How many tiles are there at zoom 10?</summary><div><p>4<sup>10</sup> = 1,048,576 tiles, each covering about 39 km at the equator.</p></div></details>
+<details class="qa"><summary>Why can the client compute tile URLs itself?</summary><div><p>Tile coordinates are a pure function of latitude, longitude and zoom. That means no lookup service, perfect CDN cache keys, and tiles prefetched as the user pans.</p></div></details>
+<details class="qa"><summary>Why does A* visit fewer nodes than Dijkstra?</summary><div><p>It orders the frontier by cost so far plus an estimate of the remaining cost (straight-line travel time). Nodes away from the goal look expensive and are rarely expanded. With an estimate that never overestimates, the route is still optimal.</p></div></details>
+<details class="qa"><summary>What do you lose by batching GPS points every 15 seconds?</summary><div><p>Freshness. Server-side traffic and "share my location" lag by up to 15 seconds. It's a good trade for battery and a 15× drop in request rate.</p></div></details>
+<details class="qa"><summary>A highway jams. How do the affected drivers get new routes without everyone being rerouted?</summary><div><p>Keep an index from road segment to the active trips using it. When the traffic updater flags a slowdown, look up only those trips, recompute, and push updates to them.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/design-google-maps">“Design Google Maps”</a> (Jan 25, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:540,minw:840,label:'Maps architecture: tiles, location and navigation',
+nodes:{user:{x:50,y:270,k:'user',t:'Mobile app'},cdn:{x:250,y:90,w:150,k:'ext',t:'CDN',s:'map tiles'},s3:{x:490,y:90,w:170,k:'db',t:'Object storage',s:'precomputed tiles'},
+lb:{x:250,y:300,w:150,k:'svc',t:'Load balancer'},loc:{x:490,y:230,w:170,k:'svc',t:'Location service'},uldb:{x:730,y:160,w:160,k:'db',t:'User location DB',s:'Cassandra'},kafka:{x:730,y:300,w:150,k:'queue',t:'Kafka'},traffic:{x:915,y:300,w:130,t:'Traffic service'},
+nav:{x:490,y:420,w:170,k:'svc',t:'Navigation service'},geo:{x:730,y:490,w:160,h:60,k:'db',t:'Geocoding DB'},plan:{x:915,y:420,w:130,k:'dark',t:'Route planner',s:'top-K · ETA'},road:{x:915,y:505,w:150,h:56,k:'db',t:'Road segment DB'}},
+edges:{t1:{a:'user',b:'cdn',t:'tiles z/x/y'},t2:{a:'cdn',b:'s3',t:'miss',ly:-12},l1:{a:'user',b:'lb',o:-9,t:'GPS batch',ly:-12},l2:{a:'lb',b:'loc'},l3:{a:'loc',b:'uldb',t:'write'},l4:{a:'loc',b:'kafka',t:'publish',ly:10},l5:{a:'kafka',b:'traffic'},
+n1:{a:'user',b:'lb',o:9,t:'route A → B',lx:16,ly:18},n2:{a:'lb',b:'nav'},n3:{a:'nav',b:'geo',t:'geocode'},n4:{a:'nav',b:'plan',t:'plan route'},n5:{a:'traffic',b:'plan',t:'live speeds',lx:40},n6:{a:'plan',b:'road',t:'graph',lx:28}},
+steps:[{e:['t1','t2'],t:'Draw the map from tiles',d:'The app computes which tiles cover the screen at this zoom and fetches them from the nearest CDN edge. Misses fall back to object storage, where every tile is precomputed.',p:'z/x/y'},
+{e:['l1','l2'],t:'Upload a batch of GPS points',d:'The app sends its location every few seconds. Here it records a fix every second and sends 15 at a time.',p:'15 fixes'},
+{e:['l3'],t:'Persist location history',d:'The user location database (Cassandra here) absorbs about a million writes per second at peak, partitioned by user.',p:'write'},
+{e:['l4','l5'],t:'Stream to consumers',d:'Kafka fans the same events out. The traffic service turns them into speeds per road segment.',p:'event'},
+{e:['n1','n2'],t:'Ask for directions',d:'A route request goes to the navigation service, separate from the location write path.',p:'A → B'},
+{e:['n3'],t:'Geocode the address',d:'Text address to coordinates, using a geocoding database with a Redis cache in front.',p:'lat,lng'},
+{e:['n4','n6','n5'],t:'Plan with live traffic',d:'The route planner finds the top-K shortest paths over the road segment data, estimates the time for each from live speeds and history, and ranks them with the user\'s filters.',p:'top-K'},
+{e:['-n4','-n2','-n1'],n:['plan','nav','lb','user'],t:'Return route and ETA',d:'The best routes go back to the phone. During the trip, new traffic can trigger a push with a better route.',p:'route + ETA'}],
+cap:'Tiles are served like static files, location is a write pipeline, and navigation is a compute service fed by that pipeline.'});
+
+/* tiles */
+const C=[['London',51.5072,-0.1276],['New York',40.7128,-74.006],['Mumbai',19.076,72.8777],['Sydney',-33.8688,151.2093]];let ci=0;
+$('#z-cities').innerHTML=C.map((c,i)=>`<button class="tb" type="button" data-c="${i}" aria-pressed="${i===0}">${c[0]}</button>`).join('');
+$('#z-cities').addEventListener('click',e=>{const b=e.target.closest('[data-c]');if(!b)return;ci=+b.dataset.c;$$('[data-c]',$('#z-cities')).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));tiles()});
+const xy=(lat,lng,z)=>{const n=2**z,r=lat*Math.PI/180;return[Math.floor((lng+180)/360*n),Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n)]};
+const big=n=>n>=1e12?(n/1e12).toFixed(1)+'T':n>=1e9?(n/1e9).toFixed(1)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(1)+'k':String(n);
+function tiles(){const z=+$('#z-z').value,[nm,lat,lng]=C[ci],[x,y]=xy(lat,lng,z);$('#z-zv').textContent=z;$('#z-city').textContent=nm;$('#z-url').textContent=`/tiles/${z}/${x}/${y}.png`;
+  const dz=Math.min(z,5),n=2**dz,[dx,dy]=xy(lat,lng,dz),S=360/n;let s=`<svg viewBox="0 0 360 360" role="img" aria-label="Zoom ${dz} tile grid">`;
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++){const on=i===dx&&j===dy;s+=`<rect x="${i*S}" y="${j*S}" width="${S}" height="${S}" fill="${on?'#83FF89':'#fff'}" stroke="${on?'#0F0F0F':'rgba(16,24,235,.35)'}" stroke-width="${on?1.6:.6}"/>`}
+  // rough continents hint: plot the 4 cities
+  C.forEach(c=>{const px=(c[2]+180)/360*360,r=c[1]*Math.PI/180,py=(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*360;s+=`<circle cx="${px}" cy="${py}" r="${c===C[ci]?5:3}" fill="${c===C[ci]?'#1018EB':'rgba(15,15,15,.45)'}"/>`});
+  s+=`<text x="6" y="352" font-family="Geist Mono, monospace" font-size="11" fill="#1018EB">${z>5?'showing zoom 5; your tile is inside the green one':'zoom '+z+' · '+n+' × '+n}</text></svg>`;$('#z-svg').innerHTML=s;
+  const tot=(4**(z+1)-1)/3,km=40075/2**z,mpp=156543.03*Math.cos(lat*Math.PI/180)/2**z;
+  $('#z-kv').innerHTML=[[big(4**z),'Tiles at this zoom'],[big(tot),'Tiles, zoom 0 to '+z],[km>=1?km.toFixed(km<10?1:0)+' km':Math.round(km*1000)+' m','Tile width (equator)'],[mpp>=1?mpp.toFixed(mpp<10?1:0)+' m':(mpp*100).toFixed(0)+' cm','Per pixel here']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+$('#z-z').addEventListener('input',tiles);tiles();
+
+/* routing */
+const W=22,H=12,grid=$('#rt-grid');grid.style.gridTemplateColumns=`repeat(${W},minmax(0,1fr))`;
+const S=[1,9],T=[20,2];let alg='astar',jam=new Set(),timers=[];
+const water=new Set();for(let y=0;y<8;y++)if(y!==5&&y!==6)water.add(`${11},${y}`);for(let x=5;x<9;x++)water.add(`${x},2`);
+const hwRow=6,cost=(x,y)=>water.has(`${x},${y}`)?Infinity:jam.has(`${x},${y}`)?6:y===hwRow?0.4:1;
+grid.innerHTML=Array.from({length:W*H},(_,i)=>`<div data-i="${i}"></div>`).join('');
+const cells=$$('div',grid);
+function paint(){cells.forEach((c,i)=>{const x=i%W,y=Math.floor(i/W),k=`${x},${y}`;c.className=water.has(k)?'wat':jam.has(k)?'jam':y===hwRow?'hw':'';if(x===S[0]&&y===S[1])c.classList.add('s');if(x===T[0]&&y===T[1])c.classList.add('t')})}
+paint();
+grid.addEventListener('click',e=>{const c=e.target.closest('[data-i]');if(!c)return;const i=+c.dataset.i,x=i%W,y=Math.floor(i/W),k=`${x},${y}`;if(water.has(k)||(x===S[0]&&y===S[1])||(x===T[0]&&y===T[1]))return;jam.has(k)?jam.delete(k):jam.add(k);timers.forEach(clearTimeout);paint()});
+$$('[data-alg]').forEach(b=>b.addEventListener('click',()=>{alg=b.dataset.alg;$$('[data-alg]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)))}));
+$('#rt-clr').addEventListener('click',()=>{jam.clear();timers.forEach(clearTimeout);paint()});
+function solve(){const key=(x,y)=>y*W+x,dist=new Array(W*H).fill(Infinity),prev=new Array(W*H).fill(-1),done=new Array(W*H).fill(false),order=[];
+  const h=(x,y)=>alg==='astar'?(Math.abs(x-T[0])+Math.abs(y-T[1]))*0.4:0;
+  dist[key(...S)]=0;const open=[[h(...S),S[0],S[1]]];
+  while(open.length){open.sort((a,b)=>a[0]-b[0]);const [,x,y]=open.shift(),k=key(x,y);if(done[k])continue;done[k]=true;order.push(k);if(x===T[0]&&y===T[1])break;
+    [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dx,dy])=>{const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=W||ny>=H)return;const c=cost(nx,ny);if(c===Infinity)return;const nk=key(nx,ny),nd=dist[k]+c;if(nd<dist[nk]){dist[nk]=nd;prev[nk]=k;open.push([nd+h(nx,ny),nx,ny])}})}
+  const path=[];let p=key(...T);while(p!==-1){path.unshift(p);p=prev[p]}return{order,path,cost:dist[key(...T)]}}
+$('#rt-go').addEventListener('click',()=>{timers.forEach(clearTimeout);timers=[];paint();const r=solve(),st=$('#rt-st');st.className='st wait';st.textContent='Searching';
+  const dt=B.rm?0:Math.max(6,1400/r.order.length);
+  r.order.forEach((k,i)=>timers.push(setTimeout(()=>{if(!cells[k].classList.contains('s')&&!cells[k].classList.contains('t'))cells[k].classList.add('vis')},i*dt)));
+  const end=r.order.length*dt;
+  r.path.forEach((k,i)=>timers.push(setTimeout(()=>{if(!cells[k].classList.contains('s')&&!cells[k].classList.contains('t'))cells[k].className='path'},end+i*(B.rm?0:30))));
+  timers.push(setTimeout(()=>{st.className='st ok';st.textContent=alg==='astar'?'A* done':'Dijkstra done';
+    $('#rt-kv').innerHTML=[[r.order.length,'Intersections explored'],[r.path.length-1,'Road segments in route'],[(r.cost*1.5).toFixed(1)+' min','ETA (1.5 min per unit)'],[Math.round(r.order.length/(W*H-water.size)*100)+'%','Of the city searched']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')},end+r.path.length*(B.rm?0:30)+50))});
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:600,minw:900,label:{aws:'Maps on AWS',az:'Maps on Azure'},
+nodes:{user:{x:60,y:280,k:'user',any:['Leo','mobile app']},
+cdn:{x:260,y:80,w:160,k:'svc',aws:['CloudFront','tiles z/x/y','Amazon CloudFront'],az:['Front Door','tiles z/x/y','Azure Front Door'],r:'CDN',n:'Serves map tiles from the edge.'},
+obj:{x:520,y:80,w:170,k:'db',aws:['S3','static map images','Amazon S3'],az:['Blob Storage','static map images','Azure Blob Storage'],r:'Static map images (object storage)',n:'Tiles pre-calculated for each zoom level.'},
+render:{x:800,y:80,w:170,k:'svc',aws:['AWS Batch','tile rendering','AWS Batch jobs'],az:['Azure Batch','tile rendering','Azure Batch jobs'],r:'Tile pre-calculation',n:'Runs when map data changes.'},
+lb:{x:260,y:330,w:160,k:'svc',aws:['API Gateway','+ ALB','Amazon API Gateway in front of an Application Load Balancer'],az:['API Management','+ App Gateway','Azure API Management in front of Application Gateway'],r:'Load balancer',n:'Routes location and navigation calls.'},
+loc:{x:520,y:230,w:170,k:'svc',aws:['EKS','location service','Amazon EKS'],az:['AKS','location service','Azure Kubernetes Service'],r:'Location service',n:'Accepts batched updates.'},
+uldb:{x:800,y:230,w:170,k:'db',aws:['Keyspaces','user location','Amazon Keyspaces (for Apache Cassandra)'],az:['Managed Cassandra','user location','Azure Managed Instance for Apache Cassandra'],r:'User location DB',n:'Partitioned by user, newest first.'},
+stream:{x:800,y:330,w:170,k:'queue',aws:['MSK','location events','Amazon MSK'],az:['Event Hubs','location events','Azure Event Hubs'],r:'Location stream',n:'Feeds live traffic and map fixes.'},
+traffic:{x:1010,y:330,w:150,k:'svc',aws:['Managed Flink','speeds per road','Amazon Managed Service for Apache Flink'],az:['Stream Analytics','speeds per road','Azure Stream Analytics'],r:'Live traffic',n:'Average speed for each road segment.'},
+nav:{x:520,y:450,w:170,k:'svc',aws:['EKS','navigation service','Amazon EKS'],az:['AKS','navigation service','Azure Kubernetes Service'],r:'Navigation service',n:'Geocoding, route planner, ranker.'},
+geo:{x:520,y:560,w:170,k:'db',aws:['Aurora + Valkey','geocoding DB','Aurora PostgreSQL with ElastiCache for Valkey'],az:['PostgreSQL + Redis','geocoding DB','Azure Database for PostgreSQL with Azure Managed Redis'],r:'Geocoding DB',n:'Address to coordinates, cached.'},
+road:{x:800,y:560,w:170,k:'db',aws:['S3 + memory','routing tiles','Routing tiles in S3, loaded into memory'],az:['Blob + memory','routing tiles','Routing tiles in Blob Storage, loaded into memory'],r:'Road segment DB',n:'Graph split into tiles.'},
+spd:{x:1010,y:450,w:150,k:'db',aws:['DynamoDB','current speeds','Amazon DynamoDB'],az:['Cosmos DB','current speeds','Azure Cosmos DB'],r:'Traffic data',n:'Read by the time estimate.'}},
+edges:{a1:{a:'user',b:'cdn',t:'download tiles',lx:-50},a2:{a:'cdn',b:'obj',t:'miss',ly:-12},a3:{a:'render',b:'obj',t:'write',ly:-12},
+b1:{a:'user',b:'lb',o:-9,t:'GPS batch',ly:-12},b2:{a:'lb',b:'loc',t:'',lx:0},b3:{a:'loc',b:'uldb',t:'write',ly:-12},b4:{a:'loc',b:'stream',t:'publish',lx:-20,ly:14},b5:{a:'stream',b:'traffic',ly:-12},b6:{a:'traffic',b:'spd',t:'speeds',lx:34},
+c1:{a:'user',b:'lb',o:9,t:'route',ly:14},c2:{a:'lb',b:'nav'},c3:{a:'nav',b:'geo',t:'geocode',lx:36},c4:{a:'nav',b:'road',t:'top-K paths',lx:10,ly:-12},c5:{a:'nav',b:'spd',t:'times',ly:-12}},
+steps:[{e:['a1','a2'],t:'1. Tiles for the screen',d:'Leo opens the app. It works out which tiles cover the screen at zoom 15 and downloads them from {cdn}. A tile no one in Seattle has asked for yet comes from {obj}.',p:'15/5249/11443'},
+{e:['a3'],t:'2. Tiles are made ahead of time',d:'When map data changes, jobs on {render} redraw the affected tiles at every zoom level and write them to {obj}. No tile is drawn on request.',p:'write'},
+{e:['b1','b2'],t:'3. Leo starts driving',d:'Every 15 seconds the app sends a batch of GPS fixes through {lb} to {loc}.',p:'15 fixes'},
+{e:['b3'],t:'4. Store the trail',d:'{loc} writes the points to {uldb}, in Leo\'s partition, newest first.',p:'write'},
+{e:['b4','b5','b6'],t:'5. Turn points into traffic',d:'The same points go to {stream}. {traffic} combines them with points from other drivers into an average speed per road segment and stores it in {spd}. The same stream is used later to find new or closed roads.',p:'speeds'},
+{e:['c1','c2','c3'],t:'6. Geocode the airport',d:'Leo types "SEA airport, avoid tolls". {nav} turns the text into coordinates using {geo}.',p:'lat,lng'},
+{e:['c4'],t:'7. Find the top-K paths',d:'The route planner loads the routing tiles between Leo and the airport and finds the three shortest paths.',p:'K = 3'},
+{e:['c5'],t:'8. Estimate and rank',d:'Each path gets a travel time from current speeds in {spd} and historical data. The one toll road path is dropped, and the fastest of the rest goes back to Leo.',p:'24 min'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

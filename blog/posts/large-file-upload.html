@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multipart upload: sending a large file to S3</title>
+<meta name="description" content="Part-size rules, the path from disk to NIC to the store's disks, which file formats split cleanly, how parts are merged, and the checksums that catch corruption.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.strip{display:flex;gap:2px;margin:14px 0 6px;min-height:30px}
+.strip span{flex:1 1 0;min-width:3px;height:30px;background:var(--tint);border:1px solid var(--blue);font:500 11px var(--fm);display:grid;place-items:center;color:var(--blue-deep);overflow:hidden;white-space:nowrap}
+.strip span.last{background:#fff}
+.strip span.more{background:repeating-linear-gradient(90deg,var(--tint),var(--tint) 3px,#fff 3px,#fff 6px)}
+.strip span.bad{background:#FFE7E7;border-color:var(--red);color:var(--red)}
+table.ck td{font:13px/1.5 var(--fm)}
+table.ck tr.bad td{background:#FFE7E7}
+table.ck tr.fix td{background:#E9FFEA}
+.kv .small b{font-size:15px;word-break:break-all}
+</style>
+</head>
+<body data-root="../" data-post="large-file-upload">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>36</span></nav>
+<h1>Multipart upload: sending a large file to S3</h1>
+<p class="lead">How do you speed up uploading a large file to object storage such as S3? The original post starts with the problem: one big request takes a long time, and if the network fails partway, the upload starts again from zero. Its answer is multipart upload, shown with a 1.6 GB file split into 8 parts of 200 MB. This page follows the post's six steps, then goes further: how to choose a part size, what happens to a part between your disk and the store's disks, which file formats split cleanly, how parts are merged, and the checksums and parity that catch corruption.</p>
+<div class="meta"><span class="chip">24 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Part-size planner and checksum lab</span><a class="chip" href="https://blog.bytebytego.com/p/how-to-upload-a-large-file-to-s3">Original post · Mar 2, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="one-request" data-toc="Why one request is not enough">Why one request is not enough</h2>
+<p>The post first asks why uploading a large file needs optimizing at all. Sent as one request, a large file takes a long time to upload, and if the network fails partway through, the upload has to start over.</p>
+<p>At 50 Mbit/s the post's 1.6 GB file takes 256 seconds (1.6 GB × 8 bits ÷ 50 Mbit/s). A dropped connection at 90% throws away 1.44 GB and nearly four minutes. There is a third problem underneath: one TCP connection rarely fills a fast link, because its throughput is limited by its window size divided by the round-trip time.</p>
+<p>There are hard limits too. S3 accepts at most 5 GB in a single PUT. With multipart upload an object can have up to 10,000 parts of 5 MiB to 5 GiB each (only the last part may be smaller), which caps an object at about 48.8 TiB; AWS announces this as 50 TB. Azure Blob Storage has the same idea in block blobs: up to 50,000 blocks of up to 4,000 MiB each, about 190.7 TiB per blob.</p>
+</div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>256 s</b><span>1.6 GB at 50 Mbit/s in one request</span></div>
+<div class="stat"><b>5 GB</b><span>Largest single PUT to S3</span></div>
+<div class="stat"><b>10,000</b><span>Parts per S3 upload</span></div>
+<div class="stat"><b>50,000</b><span>Blocks per Azure blob</span></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="steps"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Multipart upload</p>
+<h2 id="six-steps" data-toc="The post's six steps">The post's six steps</h2>
+<p>The post's answer is multipart upload: split the file into parts, upload them separately, and let the store put them back together. Its example is a 1.6 GB file in 8 parts of 200 MB.</p>
+<ol class="steps">
+<li><p>The client calls the object storage to start a multipart upload.</p></li>
+<li><p>The data store returns an uploadID, which identifies this upload.</p></li>
+<li><p>The client splits the file into parts and uploads each one with the uploadID.</p></li>
+<li><p>For each part, the data store returns an ETag, the MD5 checksum of that part.</p></li>
+<li><p>When every part is up, the client sends a "complete multipart upload" request with the uploadID, the part numbers and their ETags.</p></li>
+<li><p>The data store reassembles the object from its parts by part number. For a very large object this can take a few minutes. Then it returns success.</p></li>
+</ol>
+</div>
+<div>
+<h3 style="margin-top:0">What each piece is for</h3>
+<table class="stack"><thead><tr><th>Piece</th><th>Job</th></tr></thead><tbody>
+<tr><td><b>uploadID</b></td><td>Ties parts sent over many connections, possibly from many machines, to one upload.</td></tr>
+<tr><td><b>Part number</b></td><td>Gives the order (1 to 10,000 on S3), so parts can be sent in any order and in parallel.</td></tr>
+<tr><td><b>ETag</b></td><td>A receipt. The client checks it against its own MD5 to know the part arrived intact.</td></tr>
+<tr><td><b>Complete</b></td><td>Makes the object visible in one step. Readers never see half a file.</td></tr>
+</tbody></table>
+<h3>The same steps by hand</h3>
+<pre class="code">split -b 200M video.mp4 part-       <span class="c"># part-aa … part-ah</span>
+aws s3api create-multipart-upload --bucket media --key video.mp4
+<span class="c"># → "UploadId": "VXBsb2Fk…"</span>
+aws s3api upload-part --bucket media --key video.mp4 \
+    --part-number 1 --body part-aa --upload-id "$ID"
+<span class="c"># → "ETag": "\"9b2c…\""   then parts 2 to 8, in parallel</span>
+aws s3api complete-multipart-upload --bucket media --key video.mp4 \
+    --upload-id "$ID" --multipart-upload file://parts.json</pre>
+<p class="muted">In daily use, <code>aws s3 cp</code> does all of this for any file above 8 MB. <code>parts.json</code> lists <code>{"PartNumber": 1, "ETag": "…"}</code> for each part.</p>
+</div>
+</div></section>
+
+<section class="sec" id="part-size"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Part size</p>
+<h2 id="choose-size" data-toc="Choosing the part size">Choosing the part size</h2>
+<p class="lead">The post uses 200 MB parts. Smaller parts make retries cheap and allow more parallelism, but cost more requests and more per-request overhead. Larger parts mean fewer requests, but a failed part costs more to resend, and every part in flight sits in memory. These are the usual ways to pick a size.</p>
+<table class="stack"><thead><tr><th>Method</th><th>How it picks</th><th>Where you see it</th></tr></thead><tbody>
+<tr><td><b>Fixed size</b></td><td>One size for every file.</td><td>AWS CLI and SDK defaults (8 MB parts above an 8 MB threshold); AzCopy (8 MiB blocks by default).</td></tr>
+<tr><td><b>Fit the part limit</b></td><td>Start at the default and double the size until the file needs at most 10,000 parts.</td><td>The S3 transfer manager in boto3. A 100 GB file at 8 MiB would need 11,921 parts; at 16 MiB it needs 5,961.</td></tr>
+<tr><td><b>Size ÷ count</b></td><td>Divide the file into a fixed number of parts, often one per connection.</td><td>The post: 1.6 GB ÷ 8 = 200 MB.</td></tr>
+<tr><td><b>Time per part</b></td><td>Part size = throughput of one connection × a target time, such as 10 seconds, so a retry never costs more than that.</td><td>Uploaders for phones and other unreliable networks.</td></tr>
+<tr><td><b>Adaptive</b></td><td>Measure throughput as parts finish. Add connections while throughput keeps rising; back off on errors or HTTP 503 SlowDown.</td><td>The AWS Common Runtime (CRT) S3 client, which takes a target throughput in Gbit/s.</td></tr>
+<tr><td><b>Content-defined chunking</b></td><td>Cut wherever a rolling hash of the last few dozen bytes matches a pattern. An insert near the start of a file then changes only the chunks around it, not every boundary after it.</td><td>Backup and dedup tools: Rabin fingerprints in restic, buzhash in Borg, the Gear hash in FastCDC. Chunks are small (around 1 MiB), so they are packed into larger objects before upload.</td></tr>
+<tr><td><b>Format-aware</b></td><td>Cut on record boundaries: lines, Parquet row groups, video segments.</td><td>Needed when each piece must be readable on its own. The upload itself doesn't care (see <a href="#formats">file formats</a>).</td></tr>
+</tbody></table>
+<div class="cols">
+<div class="prose">
+<h3>A cost model</h3>
+<p>The planner below estimates the upload time for a part size <i>P</i>, with <i>n</i> parts, <i>c</i> connections, round-trip time <i>RTT</i>, per-connection throughput <i>b</i> and a failure rate <i>λ</i> per GB sent:</p>
+<pre class="code">time ≈ ⌈n ÷ c⌉ × (2·RTT + P ÷ b) × e^(λ·P)</pre>
+<p>The first factor is how many rounds of parallel parts it takes. The second is one part's time on the wire. The last is the expected number of tries: the chance that a part fails grows with its size, so large parts are retried more often and each retry is expensive. Per-connection throughput is the smaller of your share of the link and the TCP limit, window ÷ RTT (4 MiB ÷ 80 ms is about 52 MB/s).</p>
+</div>
+<div class="callout"><span class="label">Memory adds up</span><p>Each part in flight stays in memory until the store acknowledges it, because a retry has to send the same bytes. Memory ≈ part size × connections. The post's 8 parts of 200 MB sent at once hold the whole 1.6 GB file in RAM; 8 MiB parts on 8 connections hold 64 MiB.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="planner"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="planner-h" data-toc="Part-size planner">Part-size planner</h2>
+<p class="lead">Pick a file and a network, then compare the methods above. Choices S3 would refuse are marked: parts must be 5 MiB to 5 GiB, and there can be no more than 10,000 of them. The model is rough, but it shows the shape: tiny parts drown in requests, huge parts in retries and memory.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Plan a multipart upload</span><span id="p-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="p-size"></div>
+<div class="cols">
+<div>
+<label class="rng" for="p-bw">Upload bandwidth <b id="p-bwv"></b><input type="range" id="p-bw" min="0" max="8" value="2"></label>
+<label class="rng" for="p-rtt">Round-trip time <b id="p-rttv"></b><input type="range" id="p-rtt" min="5" max="300" step="5" value="80"></label>
+</div>
+<div>
+<label class="rng" for="p-c">Parallel connections <b id="p-cv"></b><input type="range" id="p-c" min="1" max="32" value="8"></label>
+<label class="rng" for="p-f">Failures per GB sent <b id="p-fv"></b><input type="range" id="p-f" min="0" max="2" step="0.05" value="0.1"></label>
+</div>
+</div>
+<div class="ctl" id="p-m"></div>
+<div class="strip" id="p-strip" aria-hidden="true"></div>
+<div class="kv" id="p-kv"></div>
+<div class="bars" id="p-bars"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="low-level"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Under the hood</p>
+<h2 id="disk-to-disk" data-toc="From disk to disk">From your disk to theirs</h2>
+<p class="lead">Follow part 3 of the post's file: 200 MB starting at byte 400,000,000. The diagram steps through its trip; the table counts the pieces it is cut into on the way.</p>
+<figure id="f-low"></figure>
+<div class="cols">
+<div>
+<table class="stack"><thead><tr><th>Layer</th><th>Unit</th><th>Pieces in one 200 MB part</th><th>Check on each piece</th></tr></thead><tbody>
+<tr><td><b>SSD</b></td><td>4 KiB logical pages</td><td>48,829</td><td>ECC inside the drive</td></tr>
+<tr><td><b>TLS 1.3</b></td><td>Records of up to 16 KiB</td><td>12,208</td><td>16-byte AES-GCM tag</td></tr>
+<tr><td><b>TCP</b></td><td>Segments of 1,448 bytes (1,500-byte MTU)</td><td>About 138,122</td><td>16-bit checksum</td></tr>
+<tr><td><b>Ethernet</b></td><td>Frames</td><td>About 138,122 on every link</td><td>32-bit CRC</td></tr>
+<tr><td><b>Data store</b></td><td>4 + 2 erasure-coded chunks</td><td>6 chunks, 300 MB on disk</td><td>Checksums and parity</td></tr>
+</tbody></table>
+</div>
+<div class="prose">
+<ul>
+<li><b>Reading.</b> Each worker reads its part with <code>pread</code> at the part's offset, so eight workers can read one file without sharing a file position. On an SSD that is fast. On a spinning disk, eight readers at eight offsets make the head seek back and forth, several milliseconds each time, and one sequential reader feeding a queue can be faster.</li>
+<li><b>CPU.</b> Rough speeds on one modern x86 core: CRC32C at more than 10 GB/s with the SSE4.2 instruction, AES-GCM at several GB/s with AES-NI, SHA-256 at about 0.4 GB/s (1.5 to 2 GB/s with SHA extensions), MD5 at 0.5 to 1 GB/s. MD5 and SHA-256 process bytes strictly in order, so one hash over a whole file can't use a second core. At 10 Gbit/s (1.25 GB/s) a single MD5 is the bottleneck, one more reason to checksum each part on its own core.</li>
+<li><b>Network.</b> One TCP connection can't go faster than window ÷ RTT, and packet loss shrinks the window. Several connections in parallel fill a long, fast link that one cannot.</li>
+<li><b>Store side.</b> The front end computes the checksum over the bytes it actually received and compares it with the client's value. A mismatch rejects the part (S3 answers BadDigest) and only that part is sent again. The ETag comes back only after the part is durably stored.</li>
+<li><b>Alignment.</b> Disks write in 4 KiB sectors or SSD pages, and erasure coding works in fixed-size stripes. Part sizes in whole MiB keep writes aligned.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="formats"><div class="in">
+<p class="eyebrow"><span class="tri"></span>File formats</p>
+<h2 id="formats-h" data-toc="File formats and splitting">Which file formats split cleanly</h2>
+<p class="lead">For the upload itself a part boundary can fall anywhere: the store joins the bytes back in order and never looks inside. Boundaries matter when something reads only part of the file: a parallel download, a Spark task, a query engine, or a video player seeking ahead.</p>
+<table class="stack"><thead><tr><th>Format</th><th>Natural unit</th><th>Can a reader start in the middle?</th><th>Notes</th></tr></thead><tbody>
+<tr><td><b>CSV, JSON Lines</b></td><td>One line</td><td>Yes: skip to the next newline</td><td>Quoted CSV fields can contain newlines, which breaks a naive split. Hadoop-style readers let the task that owns a record's start read past its boundary to finish it.</td></tr>
+<tr><td><b>gzip</b></td><td>One DEFLATE stream</td><td>No</td><td>Every byte depends on what came before it. A 50 GB .csv.gz is read by one task, from byte 0.</td></tr>
+<tr><td><b>bzip2</b></td><td>Blocks of up to 900 kB, each starting with a 48-bit marker</td><td>Yes</td><td>Splittable, but slow to compress and decompress.</td></tr>
+<tr><td><b>zstd</b></td><td>Frames</td><td>Only if written as many frames</td><td>The seekable zstd format adds an index of frames.</td></tr>
+<tr><td><b>Parquet</b></td><td>Row groups (128 MB is common) and a footer</td><td>Yes</td><td>Read the footer with one range request, then fetch only the row groups and columns needed.</td></tr>
+<tr><td><b>ORC</b></td><td>Stripes (64 MB by default) and a footer</td><td>Yes</td><td>Same idea as Parquet.</td></tr>
+<tr><td><b>Avro</b></td><td>Blocks separated by a 16-byte sync marker</td><td>Yes</td><td>A reader scans forward to the next marker.</td></tr>
+<tr><td><b>MP4 video</b></td><td>The moov box (the index) and the media data</td><td>With the index</td><td>Put moov at the front ("faststart") for streaming. Fragmented MP4, HLS and DASH cut video into segments that start at keyframes.</td></tr>
+<tr><td><b>ZIP</b></td><td>Entries, with a central directory at the end</td><td>Yes, per entry</td><td>Read the directory with a range request, then fetch one entry.</td></tr>
+<tr><td><b>tar, tar.gz</b></td><td>512-byte headers, no index</td><td>tar: by scanning headers. tar.gz: no</td><td>Like gzip, a compressed tar is read from the start.</td></tr>
+</tbody></table>
+<div class="callout"><span class="label">Rule of thumb</span><p>Decide the boundaries before you compress. Many independent frames, row groups or files split cleanly; one big compressed stream never does.</p></div>
+</div></section>
+
+<section class="sec" id="merge"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Merging</p>
+<h2 id="merge-h" data-toc="Merging strategies">How the parts become one object</h2>
+<p class="lead">In the post's last step the data store reassembles the object by part number, which can take a few minutes for a very large object. Stores do this in different ways, and a client merges parts too when it downloads in parallel.</p>
+<table class="stack"><thead><tr><th>Approach</th><th>Done by</th><th>Example</th></tr></thead><tbody>
+<tr><td><b>Assemble by part number</b></td><td>Store, on completion</td><td>S3 CompleteMultipartUpload. Parts can arrive in any order; the complete request lists them in ascending part number, and the numbers may have gaps.</td></tr>
+<tr><td><b>Commit a list of block IDs</b></td><td>Store</td><td>Azure Put Block List. The list sets the order, and a later list can reuse blocks already committed, so one block of a blob can be replaced without resending the rest.</td></tr>
+<tr><td><b>Append, then flush</b></td><td>Store</td><td>Azure Data Lake Storage Gen2: append data at an offset, then flush at the final length to commit it.</td></tr>
+<tr><td><b>Compose existing objects</b></td><td>Store</td><td>Google Cloud Storage compose joins up to 32 objects per request. S3 UploadPartCopy uses a byte range of an existing object as a part, so objects can be joined without downloading them.</td></tr>
+<tr><td><b>Manifest instead of a copy</b></td><td>Store</td><td>Ceph's object gateway records a manifest that points at the stored parts instead of copying the bytes into one place.</td></tr>
+<tr><td><b>Ranged reads written at offsets</b></td><td>Client</td><td>Parallel download: preallocate the file, fetch ranges with <code>Range: bytes=…</code> in parallel, and write each at its offset with <code>pwrite</code>.</td></tr>
+</tbody></table>
+<div class="cols">
+<div>
+<h3>Rules worth knowing</h3>
+<ul>
+<li><b>All or nothing.</b> Until the complete request succeeds, readers see the old object or no object.</li>
+<li><b>Last complete wins.</b> If two uploads target the same key, the one completed last becomes the object. An S3 conditional write (<code>If-None-Match: *</code> on the complete request) refuses to overwrite an existing object.</li>
+<li><b>Resume, don't restart.</b> A restarted client calls ListParts with the uploadID and sends only the parts the store doesn't have.</li>
+<li><b>Clean up.</b> Parts of an upload that is never completed stay, and are billed. Abort the upload, or add a lifecycle rule that aborts incomplete uploads after a few days. Azure discards uncommitted blocks after 7 days on its own.</li>
+</ul>
+</div>
+<div>
+<h3>One file, merged three ways</h3>
+<pre class="code"><span class="c"># S3: complete by part number</span>
+{"Parts": [{"PartNumber": 1, "ETag": "\"…\""},
+           …
+           {"PartNumber": 8, "ETag": "\"…\""}]}
+
+<span class="c"># Azure: commit block IDs in order</span>
+&lt;BlockList&gt;
+  &lt;Latest&gt;MDAwMDE=&lt;/Latest&gt;   <span class="c">&lt;!-- "00001" --&gt;</span>
+  …
+  &lt;Latest&gt;MDAwMDg=&lt;/Latest&gt;   <span class="c">&lt;!-- "00008" --&gt;</span>
+&lt;/BlockList&gt;
+
+<span class="c"># Client: one ranged GET written at its offset</span>
+curl -r 400000000-599999999 "$URL" | dd of=video.mp4 \
+     bs=1M oflag=seek_bytes seek=400000000 conv=notrunc</pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="checksums"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Integrity</p>
+<h2 id="checksums-h" data-toc="Checksums and parity">Checksums, ETags and parity</h2>
+<div class="cols">
+<div class="prose">
+<p>In the post, every part comes back with an ETag, the MD5 checksum of that part. The client compares it with the MD5 it computed itself, and a match means the part arrived intact.</p>
+<p>The ETag of the finished object is not the MD5 of the file. S3 takes the MD5 of each part, joins the 16-byte digests, computes the MD5 of that, and adds a dash and the part count, as in <code>…3f-8</code>. Upload the same file with a different part size and the ETag changes. To compare a multipart object with a local file, use a full-object checksum, or compute the ETag the same way with the same part size.</p>
+<p>Since December 2024 S3 also attaches a CRC64NVME checksum to new objects by default, and a client can choose CRC32, CRC32C, CRC64NVME, SHA-1 or SHA-256 for an upload. Multipart uploads get one of two kinds:</p>
+<ul>
+<li><b>Composite:</b> a checksum of the part checksums, like the ETag. Available for CRC32, CRC32C, SHA-1 and SHA-256.</li>
+<li><b>Full object:</b> one checksum over every byte, first to last. Only CRCs can do this (CRC32, CRC32C, CRC64NVME): the CRC of two pieces joined together can be computed from the two CRCs and the length of the second piece, without reading the data again. MD5 and SHA have no such shortcut.</li>
+</ul>
+</div>
+<div>
+<table class="stack"><thead><tr><th>Algorithm</th><th>Bits</th><th>Kind</th><th>Where you meet it</th></tr></thead><tbody>
+<tr><td><b>MD5</b></td><td>128</td><td>Hash, broken for security use</td><td>S3 ETag and Content-MD5; Azure Content-MD5</td></tr>
+<tr><td><b>SHA-1</b></td><td>160</td><td>Hash, broken for security use</td><td>S3 checksum option</td></tr>
+<tr><td><b>SHA-256</b></td><td>256</td><td>Cryptographic hash</td><td>S3 checksum option; AWS request signing</td></tr>
+<tr><td><b>CRC32</b></td><td>32</td><td>Error-detecting code</td><td>S3; Ethernet frames, gzip, ZIP</td></tr>
+<tr><td><b>CRC32C</b></td><td>32</td><td>Error-detecting code with a CPU instruction on x86 and Arm</td><td>S3; Google Cloud Storage; iSCSI; Btrfs; ext4 metadata</td></tr>
+<tr><td><b>CRC64NVME</b></td><td>64</td><td>Error-detecting code</td><td>S3's default for new objects; full-object only</td></tr>
+<tr><td><b>CRC64</b></td><td>64</td><td>Error-detecting code</td><td>Azure Storage per-request check (<code>x-ms-content-crc64</code>)</td></tr>
+<tr><td><b>xxHash, BLAKE3</b></td><td>64 / 256</td><td>Fast non-cryptographic / fast cryptographic hash</td><td>zstd frames (xxHash); sync and dedup tools</td></tr>
+</tbody></table>
+</div>
+</div>
+<h3>Every layer checks something</h3>
+<table class="stack"><thead><tr><th>Layer</th><th>Mechanism</th><th>Catches</th><th>Repairs?</th></tr></thead><tbody>
+<tr><td><b>Ethernet</b></td><td>32-bit CRC frame check sequence</td><td>Bit errors on one link</td><td>No: the frame is dropped</td></tr>
+<tr><td><b>TCP</b></td><td>16-bit ones'-complement checksum</td><td>Some errors; weak against many patterns</td><td>No: the segment is resent</td></tr>
+<tr><td><b>TLS</b></td><td>AES-GCM authentication tag, 16 bytes per record</td><td>Any change in transit, accidental or deliberate</td><td>No: the connection fails</td></tr>
+<tr><td><b>Application</b></td><td>Per-part MD5 or CRC</td><td>Damage anywhere between the two programs: bad memory, a buggy proxy, a library bug</td><td>No: that part is resent</td></tr>
+<tr><td><b>Store</b></td><td>Replication or erasure coding (see the <a href="erasure-coding.html">erasure coding post</a>)</td><td>Failed disks and servers</td><td>Yes: rebuilt from copies or parity</td></tr>
+<tr><td><b>Disk</b></td><td>ECC per SSD page or HDD sector (LDPC, BCH, Reed–Solomon)</td><td>Bit errors on the medium</td><td>Yes, up to a limited number of bits</td></tr>
+<tr><td><b>Background</b></td><td>Scrubbing: stored data is re-read and its checksums verified</td><td>Silent corruption (bit rot), before a second failure</td><td>Yes, from parity or copies</td></tr>
+</tbody></table>
+<div class="callout"><span class="label">Detect or repair</span><p>A checksum only tells you the bytes changed; the fix is to send them again. Parity carries enough extra information to rebuild what was lost. Each lower-layer check covers one hop, so an end-to-end checksum, computed by the sender and checked by the store, is the only one that covers the whole trip.</p></div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="checksum-lab" data-toc="Checksum lab">Checksum lab</h2>
+<p class="lead">A tiny stand-in for the post's upload: an 8 KiB file in 8 parts of 1 KiB, with real MD5 and CRC32C values computed in your browser. Damage a part on its way to the store, see which check catches it, and see how the whole-object values are built from the parts.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">8 parts · MD5 and CRC32C</span><span id="k-st" class="st ok">All parts verified</span></div>
+<div class="sim-b">
+<div class="ctl" id="k-pick"></div>
+<div class="ctl"><button class="tb pri" id="k-flip" type="button">Flip one bit in transit</button><button class="tb" id="k-send" type="button">Resend rejected parts</button><button class="tb" id="k-new" type="button">New file</button></div>
+<table class="stack ck"><thead><tr><th>Part</th><th>First bytes</th><th>CRC32C sent</th><th>CRC32C received</th><th>ETag returned</th></tr></thead><tbody id="k-tab"></tbody></table>
+<div class="kv" id="k-kv"></div>
+<div class="log" id="k-log" style="max-height:150px"></div>
+</div>
+</div>
+<p class="muted" style="margin-top:14px">S3 does the same arithmetic at full size: the multipart ETag is the MD5 of the part MD5s plus "-8", and a full-object CRC64NVME is combined from part CRCs the way the CRC32C is combined here.</p>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The post's numbers in a data pipeline. Every night a partner uploads a 1.6 GB gzip-compressed CSV of orders. The file goes up in 8 parts, is checked, converted to Parquet and queried. The same pipeline is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Azure has no uploadID.</b> Blocks are staged against the blob name with block IDs you choose, and Put Block List commits them. All block IDs in one blob must be the same length.</li>
+<li><b>Which checks are enforced.</b> On S3 the per-part checksum and the full-object CRC64NVME are checked by the service. On Azure, a Content-MD5 or <code>x-ms-content-crc64</code> header on each Put Block is checked for that request; the blob's Content-MD5 property is only stored, and AzCopy's <code>--put-md5</code> fills it so downloads can be checked with <code>--check-md5</code>.</li>
+<li><b>Ship gzip, read Parquet.</b> gzip is fine for transport, but one Spark task has to read it from the start. Converting it once to Parquet lets every later query read in parallel and skip columns.</li>
+<li><b>Faster links want more parallelism.</b> Inside the cloud, at 10 Gbit/s or more, more connections and larger parts are what reach full speed: the CRT-based S3 client on AWS, or a higher AzCopy concurrency on Azure.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Start with the post's six steps, then go one level down on part size, integrity and failure.</p></div>
+<ol class="steps">
+<li><p>Why multipart: per-part retries, parallel connections, and the single-PUT limit.</p></li>
+<li><p>The flow: start, uploadID, numbered parts, an ETag per part, complete, assemble.</p></li>
+<li><p>Part size: stay under 10,000 parts; trade retry cost against request count; memory ≈ part size × connections.</p></li>
+<li><p>Integrity: per-part checksums; composite versus full-object; CRCs combine, MD5 doesn't.</p></li>
+<li><p>Formats: plan boundaries for the reader; gzip doesn't split, Parquet row groups do.</p></li>
+<li><p>Failure: resume with ListParts; abort or expire incomplete uploads.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A 100 GB file with the default 8 MiB parts. What goes wrong, and what does the transfer manager do?</summary><div><p>100 GB ÷ 8 MiB is 11,921 parts, over S3's limit of 10,000. The transfer manager doubles the part size to 16 MiB, which needs 5,961 parts.</p></div></details>
+<details class="qa"><summary>Why isn't the ETag of a multipart object the MD5 of the file?</summary><div><p>It is the MD5 of the joined part MD5s, plus "-" and the part count. It depends on the part size, so the same file uploaded with different parts gets a different ETag. Compare with a full-object checksum instead.</p></div></details>
+<details class="qa"><summary>Eight 200 MB parts are in flight at once. How much memory does the uploader need for them?</summary><div><p>About 1.6 GB: every part stays buffered until it is acknowledged, in case it has to be resent. That is the whole file in the post's example.</p></div></details>
+<details class="qa"><summary>Why can S3 work out a full-object CRC from the part CRCs, but not a full-object SHA-256?</summary><div><p>A CRC is linear: crc(A followed by B) can be computed from crc(A), crc(B) and the length of B. SHA-256 has to process every byte in order, so its value for the whole file can only come from reading the whole file.</p></div></details>
+<details class="qa"><summary>Spark reads a 50 GB orders.csv.gz with a single task. Why, and what would you change?</summary><div><p>gzip is one DEFLATE stream that can only be decoded from the start, so it can't be split. Convert it to Parquet, or write many smaller compressed files, bzip2, or seekable zstd frames.</p></div></details>
+<details class="qa"><summary>An upload died after 6,512 of 9,000 parts. How do you finish it?</summary><div><p>Call ListParts with the uploadID (or ListMultipartUploads to find it), upload the missing parts, then complete with all 9,000 part numbers and ETags. Nothing already stored is sent again.</p></div></details>
+</div></section>
+
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-to-upload-a-large-file-to-s3">“How to upload a large file to S3?”</a> (Mar 2, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog. Planner times come from a simplified model.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const CK=(()=>{
+  const T=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?(c>>>1)^0x82F63B78:c>>>1;T[n]=c>>>0}
+  const crc32c=(b,c=0)=>{c=~c>>>0;for(let i=0;i<b.length;i++)c=T[(c^b[i])&255]^(c>>>8);return(~c)>>>0};
+  const gt=(m,v)=>{let s=0,i=0;while(v){if(v&1)s^=m[i];v>>>=1;i++}return s>>>0};
+  const gs=(sq,m)=>{for(let n=0;n<32;n++)sq[n]=gt(m,m[n])};
+  /* zlib-style crc combine: crc(A||B) from crc(A), crc(B) and len(B) */
+  const combine=(c1,c2,len2)=>{if(len2<=0)return c1;const ev=new Array(32),od=new Array(32);od[0]=0x82F63B78;let r=1;for(let n=1;n<32;n++){od[n]=r>>>0;r<<=1}
+    gs(ev,od);gs(od,ev);do{gs(ev,od);if(len2&1)c1=gt(ev,c1);len2=Math.floor(len2/2);if(!len2)break;gs(od,ev);if(len2&1)c1=gt(od,c1);len2=Math.floor(len2/2)}while(len2);return(c1^c2)>>>0};
+  /* MD5 (RFC 1321) */
+  const S=[7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  const K=new Uint32Array(64);for(let i=0;i<64;i++)K[i]=Math.floor(Math.abs(Math.sin(i+1))*4294967296)>>>0;
+  const md5=b=>{const L=b.length,n=(((L+8)>>>6)+1)*64,m=new Uint8Array(n);m.set(b);m[L]=0x80;const bits=L*8;
+    for(let i=0;i<8;i++)m[n-8+i]=Math.floor(bits/Math.pow(2,8*i))&255;
+    let a0=0x67452301,b0=0xefcdab89,c0=0x98badcfe,d0=0x10325476;const M=new Uint32Array(16);
+    for(let o=0;o<n;o+=64){for(let i=0;i<16;i++)M[i]=m[o+i*4]|(m[o+i*4+1]<<8)|(m[o+i*4+2]<<16)|(m[o+i*4+3]<<24);
+      let A=a0,B=b0,C=c0,D=d0;
+      for(let i=0;i<64;i++){let F,g;if(i<16){F=(B&C)|(~B&D);g=i}else if(i<32){F=(D&B)|(~D&C);g=(5*i+1)%16}else if(i<48){F=B^C^D;g=(3*i+5)%16}else{F=C^(B|~D);g=(7*i)%16}
+        F=(F+A+K[i]+M[g])>>>0;A=D;D=C;C=B;B=(B+((F<<S[i])|(F>>>(32-S[i]))))>>>0}
+      a0=(a0+A)>>>0;b0=(b0+B)>>>0;c0=(c0+C)>>>0;d0=(d0+D)>>>0}
+    const out=new Uint8Array(16);[a0,b0,c0,d0].forEach((w,j)=>{for(let i=0;i<4;i++)out[j*4+i]=(w>>>(8*i))&255});return out};
+  const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+  const h32=v=>(v>>>0).toString(16).padStart(8,'0');
+  return{crc32c,combine,md5,hex,h32}})();
+
+/* hero: the post's six steps */
+{
+const nodes={cl:{x:100,y:90,w:160,k:'app',t:'Client',s:'video.mp4 · 1.6 GB'},
+api:{x:560,y:90,w:190,k:'svc',t:'Object storage',s:'API service'},
+ds:{x:900,y:90,w:190,k:'db',t:'Data store',s:'parts by number'},
+obj:{x:900,y:380,w:200,k:'dark',t:'video.mp4',s:'one object · 1.6 GB'}};
+const edges={s1:{a:'cl',b:'api',o:-10,t:'start · complete',ly:-12},s2:{a:'api',b:'cl',o:-10,t:'uploadID · success',ly:16},
+a1:{a:'api',b:'ds',o:-8},a2:{a:'ds',b:'api',o:-8},sp:{a:'cl',b:'p1',t:'split',lx:-26},r:{a:'ds',b:'obj',t:'reassemble',lx:52}};
+for(let i=0;i<8;i++){nodes['p'+(i+1)]={x:70+i*82,y:380,w:70,h:46,t:'part '+(i+1),s:'200 MB'};edges['u'+(i+1)]={a:'p'+(i+1),b:'api'}}
+const U=[1,2,3,4,5,6,7,8].map(i=>'u'+i),PN=[1,2,3,4,5,6,7,8].map(i=>'p'+i);
+Flow($('#f-main'),{w:1100,h:450,minw:880,label:'Multipart upload of a 1.6 GB file in 8 parts',
+regions:[{x:25,y:328,w:690,h:100}],nodes,edges,
+steps:[{e:['s1','a1'],t:'1. Start a multipart upload',d:'The client asks the object storage to start a multipart upload for <code>video.mp4</code>, 1.6 GB.',p:'start'},
+{e:['a2','s2'],t:'2. The data store returns an uploadID',d:'The uploadID names this upload. Every part sent from now on carries it.',p:'uploadID'},
+{e:['sp'],n:PN,t:'3. Split the file',d:'The client cuts the file into 8 parts of 200 MB and numbers them 1 to 8. Nothing is copied: each part is a byte range of the file.',p:'split'},
+{e:U.concat(['a1']),t:'3. Upload the parts',d:'Each part goes up in its own request with the uploadID and its part number, several at a time. The order they arrive in doesn\'t matter.',p:'200 MB'},
+{e:['u6'],n:['p6'],t:'A part fails',d:'The connection drops halfway through part 6, so part 6 is sent again. The other seven are already stored. With one big request, all 1.6 GB would have gone again.',p:'retry'},
+{e:['a2'].concat(U.map(u=>'-'+u)),t:'4. An ETag for each part',d:'For each stored part the data store returns an ETag, the MD5 checksum of that part. The client checks it against its own MD5 and keeps the part numbers and ETags.',p:'ETag'},
+{e:['s1','a1'],t:'5. Complete the upload',d:'With all 8 parts stored, the client sends "complete multipart upload" with the uploadID and the 8 part numbers and ETags.',p:'complete'},
+{e:['r'],t:'6. Reassemble',d:'The data store puts the parts together in part-number order. For a very large object this can take a few minutes. Only now does the object become visible.',p:'1.6 GB'},
+{e:['a2','s2'],t:'6. Success',d:'A success message goes back to the client, and readers see the whole object at once.',p:'200 OK'}],
+cap:'The post\'s six steps: start, uploadID, parts, ETags, complete, reassemble.'});
+}
+
+/* part-size planner */
+{
+const MiB=1048576,GiB=1073741824,WIN=4*MiB;
+const SIZES=[[100e6,'100 MB'],[1.6e9,'1.6 GB (post)'],[10e9,'10 GB'],[100e9,'100 GB'],[1e12,'1 TB'],[10e12,'10 TB'],[48e12,'48 TB']];
+const BW=[10,25,50,100,250,500,1000,2500,10000];
+const M=[['fixed8','Fixed 8 MiB','Fixed 8 MiB'],['fixed200','Fixed 200 MB (the post)','Fixed 200 MB'],['double','Fit 10,000 by doubling','Doubling'],['count','Size ÷ connections','Size ÷ connections'],['time','10 s per part','10 s per part'],['opt','Model optimum','Optimum']];
+let size=1.6e9,meth='fixed200';
+const g=id=>$('#'+id);
+const fB=b=>b>=1e12?(b/1e12).toFixed(b>=1e13?0:1)+' TB':b>=1e9?(b/1e9).toFixed(b>=1e10?0:1)+' GB':b>=1e6?(b/1e6).toFixed(b>=1e7?0:1)+' MB':Math.round(b/1e3)+' KB';
+const fP=p=>p%MiB===0?(p>=GiB&&p%GiB===0?p/GiB+' GiB':p/MiB+' MiB'):fB(p);
+const fT=s=>!isFinite(s)?'∞':s<90?s.toFixed(s<10?1:0)+' s':s<5400?Math.floor(s/60)+' min '+Math.round(s%60)+' s':s<172800?(s/3600).toFixed(1)+' h':(s/86400).toFixed(1)+' days';
+const fN=n=>Math.round(n).toLocaleString('en-US');
+g('p-size').innerHTML='<span class="label">File</span>'+SIZES.map(([v,l])=>`<button class="tb" type="button" data-sz="${v}" aria-pressed="${v===size}">${l}</button>`).join('');
+g('p-m').innerHTML='<span class="label">Method</span>'+M.map(([k,l])=>`<button class="tb" type="button" data-me="${k}" aria-pressed="${k===meth}">${l}</button>`).join('');
+function env(){const bw=BW[+g('p-bw').value],rtt=+g('p-rtt').value/1000,c=+g('p-c').value,lam=+g('p-f').value;
+  g('p-bwv').textContent=bw>=1000?bw/1000+' Gbit/s':bw+' Mbit/s';g('p-rttv').textContent=Math.round(rtt*1000)+' ms';g('p-cv').textContent=c;g('p-fv').textContent=lam.toFixed(2);
+  return{B:bw*1e6/8,rtt,c,lam}}
+function est(p,E){const n=Math.max(1,Math.ceil(size/p)),pe=Math.min(p,size),ce=Math.min(E.c,n),b=Math.min(E.B/ce,WIN/E.rtt),tries=Math.exp(E.lam*pe/1e9),tp=(2*E.rtt+pe/b)*tries;
+  const why=n>10000?fN(n)+' parts, over 10,000':p>5*GiB?'parts over 5 GiB':(n>1&&p<5*MiB)?'parts under 5 MiB':'';
+  return{p,n,ok:!why,why,t:Math.ceil(n/E.c)*tp+2*E.rtt,resent:n*pe*(tries-1),req:n*tries+2,mem:ce*pe,last:size-(n-1)*p}}
+function pick(m,E){const b=Math.min(E.B/E.c,WIN/E.rtt);let p;
+  if(m==='fixed8')p=8*MiB;else if(m==='fixed200')p=200e6;
+  else if(m==='double'){p=8*MiB;while(Math.ceil(size/p)>10000)p*=2}
+  else if(m==='count'){p=Math.max(5*MiB,Math.ceil(size/E.c/MiB)*MiB);if(p>5*GiB)p=5*GiB}
+  else if(m==='time'){p=Math.round(b*10/MiB)*MiB;p=Math.min(5*GiB,Math.max(5*MiB,p,Math.ceil(size/10000/MiB)*MiB))}
+  else{let best=null;for(let k=0;k<=400;k++){const q=Math.max(5*MiB,Math.round(5*MiB*Math.pow(1024,k/400)/MiB)*MiB),r=est(q,E);if(r.ok&&(!best||r.t<best.t-1e-9))best=r}return best||est(5*GiB,E)}
+  return est(p,E)}
+function run(){const E=env(),R=M.map(([k])=>[k,pick(k,E)]),cur=R.find(r=>r[0]===meth)[1];
+  const st=g('p-st');st.className='st '+(cur.ok?'ok':'bad');st.textContent=cur.ok?'S3 would accept this plan':'S3 would refuse: '+cur.why;
+  const show=Math.min(cur.n,48),more=cur.n>48;
+  g('p-strip').innerHTML=Array.from({length:show},(_,i)=>{const isLast=i===show-1&&!more&&cur.n>1&&cur.last<cur.p*0.999;return `<span class="${!cur.ok?'bad':isLast?'last':''}">${cur.n<=16?i+1:''}</span>`}).join('')+(more?`<span class="more" style="flex:3">+${fN(cur.n-47)}</span>`:'');
+  g('p-kv').innerHTML=[[fP(cur.p),'Part size'],[fN(cur.n),'Parts'],[cur.ok?fT(cur.t):'refused','Estimated time'],[fB(cur.resent),'Expected re-sent'],[fN(cur.req),'Requests'],[fB(cur.mem),'Memory in flight']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const rows=R.map(([k,r])=>{const m=M.find(m=>m[0]===k);return[m[2]+(k.startsWith('fixed')?'':' · '+fP(r.p)),r.ok?r.t:null,k===meth,r.ok?fT(r.t):'refused: '+r.why]});
+  if(size<=5e9){const b1=Math.min(E.B,WIN/E.rtt),t=(2*E.rtt+size/b1)*Math.exp(E.lam*size/1e9);rows.push(['Single PUT, no parts',t,false,fT(t)])}else rows.push(['Single PUT, no parts',null,false,'refused: over 5 GB']);
+  const mx=Math.max(...rows.filter(r=>r[1]!=null).map(r=>r[1]));
+  g('p-bars').innerHTML=rows.map(([l,t,on,v])=>`<div class="row"><span>${esc(l)}</span><span class="tr"><span class="fill ${on?'g':''}" style="width:${t==null?0:Math.max(1.5,t/mx*100)}%"></span></span><span class="v">${esc(v)}</span></div>`).join('')}
+g('p-size').addEventListener('click',e=>{const b=e.target.closest('[data-sz]');if(!b)return;size=+b.dataset.sz;$$('[data-sz]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run()});
+g('p-m').addEventListener('click',e=>{const b=e.target.closest('[data-me]');if(!b)return;meth=b.dataset.me;$$('[data-me]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run()});
+['p-bw','p-rtt','p-c','p-f'].forEach(i=>g(i).addEventListener('input',run));run();
+}
+
+/* one part, disk to disk */
+{
+const nodes={ssd:{x:185,y:82,w:230,h:62,k:'db',t:'SSD',s:'video.mp4 · 4 KiB pages'},pc:{x:185,y:150,w:230,h:44,t:'Page cache',s:'readahead'},
+buf:{x:185,y:218,w:230,h:44,k:'svc',t:'Part buffer',s:'part 3 · 200 MB'},ck:{x:185,y:286,w:230,h:44,k:'svc',t:'Checksum',s:'CRC or MD5'},
+tls:{x:185,y:354,w:230,h:44,t:'TLS 1.3',s:'16 KiB records · AES-GCM'},tcp:{x:185,y:422,w:230,h:44,t:'TCP / IP',s:'1,448-byte segments'},
+nic:{x:185,y:490,w:230,h:44,t:'NIC',s:'Ethernet frames · CRC-32'},
+lb:{x:835,y:490,w:220,h:44,t:'Load balancer',s:'TCP'},fe:{x:835,y:400,w:250,h:48,k:'svc',t:'Front end',s:'ends TLS · checks the checksum'},
+ds:{x:835,y:300,w:250,h:52,k:'dark',t:'Data store',s:'4 + 2 erasure coding'}};
+const edges={e1:{a:'ssd',b:'pc'},e2:{a:'pc',b:'buf'},e3:{a:'buf',b:'ck'},e4:{a:'ck',b:'tls'},e5:{a:'tls',b:'tcp'},e6:{a:'tcp',b:'nic'},e7:{a:'nic',b:'lb',t:'internet',ly:-12},e8:{a:'lb',b:'fe'},e9:{a:'fe',b:'ds'}};
+['d1','d2','d3','d4','p1','p2'].forEach((c,i)=>{nodes['k'+i]={x:655+i*72,y:150,w:62,h:64,k:'db',t:c,s:'disk '+(i+1)};edges['f'+i]={a:'ds',b:'k'+i}});
+const F=[0,1,2,3,4,5].map(i=>'f'+i);
+Flow($('#f-low'),{w:1100,h:570,minw:880,label:'Part 3 of the post\'s file, from the client\'s SSD to the store\'s disks',
+regions:[{x:40,y:24,w:290,h:530,t:'Your machine'},{x:600,y:24,w:470,h:530,t:'Object store',fill:1}],nodes,edges,
+steps:[{e:['e1'],t:'Read from disk',d:'The uploader reads part 3 with <code>pread</code> at offset 400,000,000. The SSD serves 48,829 pages of 4 KiB, and the kernel\'s readahead turns them into large sequential reads.',p:'4 KiB'},
+{e:['e2'],t:'Hold it in memory',d:'The 200 MB stay buffered until the store acknowledges the part, because a retry must send the same bytes.',p:'200 MB'},
+{e:['e3'],t:'Checksum',d:'The client computes the part\'s checksum while reading: MD5 for the post\'s ETag check, or a CRC such as CRC64NVME.',p:'CRC'},
+{e:['e4'],t:'Encrypt',d:'TLS cuts the stream into 12,208 records of up to 16 KiB and encrypts each with AES-GCM, which adds a 16-byte tag to every record.',p:'record'},
+{e:['e5','e6'],t:'Segments and frames',d:'TCP slices the records into about 138,000 segments of 1,448 bytes, each with a 16-bit checksum. The NIC sends them as Ethernet frames, each with a CRC-32.',p:'segment'},
+{e:['e7','e8'],t:'Across the internet',d:'Every link on the way checks its own frames. Lost segments are resent by TCP; the application never sees them.',p:'packets'},
+{e:['e9'],t:'Verify',d:'The front end ends TLS, computes the checksum over the bytes it received and compares it with the client\'s. A mismatch rejects the part (S3 answers BadDigest).',p:'check'},
+{e:F,t:'Store durably',d:'A data store like the one in the S3 post cuts the part into 4 data chunks and adds 2 parity chunks, written to six disks on different servers: 300 MB on disk for 200 MB of data.',p:'chunk'},
+{e:['-e9','-e8','-e7'],t:'ETag back',d:'Only after the write is durable does the ETag return to the client, which records part 3 and its ETag for the complete request.',p:'ETag'}],
+cap:'One part crosses about ten layers, and most of them run their own check.'});
+}
+
+/* checksum lab */
+{
+const g=id=>$('#'+id),N=8,SZ=1024;let seed=20220302,parts=[],recv=[],sel=0;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0};
+const klog=h=>{const l=g('k-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+function fresh(){parts=Array.from({length:N},()=>{const a=new Uint8Array(SZ);for(let i=0;i<SZ;i++)a[i]=rnd()&255;return a});recv=Array(N).fill(null)}
+g('k-pick').innerHTML='<span class="label">Part</span>'+Array.from({length:N},(_,i)=>`<button class="tb" type="button" data-kp="${i}" aria-pressed="${i===sel}">${i+1}</button>`).join('');
+function draw(){const md=parts.map(p=>CK.md5(p)),cs=parts.map(p=>CK.crc32c(p));
+  g('k-tab').innerHTML=parts.map((p,i)=>{const r=recv[i],cr=r?CK.crc32c(r):cs[i];return `<tr class="${r?'bad':''}"><td>${i+1}</td><td>${CK.hex(p.slice(0,6))}…</td><td>${CK.h32(cs[i])}</td><td>${CK.h32(cr)}</td><td>${r?'rejected: BadDigest':CK.hex(md[i]).slice(0,12)+'…'}</td></tr>`}).join('');
+  const all=new Uint8Array(N*SZ);parts.forEach((p,i)=>all.set(p,i*SZ));
+  const cat=new Uint8Array(16*N);md.forEach((m,i)=>cat.set(m,i*16));
+  let comb=cs[0];for(let i=1;i<N;i++)comb=CK.combine(comb,cs[i],SZ);
+  const direct=CK.crc32c(all),bad=recv.filter(Boolean).length;
+  g('k-kv').innerHTML=[[bad?'blocked':CK.hex(CK.md5(cat)).slice(0,10)+'…-8','S3-style ETag (MD5 of part MD5s)'],[CK.hex(CK.md5(all)).slice(0,10)+'…','MD5 of the whole file'],[CK.h32(direct),'CRC32C over all 8 KiB'],[CK.h32(comb),'CRC32C combined from parts']].map(([v,l])=>`<div class="small"><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=g('k-st');st.className='st '+(bad?'bad':'ok');st.textContent=bad?`${bad} part${bad>1?'s':''} rejected; complete is blocked`:(comb===direct?'All parts verified; combined CRC matches':'Mismatch')}
+g('k-pick').addEventListener('click',e=>{const b=e.target.closest('[data-kp]');if(!b)return;sel=+b.dataset.kp;$$('[data-kp]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)))});
+g('k-flip').addEventListener('click',()=>{const r=parts[sel].slice(),byte=rnd()%SZ,bit=rnd()%8;r[byte]^=1<<bit;recv[sel]=r;
+  klog(`<span class="r">part ${sel+1}</span>: bit ${bit} of byte ${byte} flipped on the way. Client sent CRC32C ${CK.h32(CK.crc32c(parts[sel]))}, store computed ${CK.h32(CK.crc32c(r))}. Part rejected.`);draw()});
+g('k-send').addEventListener('click',()=>{const b=recv.map((r,i)=>r?i:-1).filter(i=>i>=0);if(!b.length){klog('<span class="d">nothing to resend</span>');return}
+  b.forEach(i=>{recv[i]=null;klog(`<span class="g">part ${i+1}</span> resent: checksums match, ETag ${CK.hex(CK.md5(parts[i])).slice(0,12)}…`)});draw()});
+g('k-new').addEventListener('click',()=>{seed=(Date.now()>>>0)||1;fresh();g('k-log').innerHTML='';klog('<span class="b">new 8 KiB file</span>, 8 parts of 1 KiB');draw()});
+fresh();klog('<span class="b">8 KiB file</span> in 8 parts of 1 KiB. Pick a part and flip a bit.');draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:360,minw:900,label:{aws:'Nightly orders upload to S3, converted to Parquet',az:'Nightly orders upload to Azure Blob Storage, converted to Parquet'},
+nodes:{job:{x:95,y:80,w:150,k:'app',aws:['Export job','AWS CLI · 8 parts','Partner export job using the AWS CLI (aws s3 cp)'],az:['Export job','AzCopy · 8 blocks','Partner export job using AzCopy'],r:'Uploader',n:'Splits the file and sends the parts in parallel.'},
+land:{x:400,y:80,w:210,h:64,k:'db',aws:['S3','orders-landing','Amazon S3 bucket (orders-landing)'],az:['Blob Storage','orders-landing','Azure Blob Storage container on an ADLS Gen2 account (orders-landing)'],r:'Landing storage',n:'Receives the raw .csv.gz.'},
+evt:{x:660,y:80,w:180,k:'svc',aws:['EventBridge','Object Created','Amazon EventBridge'],az:['File arrival trigger','new file','Azure Databricks file arrival trigger'],r:'Upload event',n:'Starts the conversion when the file appears.'},
+etl:{x:900,y:80,w:190,k:'svc',aws:['Glue job','Spark: gzip → Parquet','AWS Glue Spark job'],az:['Databricks job','Spark: gzip → Parquet','Azure Databricks job'],r:'Conversion',n:'One task reads the gzip; output is split for parallel reads.'},
+cur:{x:900,y:280,w:220,h:64,k:'db',aws:['S3','orders-curated · Parquet','Amazon S3 bucket (orders-curated)'],az:['ADLS Gen2','orders-curated · Parquet','Azure Data Lake Storage Gen2 container (orders-curated)'],r:'Curated storage',n:'Parquet with 128 MB row groups, by order date.'},
+q:{x:570,y:280,w:190,k:'svc',aws:['Athena','SQL on Parquet','Amazon Athena'],az:['Synapse serverless SQL','OPENROWSET','Azure Synapse Analytics serverless SQL pool'],r:'Query engine',n:'Reads footers, then only the row groups and columns needed.'},
+an:{x:340,y:280,k:'user',any:['Analyst','dashboard']},
+lc:{x:140,y:280,w:180,k:'box',aws:['Lifecycle rule','abort after 7 days','S3 Lifecycle rule (AbortIncompleteMultipartUpload)'],az:['Built in','uncommitted: 7 days','Uncommitted blocks are discarded after 7 days'],r:'Cleanup',n:'Leftover parts of failed uploads go away.'}},
+edges:{up:{a:'job',b:'land',o:-9,t:{aws:'UploadPart ×8',az:'Put Block ×8'},ly:-14},ok:{a:'land',b:'job',o:-9,t:{aws:'ETag per part',az:'201 per block'},ly:16},
+ev:{a:'land',b:'evt',t:'created',ly:-12},tr:{a:'evt',b:'etl',t:'start',ly:-12},w:{a:'etl',b:'cur',t:'write Parquet',lx:62},
+rg:{a:'q',b:'cur',t:'range GETs',ly:-12},aq:{a:'an',b:'q',t:'SQL',ly:-12},lcE:{a:'lc',b:'land',t:'abort stale',lx:-40,ly:4}},
+steps:[{e:[],n:['job'],t:'Plan the parts',d:{aws:'At 01:00 a partner\'s export job uploads <code>orders-2026-12-15.csv.gz</code>, 1.6 GB, with <code>aws s3 cp --checksum-algorithm CRC64NVME</code>. It sets <code>multipart_chunksize = 200MB</code> and <code>max_concurrent_requests = 8</code>, so the CLI plans 8 parts of 200 MiB, the last one smaller.',az:'At 01:00 a partner\'s export job uploads <code>orders-2026-12-15.csv.gz</code>, 1.6 GB, with <code>azcopy copy … --block-size-mb 200 --put-md5</code>. AzCopy plans 8 blocks of 200 MiB, the last one smaller.'}},
+{e:['up'],t:'1–2. Start',d:{aws:'CreateMultipartUpload returns an UploadId, and the upload is set to carry a full-object CRC64NVME checksum.',az:'Blob Storage has no start call and no uploadID. AzCopy gives each block an ID (Base64 strings, all the same length) and sends blocks straight to the blob name.'},p:'start'},
+{e:['up'],t:'3. Eight parts in parallel',d:{aws:'Eight UploadPart requests run at once, each carrying the part\'s CRC64NVME, which S3 checks on arrival. A connection reset cuts part 5 off at 140 MB, so the CLI sends part 5 again. The other seven are untouched.',az:'Eight Put Block requests run at once. Each can carry a Content-MD5 or <code>x-ms-content-crc64</code> header that Blob Storage checks before keeping the block. A connection reset cuts block 5 off, so AzCopy sends block 5 again.'},p:'200 MB'},
+{e:['ok'],t:'4. A receipt per part',d:{aws:'Each part returns its ETag and its checksum. The CLI keeps the list of part numbers and ETags.',az:'Each block returns 201 Created. AzCopy keeps the block IDs in order.'},p:'ETag'},
+{e:['up'],t:'5–6. Complete',d:{aws:'CompleteMultipartUpload sends the UploadId with the 8 part numbers and ETags. S3 puts the parts in order, combines the part CRCs into one CRC64NVME for the whole object, and makes it visible in one step.',az:'Put Block List commits the 8 block IDs in order, and the blob appears in one step. AzCopy also stores the whole file\'s MD5 as the blob\'s Content-MD5.'},p:'complete'},
+{e:['ev','tr'],t:'Start the conversion',d:{aws:'S3 sends an Object Created event to {evt}, which starts the {etl}.',az:'The {evt} sees the new file in the container and starts the {etl}.'},p:'event'},
+{e:['w'],t:'gzip in, Parquet out',d:'gzip is a single DEFLATE stream, so one Spark task reads the 1.6 GB file from the start. The job writes Parquet with 128 MB row groups, split by order date, so later reads can run in parallel.',p:'Parquet'},
+{e:['aq','rg'],t:'Query with range reads',d:'An analyst asks for yesterday\'s revenue by country. {q} reads each Parquet footer with a range request, then fetches only the row groups and the two columns it needs, in parallel.',p:'range'},
+{e:['lcE'],t:'Clean up',d:{aws:'If an export job dies halfway, its parts stay and are billed. The {lc} removes uploads still incomplete after 7 days.',az:'If AzCopy dies halfway, its staged blocks are never committed, and Blob Storage discards them after 7 days.'},p:'cleanup'}],
+extra:[['Checksum on each part','x-amz-checksum-crc64nvme (or CRC32, CRC32C, SHA-1, SHA-256)','Content-MD5 or x-ms-content-crc64 on Put Block','Checked by the service before the part is accepted.'],
+['Size limits','Parts of 5 MiB to 5 GiB, up to 10,000 parts, about 48.8 TiB per object','Blocks up to 4,000 MiB, up to 50,000 blocks, about 190.7 TiB per blob','Choose the part size so the file fits the count limit.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

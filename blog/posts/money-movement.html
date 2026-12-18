@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How money actually moves between banks</title>
+<meta name="description" content="Transaction, clearing and settlement layers, card payment flows, RTGS vs. net settlement, and a netting simulator.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="money-movement">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>05</span></nav>
+<h1>How money actually moves between banks</h1>
+<p class="lead">Bob buys a copy of System Design Interview from Claire's shop on Amazon and pays with PayPal. The original post follows that money in two parts: pay-in, from Bob to Amazon, and pay-out, from Amazon to Claire. Both pass through three layers. The transaction layer and the payment and clearing layer only carry information. Money moves in the settlement layer, between the banks' reserve accounts at the settlement bank.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Two animated walkthroughs</span><span class="chip">Netting simulator</span><a class="chip" href="https://blog.bytebytego.com/p/money-movement-when-you-buy-a-product">Original post · Jan 18, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="layers"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Three layers</p>
+<h2 id="three-layers" data-toc="Three layers">Three layers</h2>
+<div class="cols3">
+<div class="card"><span class="label">Transaction layer · information</span><h4>Who bought what</h4><p>Bob, Amazon, PayPal and Claire's shop. Orders, invoices and payment instructions. Balances at this layer change at once, but nothing has settled yet.</p></div>
+<div class="card"><span class="label">Payment and clearing · information</span><h4>Who owes whom</h4><p>Banks exchange payment messages and a clearing house collects them, validates them and calculates each bank's obligations, usually netted across many payments.</p></div>
+<div class="card"><span class="label">Settlement · funds</span><h4>The money moves</h4><p>The settlement bank (usually the central bank) debits one bank's reserve account and credits another's. Only now is the payment final and irrevocable.</p></div>
+</div>
+<div class="callout"><span class="label">The key idea</span><p>Your bank balance is a liability of your bank: it owes you money. Banks themselves settle with each other in <b>central bank money</b>, held in reserve accounts. A payment between two banks is complete only when those reserve balances change.</p></div>
+<p>The information flow and the fund flow run at different times, so for a while the records on each side disagree. That is why reconciliation matters. The post ends with a case from the Indian market, where the buyer pays in USD and the seller is paid in INR, which adds a currency conversion on top (see the <a href="foreign-exchange.html">foreign exchange post</a>).</p>
+</div></section>
+
+<section class="sec soft" id="clearing"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Definitions</p>
+<h2 id="clearing-vs-settlement" data-toc="Clearing vs. settlement">Clearing vs. settlement</h2>
+<div class="tw"><table class="stack"><thead><tr><th></th><th>Clearing</th><th>Settlement</th></tr></thead><tbody>
+<tr><td>What happens</td><td>Transmit, reconcile and confirm payment orders; compute obligations</td><td>Transfer funds to discharge those obligations</td></tr>
+<tr><td>Who runs it</td><td>Clearing house or card scheme (ACH operators, Visa, Mastercard)</td><td>Settlement bank: usually the central bank</td></tr>
+<tr><td>What moves</td><td>Messages and files</td><td>Reserve balances</td></tr>
+<tr><td>When</td><td>Continuously or in batches through the day</td><td>Real-time (RTGS) or at fixed cycles (net settlement)</td></tr>
+<tr><td>Can it be reversed?</td><td>Yes, until settlement</td><td>No: settlement is final</td></tr>
+</tbody></table></div>
+<h3>Payment rails compared</h3>
+<div class="tw"><table class="stack"><thead><tr><th>Rail type</th><th>Examples</th><th>How it settles</th><th>Used for</th></tr></thead><tbody>
+<tr><td>RTGS</td><td>Fedwire, T2 (euro), CHAPS</td><td>Each payment, individually, in real time</td><td>Large, urgent interbank payments</td></tr>
+<tr><td>Deferred net settlement</td><td>ACH, Bacs, card schemes</td><td>Batches netted, settled a few times a day or at T+1</td><td>Payroll, bills, card purchases</td></tr>
+<tr><td>Instant payments</td><td>FedNow, SEPA Instant, UPI, Faster Payments</td><td>Real-time for the customer; banks settle in real time or against prefunded positions</td><td>Person-to-person, small business</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="sec" id="netting"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="netting-sim" data-toc="Netting simulator">Netting</h2>
+<p class="lead">Settling every payment one by one needs a lot of liquidity: each bank must have the cash for every outgoing payment. Netting offsets what banks owe each other, so far less money has to move. Switch between modes.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Interbank payments today · $ millions</span><span class="ctl" style="margin:0"><button type="button" class="tb" id="nt-new">New payments</button></span></div>
+<div class="sim-b">
+<div class="ctl" id="nt-list" style="gap:6px"></div>
+<div class="ctl" id="nt-mode" role="group" aria-label="Settlement mode"><button type="button" class="tb" data-m="gross">Gross (RTGS)</button><button type="button" class="tb" data-m="bi">Bilateral netting</button><button type="button" class="tb" data-m="multi">Multilateral netting</button></div>
+<p class="label">Liquidity each bank must provide</p>
+<div class="bars" id="nt-bars"></div>
+<div class="kv" id="nt-kv"></div>
+<p class="muted" id="nt-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cards"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Card payments</p>
+<h2 id="card-flow" data-toc="Card payment flow">Card payment flow</h2>
+<p class="lead">Card payments split the same three layers across time. The approval you see in a second is only an authorization: a hold on funds. Clearing and settlement follow in batches.</p>
+<figure id="f-card"></figure>
+<div class="cols" style="margin-top:20px">
+<div class="prose">
+<h4 style="margin-top:0">Who takes what from a $100 sale</h4>
+<p>Illustrative numbers; real rates vary by card type, region and merchant:</p>
+<div class="bars" id="mdr"></div>
+</div>
+<div class="callout"><span class="label">Vocabulary</span><p><b>Issuer</b>: the cardholder's bank. <b>Acquirer</b>: the merchant's bank. <b>Interchange</b>: the fee the acquirer pays the issuer per transaction. <b>MDR</b> (merchant discount rate): the total the merchant pays, covering interchange, scheme fees and the acquirer's margin.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="risk"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Risk</p>
+<h2 id="settlement-risk" data-toc="Settlement risk">Settlement risk</h2>
+<p>Until settlement, a payment is a promise. If a bank fails after clearing but before settling, its counterparties are left holding promises:</p>
+<ul>
+<li><b>Credit risk</b>: the counterparty never pays. Deferred net settlement systems cap each bank's net debit position and require collateral.</li>
+<li><b>Liquidity risk</b>: the counterparty pays, but late, and you needed the money today.</li>
+<li><b>Settlement (Herstatt) risk</b>: in 1974 Bankhaus Herstatt was closed after receiving Deutsche marks but before paying out dollars. FX now settles payment-versus-payment through CLS, so both legs settle together or neither does.</li>
+</ul>
+<p>RTGS removes credit risk between banks, at the cost of needing much more intraday liquidity, which central banks provide against collateral.</p>
+</div>
+<div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>~$4.5T</b><span>Fedwire funds per day (about)</span></div>
+<div class="stat"><b>~$80T</b><span>US ACH volume per year (about)</span></div>
+<div class="stat"><b>T+1</b><span>Typical card settlement</span></div>
+<div class="stat"><b>1974</b><span>Herstatt failure</span></div>
+</div>
+<p class="muted">Volumes are rounded public figures and change yearly; they show scale, not exact values.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Amazon only runs the top-left part of the picture: checkout, the ledger, payouts and the connection to its bank. Clearing and settlement happen at banks and clearing houses, outside any cloud account. Here is that merchant side on AWS and Azure, following Bob's book and Claire's payout.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Payouts as a workflow.</b> A payout waits hours or days for the bank. Step Functions or Durable Functions keep that state and retry each step, instead of a long-running process.</li>
+<li><b>Show settled and pending separately.</b> Claire's balance in the ledger has an "available" part and a "pending" part until the bank statement confirms the transfer.</li>
+<li><b>Bank files.</b> Many banks take ISO 20022 <code>pain.001</code> payment files over SFTP and send <code>camt.053</code> statements back. Some offer REST APIs instead.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">If you build a wallet, marketplace or payment app, the balance you show changes long before the money settles. The data model has to allow for that.</p></div>
+<ol class="steps">
+<li><p>Separate <b>authorized</b>, <b>captured</b>, <b>cleared</b> and <b>settled</b> states in your data model.</p></li>
+<li><p>Let users spend only settled (or risk-approved) funds.</p></li>
+<li><p>Expect reversals: refunds, chargebacks and returned ACH debits days later.</p></li>
+<li><p>Reconcile your ledger against settlement reports, not against authorizations.</p></li>
+<li><p>Know the rail: RTGS for finality, ACH for cheap batches, instant rails for speed.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Bob's PayPal shows the payment as complete. Has any money moved between banks?</summary><div><p>Not necessarily. PayPal has updated its own ledger, a promise to Amazon. The interbank movement happens when the banks' obligations are cleared and their reserve accounts at the settlement bank are debited and credited.</p></div></details>
+<details class="qa"><summary>Four banks send each other 12 payments worth $600M in total. What does multilateral netting change?</summary><div><p>Each bank pays or receives only its single net position against the clearing house. Often a fraction of the gross total moves, in at most four transfers instead of twelve. The simulator above shows the liquidity saved.</p></div></details>
+<details class="qa"><summary>What does RTGS give you that net settlement doesn't?</summary><div><p>Immediate finality for each payment, so no bank is exposed to another's failure between clearing and settlement. The price is liquidity: every payment needs funds at the moment it is sent.</p></div></details>
+<details class="qa"><summary>Why does a card authorization sometimes disappear from your statement?</summary><div><p>An authorization is a hold, not a payment. If the merchant never captures it (or captures less, as hotels and fuel pumps do), the hold expires and the issuer releases it. Only captured transactions are cleared and settled.</p></div></details>
+<details class="qa"><summary>Who pays the interchange fee?</summary><div><p>The acquirer pays it to the issuer, and passes it on to the merchant inside the merchant discount rate. Cardholders don't see it directly, which is why rewards cards can be generous.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/money-movement-when-you-buy-a-product">“Money movement when you buy a product online”</a> (Jan 18, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:650,minw:800,label:'Money movement across transaction, clearing and settlement layers',
+regions:[{x:16,y:14,w:968,h:170,t:'Settlement layer · fund flow',fill:1},{x:16,y:196,w:968,h:262,t:'Payment and clearing layer · information flow'},{x:16,y:470,w:968,h:166,t:'Transaction layer · information flow'}],
+notes:[{x:500,y:56,t:'Settlement bank (central bank)',c:'b'}],
+nodes:{rB:{x:280,y:120,w:150,h:46,k:'svc',t:'Bank B reserve'},rA:{x:500,y:120,w:150,h:46,k:'svc',t:'Bank A reserve'},rC:{x:720,y:120,w:150,h:46,k:'svc',t:'Bank C reserve'},
+clear:{x:500,y:262,w:170,h:52,k:'pink',t:'Clearing house'},
+bB:{x:200,y:390,w:170,h:56,t:'Bank B',s:'Bob\'s account'},bA:{x:500,y:390,w:170,h:56,t:'Bank A',s:'Amazon\'s account'},bC:{x:800,y:390,w:170,h:56,t:'Bank C',s:'Claire\'s account'},
+bob:{x:80,y:540,k:'user',t:'Bob'},paypal:{x:250,y:580,w:130,h:46,t:'PayPal'},amazon:{x:500,y:580,w:140,h:46,t:'Amazon'},claire:{x:810,y:580,w:170,h:46,t:'Claire\'s shop'}},
+edges:{t11:{a:'bob',b:'amazon',c:-30,t:'1.1 buy a book'},t12:{a:'amazon',b:'paypal',t:'1.2 request'},t13:{a:'paypal',b:'bB',t:'1.3 card token',lx:-40,ly:-38},t13b:{a:'paypal',b:'bA',t:'to Amazon',lx:30,ly:10},
+t14:{a:'bB',b:'clear',t:'1.4 txns'},t14b:{a:'bA',b:'clear',t:'txns'},t15:{a:'clear',b:'rA',t:'settle info'},t16:{a:'rB',b:'rA',t:'1.6'},
+t21:{a:'amazon',b:'claire',t:'2.1 you\'ll be paid'},t22:{a:'amazon',b:'bA',t:'2.2 transfer'},t23:{a:'bC',b:'clear',t:'2.3 txns'},t25:{a:'rA',b:'rC',t:'2.5'}},
+steps:[{e:['t11'],t:'1.1 Bob buys the book',d:'Bob buys a System Design Interview book from Claire\'s shop on Amazon and pays with PayPal.',p:'book'},
+{e:['t12'],t:'1.2 Transfer request',d:'Amazon sends a money transfer request to PayPal.',p:'request'},
+{e:['t13','t13b'],t:'1.3 PayPal moves the money',d:'PayPal takes the money using the card token it stored for Bob, from Bob\'s bank (Bank B), and transfers it to Amazon\'s account in Bank A.',p:'transfer'},
+{e:['t14','t14b'],t:'1.4 Statements go to clearing',d:'Bank A and Bank B both send statements to the clearing institution, which works out who owes whom. If Bank A owes Bank B $100 and Bank B owes Bank A $500, the netted result is that Bank B pays Bank A $400.',p:'net $400'},
+{e:['t15','t16'],t:'1.5–1.6 Settlement',d:'The clearing and settlement information goes to the settlement bank. Only now does real money move, from Bank B\'s reserve account to Bank A\'s.',p:'$400'},
+{e:['t21'],t:'2.1 Amazon tells Claire',d:'Amazon notifies Claire that she will be paid soon.',p:'notice'},
+{e:['t22'],t:'2.2 Transfer request to Bank A',d:'Amazon asks its bank, Bank A, to transfer money to Claire\'s bank, Bank C. No real money moves yet.',p:'request'},
+{e:['t14b','t23'],t:'2.3 Statements go to clearing',d:'Bank A and Bank C send statements to the clearing institution.',p:'statements'},
+{e:['t15','t25'],t:'2.4–2.5 Settlement',d:'The clearing institution sends the clearing and settlement information to the settlement bank, which moves money from Bank A\'s reserve account to Bank C\'s.',p:'payout'}],
+cap:'Transaction and clearing layers carry information. Money only moves in the settlement layer at the top.'});
+
+Flow($('#f-card'),{w:1000,h:330,minw:780,label:'Card payment authorization, clearing and settlement',
+nodes:{ch:{x:70,y:110,k:'user',t:'Cardholder'},m:{x:250,y:120,w:150,h:52,t:'Merchant'},acq:{x:460,y:120,w:160,h:52,k:'svc',t:'Acquiring bank'},sch:{x:680,y:120,w:150,h:52,k:'svc',t:'Card scheme'},iss:{x:890,y:120,w:150,h:52,t:'Issuing bank'}},
+edges:{c1:{a:'ch',b:'m',t:'tap'},c2:{a:'m',b:'acq',t:'auth / batch'},c3:{a:'acq',b:'sch'},c4:{a:'sch',b:'iss'},
+s1:{a:'iss',b:'sch',c:-70,t:'$98.20'},s2:{a:'sch',b:'acq',c:-70,t:'$98.10'},s3:{a:'acq',b:'m',c:-70,t:'$97.60'}},
+steps:[{e:['c1'],t:'The cardholder taps',d:'A $100 purchase. The terminal reads the card and sends an authorization request.',p:'$100'},
+{e:['c2','c3','c4'],t:'Authorization request',d:'Merchant → acquirer → scheme → issuer. The issuer checks the balance, limits and fraud signals.',p:'auth?'},
+{e:['-c4','-c3','-c2'],t:'Approved: a hold, not a payment',d:'The issuer places a $100 hold and returns an approval code. This takes about a second.',p:'approved'},
+{e:['c2','c3','c4'],t:'Clearing: the nightly batch',d:'The merchant captures the day\'s sales; the acquirer submits them; the scheme routes each to its issuer and calculates net positions.',p:'batch'},
+{e:['s1','s2'],t:'Settlement through the scheme',d:'The issuer pays $100 minus interchange ($1.80). The scheme keeps its fee ($0.10) and pays the acquirer.',p:'funds'},
+{e:['s3'],t:'The merchant gets paid',d:'The acquirer keeps its margin ($0.50) and credits the merchant $97.60, usually T+1 or T+2.',p:'$97.60'}]});
+
+/* MDR bars */
+const parts=[['Merchant receives',97.6,'g'],['Interchange (issuer)',1.8,''],['Acquirer margin',.5,'s'],['Scheme fee',.1,'y']];
+$('#mdr').innerHTML=parts.map(([l,v,c])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${Math.max(v,1.2)}%"></span></span><span class="v">$${v.toFixed(2)}</span></div>`).join('');
+
+/* netting simulator */
+const BK=['A','B','C','D'];let pays=[],mode='gross';
+function gen(){pays=[];for(let i=0;i<12;i++){const a=Math.floor(Math.random()*4);let b=Math.floor(Math.random()*3);if(b>=a)b++;pays.push([BK[a],BK[b],10*(1+Math.floor(Math.random()*10))])}draw()}
+function draw(){
+  $('#nt-list').innerHTML=pays.map(p=>`<span class="chip">${p[0]} → ${p[1]} · ${p[2]}</span>`).join('');
+  $$('#nt-mode .tb').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.m===mode)));
+  const need={},pos={};BK.forEach(k=>{need[k]=0;pos[k]=0});
+  pays.forEach(([a,b,v])=>{pos[a]-=v;pos[b]+=v});
+  let transfers=0,moved=0;const gross=pays.reduce((s,p)=>s+p[2],0);
+  if(mode==='gross'){pays.forEach(([a,,v])=>need[a]+=v);transfers=pays.length;moved=gross}
+  else if(mode==='bi'){for(let i=0;i<4;i++)for(let j=i+1;j<4;j++){const x=BK[i],y=BK[j];let n=0;pays.forEach(([a,b,v])=>{if(a===x&&b===y)n+=v;if(a===y&&b===x)n-=v});if(n){transfers++;moved+=Math.abs(n);need[n>0?x:y]+=Math.abs(n)}}}
+  else{BK.forEach(k=>{if(pos[k]<0){need[k]=-pos[k];moved+=-pos[k]}if(pos[k])transfers++})}
+  const mx=Math.max(...BK.map(k=>need[k]),1);
+  $('#nt-bars').innerHTML=BK.map(k=>`<div class="row"><span>Bank ${k} <span class="label">net ${pos[k]>=0?'+':''}${pos[k]}</span></span><span class="tr"><span class="fill${mode==='multi'?' g':''}" style="width:${need[k]/mx*100}%"></span></span><span class="v">${need[k]}</span></div>`).join('');
+  $('#nt-kv').innerHTML=[[transfers,'Transfers to settle'],['$'+moved+'M','Value that moves'],['$'+gross+'M','Gross value of payments'],[Math.round((1-moved/gross)*100)+'%','Liquidity saved']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#nt-note').textContent=mode==='gross'?'Every payment settles on its own: each bank needs cash for all of its outgoing payments.':mode==='bi'?'Each pair of banks offsets what they owe each other and settles one difference.':'Each bank settles one net amount against the clearing house. Net positions always sum to zero.';
+}
+$('#nt-mode').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(b){mode=b.dataset.m;draw()}});
+$('#nt-new').addEventListener('click',gen);gen();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:620,minw:900,label:{aws:'Merchant side of money movement on AWS',az:'Merchant side of money movement on Azure'},
+regions:[{x:170,y:40,w:700,h:570,t:{aws:'Amazon\'s cloud account · AWS',az:'Amazon\'s cloud account · Azure'}},{x:878,y:40,w:214,h:570,t:'Outside: PSP and banks'}],
+nodes:{bob:{x:70,y:110,k:'user',any:['Bob','buyer']},claire:{x:70,y:420,k:'user',any:['Claire','seller']},
+checkout:{x:300,y:110,w:170,k:'svc',aws:['ECS on Fargate','checkout + payments','Amazon ECS on AWS Fargate behind an Application Load Balancer'],az:['Container Apps','checkout + payments','Azure Container Apps'],r:'Amazon checkout and payments',n:'Takes the order and calls PayPal.'},
+paypal:{x:985,y:110,w:170,k:'ext',any:['PayPal API','Orders v2','PayPal REST API (Orders v2)'],r:'PayPal',n:'Charges Bob\'s stored card token (1.2 and 1.3).'},
+ledger:{x:300,y:270,w:130,k:'db',aws:['Aurora','ledger','Amazon Aurora PostgreSQL'],az:['SQL Database','ledger','Azure SQL Database'],r:'Ledger and seller balances',n:'Pending and available amounts kept apart.'},
+sched:{x:520,y:270,w:160,k:'svc',aws:['Step Functions','payout workflow','AWS Step Functions started by EventBridge Scheduler'],az:['Durable Functions','payout workflow','Azure Durable Functions with a timer trigger'],r:'Payout run',n:'Daily: total each seller\'s balance, send the transfer, wait for the bank.'},
+h2h:{x:740,y:270,w:140,k:'svc',aws:['Transfer Family','SFTP to bank','AWS Transfer Family SFTP connector'],az:['Logic Apps','SFTP to bank','Azure Logic Apps SFTP connector'],r:'Bank connection',n:'pain.001 payment files out, camt.053 statements in.'},
+bankA:{x:985,y:270,w:170,k:'ext',any:['Bank A','Amazon\'s bank'],r:'Bank A',n:'Holds Amazon\'s account.'},
+notify:{x:520,y:420,w:170,k:'svc',aws:['SES','email to seller','Amazon SES'],az:['Communication Services','email to seller','Azure Communication Services Email'],r:'Notify the seller (2.1)',n:'"You will be paid soon."'},
+stmt:{x:740,y:420,w:140,k:'doc',aws:['S3','statements','Amazon S3'],az:['Blob Storage','statements','Azure Blob Storage'],r:'Bank statements',n:'Kept as received.'},
+recon:{x:740,y:560,w:150,k:'pink',aws:['Glue job','reconciliation','AWS Glue job'],az:['Data Factory','reconciliation','Azure Data Factory pipeline'],r:'Reconciliation',n:'Information and money flows are asynchronous, so they are matched afterwards.'},
+clear:{x:985,y:420,w:170,k:'ext',any:['Clearing house','nets statements','Clearing institution (for example an ACH operator)'],r:'Clearing (1.4, 2.3)',n:'Outside any cloud.'},
+settle:{x:985,y:560,w:170,k:'ext',any:['Settlement bank','reserve accounts','Settlement bank (usually the central bank)'],r:'Settlement (1.5–1.6, 2.4–2.5)',n:'The only place money really moves.'}},
+edges:{m1:{a:'bob',b:'checkout',t:'1.1 buy',ly:-12},m2:{a:'checkout',b:'paypal',t:'1.2 transfer request',ly:-12},m3:{a:'paypal',b:'bankA',t:'1.3',lx:18},m4:{a:'checkout',b:'ledger',t:'record sale',lx:46},
+m5:{a:'bankA',b:'clear',t:'1.4 · 2.3',lx:36},m6:{a:'clear',b:'settle',t:'settle',lx:28},m7:{a:'sched',b:'notify',t:'2.1',lx:16},m8:{a:'notify',b:'claire',t:'email',ly:-12},
+m9:{a:'ledger',b:'sched',t:'balances',ly:-12},m10:{a:'sched',b:'h2h',t:'pain.001',ly:-12},m11:{a:'h2h',b:'bankA',t:'2.2',lx:-10,ly:-12},m12:{a:'h2h',b:'stmt',t:'camt.053',lx:36},m13:{a:'stmt',b:'recon'},
+m14:{a:'ledger',b:'recon',via:[[300,560]],ap:[300,303],t:'ledger rows',lx:120,ly:-10}},
+steps:[{e:['m1'],t:'1.1 Bob buys the book',d:'Bob buys System Design Interview from Claire\'s shop and picks PayPal. The checkout and payment services run on {checkout}.',p:'book'},
+{e:['m2'],t:'1.2 Transfer request',d:'Amazon\'s payment service sends a money transfer request to {paypal}.',p:'request'},
+{e:['m3','m4'],t:'1.3 PayPal moves the money',d:'PayPal charges Bob\'s stored card token and credits Amazon\'s account at Bank A. Amazon records the sale and Claire\'s pending share in {ledger}.',p:'transfer'},
+{e:['m5'],t:'1.4 Clearing',d:'Bank A and Bob\'s bank send statements to the clearing institution, which nets them: if Bank A owes Bank B $100 and Bank B owes Bank A $500, Bank B pays $400.',p:'net'},
+{e:['m6'],t:'1.5–1.6 Settlement',d:'The settlement bank moves the money between the banks\' reserve accounts. Nothing in Amazon\'s cloud account takes part in this step.',p:'$400'},
+{e:['m7','m8'],t:'2.1 Tell Claire',d:'The daily payout run on {sched} starts by emailing Claire through {notify}: she will be paid soon.',p:'email'},
+{e:['m9','m10','m11'],t:'2.2 Transfer request',d:'The workflow reads Claire\'s available balance from {ledger}, writes a <code>pain.001</code> file asking Bank A to pay Claire\'s Bank C, and sends it with {h2h}. No money has moved yet.',p:'pain.001'},
+{e:['m5','m6'],t:'2.3–2.5 Clearing and settlement',d:'Bank A and Bank C send statements to clearing. The settlement bank moves the money from Bank A\'s reserve account to Bank C\'s.',p:'payout'},
+{e:['-m11','m12','m13','m14'],t:'Statement and reconciliation',d:'Bank A\'s statement comes back over SFTP into {stmt}. {recon} matches it with the ledger, and only then is Claire\'s payout marked as paid.',p:'camt.053'}],
+extra:[['Secrets','AWS Secrets Manager','Azure Key Vault','PayPal credentials and the bank\'s SFTP keys.']]});
+}
+</script>
+</body>
+</html>

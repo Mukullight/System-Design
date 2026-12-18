@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which database for metrics? Time-series storage</title>
+<meta name="description" content="Why metrics need a time-series database: the data model, label queries over a time range, the write and read path inside a TSDB, and the compression that makes it affordable.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.rect{overflow-x:auto}
+.rect table{font:12.5px var(--fm);min-width:640px}
+.rect td,.rect th{padding:6px 8px;text-align:center;white-space:nowrap}
+.rect td.lbl{text-align:left}
+.rect td.in{background:var(--tint)}
+.rect td.in.hit{background:var(--green);font-weight:500}
+.rect tr.off td{color:rgba(15,15,15,.35)}
+.enc td,.enc th{font:12.5px var(--fm);padding:6px 8px;white-space:nowrap}
+</style>
+</head>
+<body data-root="../" data-post="time-series-db">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Observability</span><span>/</span><span>15</span></nav>
+<h1>Which database for metrics? Time-series storage</h1>
+<p class="lead">Which database should a metrics system use? The post calls this one of the most important questions to settle in a system design interview, and answers it from the data access pattern: heavy writes, spiky reads, and queries that pick a few series over a time window. This page covers that pattern, why general-purpose databases fit it poorly, and the two techniques that make a time-series database small and fast.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Label query and compression simulators</span><a class="chip" href="https://blog.bytebytego.com/p/choose-the-right-database-for-metric">Original post · Jan 13, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="model"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Data model</p>
+<h2 id="data-model" data-toc="The data model">The data model</h2>
+<p>The post's example: "machine m1 in service pool s1 has served 3 GET errors so far" becomes:</p>
+<table><tbody>
+<tr><td>metric name</td><td><code>http_error_count</code></td></tr>
+<tr><td>labels</td><td><code>servicepool:s1, method:GET, machinename:m1</code></td></tr>
+<tr><td>timestamp</td><td><code>1613707265</code></td></tr>
+<tr><td>value</td><td><code>3</code></td></tr>
+</tbody></table>
+<p>Name plus labels identify one <b>series</b>. The series then grows by one (timestamp, value) pair every interval. The common wire format is a single line:</p>
+<pre class="code">http_error_count,servicepool=s1,method=GET,machinename=m1 <span class="hot">3</span> 1613707265</pre>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Access pattern</p>
+<h3 style="margin-top:0">What the workload looks like</h3>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>~99%</b><span>Of writes are appends to now</span></div>
+<div class="stat"><b>Spiky</b><span>Reads: dashboards and alerts</span></div>
+<div class="stat"><b>Recent</b><span>Most reads hit the last 26 h</span></div>
+<div class="stat"><b>Rare</b><span>Updates or deletes of a point</span></div>
+</div>
+<p><b>Writes are heavy.</b> At any moment many series are being written. Millions of operational metrics arrive each day, and many are collected at high frequency.</p>
+<p><b>Reads are spiky.</b> Visualization and alerting services send the queries. How many depends on which graphs are open and which alerts are configured, so read volume comes in bursts.</p>
+<p class="muted">Facebook's Gorilla paper reported that 85% of queries touched the last 26 hours, which shaped its in-memory design.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="why"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Choosing a store</p>
+<h2 id="why-not-sql" data-toc="Why not a general-purpose database">Why not a general-purpose database</h2>
+<div class="cols">
+<div class="prose">
+<p>The post's advice is not to build your own storage and not to use a general-purpose database such as MySQL.</p>
+<p><b>Relational databases</b> need expert-level tuning to work at this scale. A moving average over a rolling time window takes SQL that is hard to read, and every tag (label) needs its own index.</p>
+<p><b>NoSQL stores</b> such as Cassandra and Bigtable can do it, but designing a schema that stores and queries time series well takes deep knowledge of how they work inside.</p>
+<p><b>Time-series databases</b> built for this are readily available, InfluxDB and Prometheus among them. They store large volumes of time series and analyze them in real time, using an in-memory cache plus on-disk storage.</p>
+<p>In numbers: TimescaleDB makes Postgres workable at small scale, but at ten million series and a million samples per second a plain relational design struggles with:</p>
+<ul>
+<li><b>Write volume:</b> a row per sample with B-tree index updates on every insert.</li>
+<li><b>Storage:</b> 30+ bytes per row before indexes, against about 1.4 bytes in a TSDB.</li>
+<li><b>Queries:</b> moving averages, rates and downsampling over windows are awkward in SQL and slow without specialized storage.</li>
+<li><b>Labels:</b> filtering by arbitrary tag combinations needs an inverted index, not a B-tree.</li>
+</ul>
+</div>
+<table class="stack"><thead><tr><th>Option</th><th>Fit</th><th>Notes</th></tr></thead><tbody>
+<tr><td>Relational (MySQL, Postgres)</td><td>Small fleets</td><td>Familiar; struggles with write rate and storage</td></tr>
+<tr><td>Wide-column (Cassandra, Bigtable)</td><td>Possible</td><td>Scales writes; you build compression and query logic yourself</td></tr>
+<tr><td><b>Prometheus</b></td><td>Single-node metrics</td><td>Pull model, PromQL, local TSDB; federate or add remote storage to scale</td></tr>
+<tr><td><b>InfluxDB</b></td><td>General time series</td><td>Push model, line protocol, SQL-like queries</td></tr>
+<tr><td>VictoriaMetrics, M3, Mimir</td><td>Large-scale Prometheus</td><td>Clustered, long-term storage</td></tr>
+<tr><td>TimescaleDB</td><td>SQL users</td><td>Postgres extension with time partitioning and compression</td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="sec" id="rect"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="query-rectangle" data-toc="Query rectangle explorer">Query rectangle explorer</h2>
+<p class="lead">This is the post's diagram as a table. Rows are series, columns are time. Label matchers pick rows; the time range picks columns. It starts with the post's query: errors for <code>servicepool=s1</code> and <code>method=GET</code> across all machines, between t4 and t7. The database finds rows through an inverted index: each label value maps to a sorted list of series ids, and the lists are intersected.</p>
+<div class="sim">
+<div class="sim-h"><span class="label" id="rq-q"></span><span class="label" id="rq-agg"></span></div>
+<div class="sim-b">
+<div class="ctl">
+<select id="rq-env" aria-label="servicepool label"><option value="">servicepool: any</option><option value="s1" selected>servicepool=s1</option><option value="s2">servicepool=s2</option></select>
+<select id="rq-reg" aria-label="method label"><option value="">method: any</option><option value="GET" selected>method=GET</option><option value="POST">method=POST</option></select>
+<select id="rq-app" aria-label="machinename label"><option value="">machinename: any</option><option value="m1">machinename=m1</option><option value="m2">machinename=m2</option><option value="m3">machinename=m3</option><option value="m4">machinename=m4</option></select>
+</div>
+<div class="cols">
+<label class="rng" for="rq-a">From <b id="rq-av"></b><input type="range" id="rq-a" min="0" max="9" value="4"></label>
+<label class="rng" for="rq-b">To <b id="rq-bv"></b><input type="range" id="rq-b" min="0" max="9" value="7"></label>
+</div>
+<div class="rect" id="rq-tab"></div>
+<div class="log" id="rq-post"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="compress"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="compression" data-toc="Compression lab">Compression lab</h2>
+<div class="cols">
+<div class="prose">
+<p><b>Timestamps:</b> samples arrive at a regular interval, so store the first timestamp, then the delta, then the <i>delta of the delta</i>. For perfectly regular data that's 0, which takes one bit.</p>
+<p><b>Values:</b> neighboring values are similar, so XOR each with the previous one. Identical values give 0 (one bit). Similar values share sign, exponent and leading mantissa bits, so the XOR is mostly zeros and only the "meaningful" middle bits are stored.</p>
+<p>This is the encoding from Facebook's Gorilla paper, now used by Prometheus and many others. Run it on real 64-bit floats below.</p>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">120 samples · 10 s interval</span><span class="label" id="cx-h"></span></div>
+<div class="sim-b">
+<div class="ctl" id="cx-p"><button class="tb" data-p="const" aria-pressed="false" type="button">Constant</button><button class="tb" data-p="slow" aria-pressed="true" type="button">Slow gauge</button><button class="tb" data-p="ctr" aria-pressed="false" type="button">Counter</button><button class="tb" data-p="noise" aria-pressed="false" type="button">Random noise</button></div>
+<label class="rng" for="cx-j">Timestamp jitter (ms) <b id="cx-jv"></b><input type="range" id="cx-j" min="0" max="2000" step="50" value="0"></label>
+<div class="kv" id="cx-kv"></div>
+</div>
+</div>
+</div>
+<div style="overflow-x:auto"><table class="enc"><thead><tr><th>#</th><th>timestamp</th><th>Δ</th><th>ΔΔ</th><th>bits</th><th>value</th><th>XOR with previous</th><th>bits</th></tr></thead><tbody id="cx-tab"></tbody></table></div>
+</div></section>
+
+<section class="sec" id="retention"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Retention</p>
+<h2 id="downsampling" data-toc="Downsampling and cold storage">Downsampling and cold storage</h2>
+<p>Keep raw 10-second samples for 7 days. Roll them up to 1-minute min, max, average, sum and count for 30 days, then 1-hour for a year. Each step is 6× or 60× fewer points.</p>
+<p>Store the rollups as separate series. Queries over long ranges automatically pick the coarsest resolution that still gives enough points for the chart width.</p>
+<p>Blocks older than a few days are immutable, so they can move to object storage (cold tier), with the index and recent blocks staying on local SSD.</p>
+</div>
+<div>
+<table class="stack"><thead><tr><th>Tier</th><th>Resolution</th><th>Kept for</th><th>Points per series</th></tr></thead><tbody>
+<tr><td>Hot (memory + SSD)</td><td>10 s</td><td>7 days</td><td>60,480</td></tr>
+<tr><td>Warm (SSD)</td><td>1 min</td><td>30 days</td><td>43,200</td></tr>
+<tr><td>Cold (object storage)</td><td>1 h</td><td>1 year</td><td>8,760</td></tr>
+</tbody></table>
+<div class="callout warn"><span class="label">Average of averages is wrong</span><p>Rolling up a latency average loses information, and averaging percentiles is meaningless. Store sum and count (so averages recombine correctly) and histogram buckets (so percentiles can be recomputed).</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">On either cloud the usual answer to the post's question is a managed Prometheus-compatible store, with Grafana for dashboards. The walkthrough runs the post's query, GET errors in service pool s1 between t4 and t7, from a dashboard and from an alert rule. Other stores from the post are listed under the table.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Retention.</b> Amazon Managed Service for Prometheus keeps data for 150 days by default, and the period can be changed. Azure Monitor workspaces keep Prometheus metrics for 18 months. For longer history, downsample into a cheaper store.</li>
+<li><b>Cardinality costs money.</b> Both managed services charge by samples ingested, and every new label value is a new series. Drop labels like <code>request_id</code> in the collector.</li>
+<li><b>When to pick something else.</b> If the data is pushed events with many fields (IoT, business events), Timestream for InfluxDB or Azure Data Explorer fit better than Prometheus.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Justify the choice with the access pattern, then explain the two techniques that make it cheap.</p></div>
+<ol class="steps">
+<li><p>Workload: heavy writes, spiky reads from dashboards and alerts, range queries over a few series.</p></li>
+<li><p>Model: name + labels → series of (t, v). Don't build storage or use MySQL; use a TSDB.</p></li>
+<li><p>Inverted index from label values to series ids.</p></li>
+<li><p>WAL + in-memory head, immutable compressed blocks.</p></li>
+<li><p>Delta-of-delta and XOR compression: ~1.4 B per sample.</p></li>
+<li><p>Downsampling tiers and cold storage.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Timestamps 1000, 1010, 1020, 1031. What are the deltas of deltas?</summary><div><p>Deltas are 10, 10, 11; deltas of deltas are 0 and 1. The first costs one bit, the second about nine.</p></div></details>
+<details class="qa"><summary>Why does random noise compress poorly with XOR encoding?</summary><div><p>Consecutive values share few leading bits, so the XOR has many meaningful bits to store. Smooth gauges and constants compress best.</p></div></details>
+<details class="qa"><summary>How does <code>http_error_count{servicepool="s1",method="GET"}</code> find its series fast?</summary><div><p>It looks up the posting list for <code>servicepool=s1</code> and for <code>method=GET</code>, both sorted lists of series ids, and intersects them in linear time.</p></div></details>
+<details class="qa"><summary>Why are TSDB blocks immutable?</summary><div><p>Data is append-only, so closed time ranges never change. Immutable blocks can be compressed hard, cached safely, compacted in the background and moved to object storage.</p></div></details>
+<details class="qa"><summary>Why keep a write-ahead log if recent data lives in memory?</summary><div><p>On a crash, the in-memory head block is lost. Replaying the WAL rebuilds it, so no acknowledged sample disappears.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/choose-the-right-database-for-metric">“Choose the right database for metric collecting system”</a> (Jan 13, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:980,h:470,minw:820,label:'Write and read paths inside a time-series database',
+regions:[{x:230,y:16,w:520,h:280,t:'TSDB node',fill:1}],
+nodes:{ingest:{x:90,y:150,k:'app',t:'Writes',s:'line protocol'},wal:{x:340,y:70,k:'doc',w:160,t:'Write-ahead log'},head:{x:340,y:210,k:'svc',w:170,t:'Head block',s:'open chunk per series'},
+idx:{x:620,y:80,w:170,t:'Inverted index',s:'label → series ids'},blocks:{x:620,y:220,w:170,k:'db',t:'Disk blocks',s:'immutable · compressed'},cold:{x:880,y:220,w:150,k:'db',t:'Object storage',s:'old, downsampled'},
+reader:{x:90,y:400,k:'app',t:'Query',s:'dashboards · alerts'},engine:{x:340,y:400,k:'dark',w:170,t:'Query engine'}},
+edges:{w1:{a:'ingest',b:'wal',t:'append'},w2:{a:'ingest',b:'head',t:'append'},w3:{a:'head',b:'idx',t:'new series',lx:-10,ly:-10},w4:{a:'head',b:'blocks',t:'flush every 2 h',ly:14},w5:{a:'blocks',b:'cold',t:'compact + move',ly:-12},
+r1:{a:'reader',b:'engine',t:'labels + range'},r2:{a:'engine',b:'idx',t:'match labels',lx:60,ly:30},r3:{a:'engine',b:'blocks',t:'read chunks',lx:40,ly:24},r4:{a:'engine',b:'head',t:'recent',lx:-26}},
+steps:[{e:['w1'],t:'Log first',d:'Each batch is appended to the write-ahead log, so a crash can\'t lose acknowledged samples.',p:'batch'},
+{e:['w2','w3'],t:'Append to the head',d:'Each sample goes into the open in-memory chunk for its series. A label set never seen before gets a new series id and entries in the inverted index.',p:'(t, v)'},
+{e:[],n:['head'],t:'Compress as you go',d:'Chunks hold about 120 samples, encoded on the fly: delta-of-delta timestamps and XOR-ed values. Most samples take 1–2 bytes.'},
+{e:['w4'],t:'Cut immutable blocks',d:'Every two hours the head\'s older data is written out as a block with its own index. The WAL up to that point can be deleted.',p:'2 h block'},
+{e:['w5'],t:'Compact, downsample, move',d:'Background compaction merges small blocks into bigger ones; old blocks are downsampled and moved to cheap object storage.',p:'compact'},
+{e:['r1','r2'],t:'Resolve labels',d:'A query like <code>cpu{env="prod"}[t4:t7]</code> intersects posting lists in the index to get series ids.',p:'ids'},
+{e:['r3','r4'],t:'Read only overlapping chunks',d:'For each series, only chunks overlapping t4–t7 are read and decoded, from disk blocks and from the head.',p:'chunks'},
+{e:['-r1'],n:['engine','reader'],t:'Aggregate and return',d:'Rates, averages and percentiles are computed in the engine; the result is a handful of points per series.',p:'result'}],
+cap:'Writes are sequential appends; reads touch only the rows and time windows they need.'});
+
+/* query rectangle */
+const SER=[['s2','POST','m3'],['s2','GET','m4'],['s1','POST','m1'],['s2','GET','m3'],['s1','POST','m2'],['s2','POST','m4'],['s1','GET','m2'],['s1','GET','m1']];
+const R=(s=>()=>{s=(s*16807)%2147483647;return s/2147483647})(42);
+const VAL=SER.map(()=>Array.from({length:10},()=>Math.round(R()*9)));
+function rq(){const env=$('#rq-env').value,reg=$('#rq-reg').value,app=$('#rq-app').value;let a=+$('#rq-a').value,b=+$('#rq-b').value;if(a>b)[a,b]=[b,a];
+  $('#rq-av').textContent='t'+a;$('#rq-bv').textContent='t'+b;
+  const ok=SER.map(s=>(!env||s[0]===env)&&(!reg||s[1]===reg)&&(!app||s[2]===app));
+  const m=[env&&`servicepool="${env}"`,reg&&`method="${reg}"`,app&&`machinename="${app}"`].filter(Boolean).join(',');
+  $('#rq-q').textContent=`sum(http_error_count{${m}}[t${a}:t${b}])`;
+  let h='<table><thead><tr><th>series</th>'+Array.from({length:10},(_,i)=>`<th>t${i}</th>`).join('')+'</tr></thead><tbody>';let sum=0,n=0;
+  SER.forEach((s,i)=>{h+=`<tr class="${ok[i]?'':'off'}"><td class="lbl">#${i+1} ${s.join(' · ')}</td>`+VAL[i].map((v,t)=>{const inR=t>=a&&t<=b;if(ok[i]&&inR){sum+=v;n++}return `<td class="${inR?'in':''}${ok[i]&&inR?' hit':''}">${v}</td>`}).join('')+'</tr>'});
+  $('#rq-tab').innerHTML=h+'</tbody></table>';$('#rq-agg').textContent=n?`${n} points · sum ${sum}`:'no points';
+  const pl=(k,v,j)=>`${k}="${v}" → [${SER.map((s,i)=>s[j]===v?i+1:null).filter(x=>x).join(', ')}]`;
+  const lines=[];if(env)lines.push(pl('servicepool',env,0));if(reg)lines.push(pl('method',reg,1));if(app)lines.push(pl('machinename',app,2));
+  $('#rq-post').innerHTML=(lines.length?lines.map(l=>`<span class="b">posting</span>  ${l}`).join('\n')+'\n':'<span class="d">no label matchers: every series in the metric</span>\n')+`<span class="g">∩ result</span>  [${ok.map((o,i)=>o?i+1:null).filter(x=>x).join(', ')}]   then read chunks for t${a}–t${b} only`}
+['rq-env','rq-reg','rq-app','rq-a','rq-b'].forEach(i=>$('#'+i).addEventListener('input',rq));rq();
+
+/* gorilla compression */
+let pat='slow';
+$('#cx-p').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(!b)return;pat=b.dataset.p;$$('[data-p]',$('#cx-p')).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));cx()});
+const bitsOf=f=>{const dv=new DataView(new ArrayBuffer(8));dv.setFloat64(0,f);return dv.getBigUint64(0)};
+const clz=x=>{if(x===0n)return 64;let n=0;for(let i=63n;i>=0n;i--){if((x>>i)&1n)break;n++}return n};
+const ctz=x=>{if(x===0n)return 64;let n=0;while(!((x>>BigInt(n))&1n))n++;return n};
+function cx(){const j=+$('#cx-j').value;$('#cx-jv').textContent=j;const Rr=(s=>()=>{s=(s*16807)%2147483647;return s/2147483647})(7);
+  const N=120,ts=[],vs=[];let t=1734300000000,c=1000;
+  for(let i=0;i<N;i++){ts.push(t+i*10000+(j?Math.round((Rr()-.5)*j):0));
+    let v=pat==='const'?42:pat==='slow'?Math.round((50+10*Math.sin(i/15))*4)/4:pat==='ctr'?(c+=Math.floor(Rr()*20)):Rr()*100;vs.push(v)}
+  let tb=64,vb=64,rows='',pd=0,pL=-1,pT=-1;
+  for(let i=1;i<N;i++){const d=ts[i]-ts[i-1];let tBits;if(i===1){tBits=14}else{const dd=d-pd;tBits=dd===0?1:Math.abs(dd)<=64?9:Math.abs(dd)<=256?12:Math.abs(dd)<=2048?16:36}pd=d;tb+=tBits;
+    const x=bitsOf(vs[i])^bitsOf(vs[i-1]);let vBits;if(x===0n)vBits=1;else{const L=clz(x),T=ctz(x);if(pL>=0&&L>=pL&&T>=pT)vBits=2+(64-pL-pT);else{vBits=2+5+6+(64-L-T);pL=L;pT=T}}vb+=vBits;
+    if(i<=12){const dd=i===1?'':(d-(ts[i-1]-ts[i-2]));rows+=`<tr><td>${i}</td><td>${ts[i]}</td><td>${d}</td><td>${dd}</td><td><b>${tBits}</b></td><td>${+vs[i].toFixed(4)}</td><td>${x.toString(16).padStart(16,'0')}</td><td><b>${vBits}</b></td></tr>`}}
+  $('#cx-tab').innerHTML=rows+`<tr><td colspan="8" class="muted">… ${N-13} more samples</td></tr>`;
+  const per=(tb+vb)/8/N;$('#cx-h').textContent=`${per.toFixed(2)} bytes per sample`;
+  $('#cx-kv').innerHTML=[[(tb/N).toFixed(1),'Bits per timestamp'],[(vb/N).toFixed(1),'Bits per value'],[per.toFixed(2)+' B','Per sample (raw 16 B)'],[(16/per).toFixed(1)+'×','Compression']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+$('#cx-j').addEventListener('input',cx);cx();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'Metrics storage on AWS',az:'Metrics storage on Azure'},
+nodes:{src:{x:120,y:120,w:200,k:'svc',aws:['EKS pods','http_error_count','Services on Amazon EKS'],az:['AKS pods','http_error_count','Services on AKS'],r:'Metrics source',n:'Expose counters on /metrics.'},
+col:{x:120,y:300,w:200,k:'svc',aws:['ADOT collector','remote write','AWS Distro for OpenTelemetry collector'],az:['Azure Monitor agent','Prometheus scrape','Azure Monitor agent (managed Prometheus addon)'],r:'Collector',n:'Scrapes every 15 s.'},
+tsdb:{x:440,y:300,w:230,h:70,k:'dark',aws:['Managed Prometheus','workspace','Amazon Managed Service for Prometheus workspace'],az:['Monitor workspace','managed Prometheus','Azure Monitor workspace (managed Prometheus)'],r:'Time-series database',n:'Label index, compressed blocks, scales writes.'},
+viz:{x:780,y:120,w:180,k:'svc',aws:['Managed Grafana','dashboards','Amazon Managed Grafana'],az:['Managed Grafana','dashboards','Azure Managed Grafana'],r:'Visualization',n:'Sends PromQL queries.'},
+rules:{x:780,y:300,w:180,k:'svc',aws:['Ruler','rule groups','Amazon Managed Service for Prometheus rules'],az:['Rule groups','Prometheus rules','Azure Monitor Prometheus rule groups'],r:'Alert rules',n:'Evaluated every minute.'},
+am:{x:780,y:470,w:180,k:'svc',aws:['Alert manager','→ SNS','Managed Prometheus alert manager with Amazon SNS'],az:['Action group','email · SMS · webhook','Azure Monitor action group'],r:'Notifications',n:'Routes firing alerts.'},
+eng:{x:1020,y:120,k:'user',any:['Engineers','09:00 stand-up']},oncall:{x:1020,y:470,k:'user',any:['On-call','engineer']}},
+edges:{s1:{a:'src',b:'col',t:'scrape',lx:30},s2:{a:'col',b:'tsdb',t:'remote write',ly:-12},q0:{a:'eng',b:'viz',t:'open',ly:-12},q1:{a:'viz',b:'tsdb',t:'PromQL',lx:-30,ly:-8},r1:{a:'rules',b:'tsdb',t:'every 1 min',ly:-12},r2:{a:'rules',b:'am',t:'firing',lx:30},r3:{a:'am',b:'oncall',t:'page',ly:-12}},
+steps:[{e:['s1','s2'],t:'1. Heavy writes',d:'{col} scrapes every pod every 15 seconds. Each pod exposes <code>http_error_count</code> with labels for service pool, method and machine. Thousands of series are written at once to {tsdb}.',p:'15 s'},
+{e:[],n:['tsdb'],t:'2. Store by series',d:'{tsdb} appends each sample to its series and adds any new label values to the label index. Older data is compressed into immutable blocks.'},
+{e:['q0','q1'],t:'3. A spiky read',d:'At 09:00 a dozen engineers open the same dashboard in {viz}. Each panel sends the post\'s query: <code>sum(http_error_count{servicepool="s1",method="GET"})</code> from t4 to t7.',p:'PromQL'},
+{e:['q1'],t:'4. Only the rectangle is read',d:'The label index gives the two matching series, machines m1 and m2. Only their chunks between t4 and t7 are read and added up.',p:'m1 + m2'},
+{e:['r1'],t:'5. The same query, every minute',d:'{rules} runs the same query as an alert rule each minute, so the read load never drops to zero even when no one is looking.',p:'rule'},
+{e:['r2','r3'],t:'6. Alert',d:'When the error rate in s1 stays above the threshold for 5 minutes, the rule fires and {am} pages the on-call engineer.',p:'page'}],
+extra:[['InfluxDB-style store','Amazon Timestream for InfluxDB','Azure Data Explorer','For pushed events with many fields.'],['Wide-column store (the post\'s NoSQL option)','Amazon Keyspaces','Azure Managed Instance for Apache Cassandra','Possible; you design the schema and compression.'],['Relational (what the post warns against)','Amazon RDS for PostgreSQL','Azure Database for PostgreSQL','Fine for a small fleet only.']]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

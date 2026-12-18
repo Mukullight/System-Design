@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foreign exchange in cross-border payments</title>
+<meta name="description" content="Paying 100 USD and receiving 88 EUR: funding pools, FX providers, the wholesale market, spreads, quotes and multi-currency ledgers.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="foreign-exchange">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>06</span></nav>
+<h1>Foreign exchange in cross-border payments</h1>
+<p class="lead">Bob pays 100 USD for something Alice sells, but Alice can only receive EUR. The original post shows what happens in between: six steps through PayPal, its foreign exchange provider Bank E and Bank E's funding pool, with the three layers of the FX market above them. Alice ends up with 88 EUR.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Quote and netting calculators</span><a class="chip" href="https://blog.bytebytego.com/p/how-does-foreign-exchange-work-from">Original post · Feb 16, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="two-currencies" data-toc="Two currencies, one payment">Two currencies, one payment</h2>
+<p>Dollars live in US banks, settled through the Federal Reserve; euros live in euro-area banks, settled through the ECB's T2 system. A dollar can't be "sent" to a euro account. Instead, someone who holds euros has to give them up in exchange for dollars. That trade is foreign exchange.</p>
+<p>A payment company like PayPal keeps accounts in both currencies, at different banks. When Bob pays, it receives dollars into its USD account, uses an FX provider (Bank E in the post) to turn them into euros, and pays Alice from its EUR account. The FX provider sells from a <b>funding pool</b>: currency it has bought in advance.</p>
+</div>
+<div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>~$7.5T</b><span>FX traded per day (about)</span></div>
+<div class="stat"><b>~88%</b><span>Of trades with USD on one side</span></div>
+<div class="stat"><b>2–4%</b><span>Typical consumer FX markup</span></div>
+<div class="stat"><b>T+2</b><span>Standard spot FX settlement</span></div>
+</div>
+<p class="muted">Rounded figures from the BIS triennial survey (2022); they show scale, not exact values.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="market"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Market structure</p>
+<h2 id="tiers" data-toc="The FX market's tiers">Three layers of the FX market</h2>
+<div class="cols3">
+<div class="card"><span class="label">Top-level participants</span><h4>Multinational commercial banks</h4><p>Large banks that hold money from many countries. They trade with each other in big sizes at the tightest prices.</p></div>
+<div class="card"><span class="label">Wholesale market</span><h4>Investment banks, commercial banks, FX providers</h4><p>They take the retail orders that have built up and trade them with the top-level banks. Spreads are a little wider here.</p></div>
+<div class="card"><span class="label">Retail market</span><h4>Funding pools</h4><p>Bank E's funding pool in the diagram. Currency is bought in advance (PayPal does this for some currencies too), so a payment can be converted straight away. Each layer adds its margin.</p></div>
+</div>
+<h3>Bid, ask, mid and spread</h3>
+<div class="cols">
+<p class="prose">A dealer quotes two prices: the <b>bid</b> (what it pays to buy euros from you) and the <b>ask</b> (what it charges to sell them to you). The <b>mid-market rate</b> is the average, the number you see on Google. The <b>spread</b> between bid and ask is the dealer's margin. Consumers usually get mid minus a markup, often hidden inside the rate instead of shown as a fee.</p>
+<pre class="code"><span class="c"># EUR per USD (illustrative)</span>
+bid   0.9196   <span class="c"># dealer buys USD from you at this</span>
+ask   0.9204   <span class="c"># dealer sells USD to you at this</span>
+mid   0.9200
+spread 8 pips  <span class="c"># 0.0008, about 0.09%</span></pre>
+</div>
+</div></section>
+
+<section class="sec" id="quote"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="quote-calc" data-toc="Quote calculator">Quote calculator</h2>
+<p class="lead">The post doesn't give a market rate, so assume a mid-market rate of 0.92: 100 USD would be 92 EUR, and Alice gets 88. Move the sliders to see how the provider's spread, the payment company's markup and a fixed fee eat into the amount.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">FX quote · USD → EUR</span><span id="q-eff" class="label"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng" for="q-amt">Bob sends <b id="q-amtv"></b><input type="range" id="q-amt" min="10" max="5000" step="10" value="100"></label>
+<label class="rng" for="q-mid">Mid-market rate (EUR per USD) <b id="q-midv"></b><input type="range" id="q-mid" min="0.80" max="1.05" step="0.0025" value="0.92"></label>
+<label class="rng" for="q-spr">Provider spread <b id="q-sprv"></b><input type="range" id="q-spr" min="0" max="100" step="5" value="10"></label>
+<label class="rng" for="q-mk">Payment company markup <b id="q-mkv"></b><input type="range" id="q-mk" min="0" max="6" step="0.1" value="3.9"></label>
+<label class="rng" for="q-fee">Fixed fee (USD) <b id="q-feev"></b><input type="range" id="q-fee" min="0" max="5" step="0.1" value="0"></label>
+</div>
+<div class="bars" id="q-bars"></div>
+<div class="kv" id="q-kv"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="funding"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Funding pools</p>
+<h2 id="netting" data-toc="Netting currency flows">Netting currency flows</h2>
+<div class="cols">
+<div class="prose">
+<p>A payment company sees money flowing both ways: Americans buying from Europeans and Europeans buying from Americans. It doesn't need to convert each payment. Euros paid in by European buyers can fund euro payouts to European sellers. Only the <b>net</b> imbalance has to go through the FX market, usually in a few large trades a day at better rates.</p>
+<p>The funding pool is a set of bank accounts in each currency with enough balance to pay out instantly, while conversions happen in the background.</p>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">Today's flows</span></div>
+<div class="sim-b">
+<label class="rng" for="n-us">US buyers paying EU sellers <b id="n-usv"></b><input type="range" id="n-us" min="0" max="2000000" step="50000" value="1000000"></label>
+<label class="rng" for="n-eu">EU buyers paying US sellers (USD equivalent) <b id="n-euv"></b><input type="range" id="n-eu" min="0" max="2000000" step="50000" value="700000"></label>
+<div class="kv" id="n-kv"></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="risk"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Risk</p>
+<h2 id="fx-risk" data-toc="Rate and settlement risk">Rate and settlement risk</h2>
+<ul>
+<li><b>Rate risk.</b> If you quote Alice 88 EUR at 10:00 and buy euros at 15:00, the rate may have moved against you. Providers fix it with <b>quote expiry</b> (the rate is valid for 30 seconds or 24 hours) and <b>hedging</b> with forward contracts.</li>
+<li><b>Settlement risk.</b> In an FX trade you pay one currency and receive another, often in different time zones. Most large trades settle payment-versus-payment through CLS, so neither side pays without receiving.</li>
+<li><b>Liquidity risk.</b> The EUR pool runs dry before today's conversion lands. Keep buffers and forecast payouts.</li>
+<li><b>Compliance.</b> Cross-border payments need sanctions screening, KYC and AML checks in both jurisdictions.</li>
+</ul>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Engineering</p>
+<h3 style="margin-top:0">Multi-currency data rules</h3>
+<ol class="steps">
+<li><p><b>Every amount carries its currency.</b> Store <code>(amount_minor, currency)</code> pairs. Never add numbers across currencies.</p></li>
+<li><p><b>Respect minor units.</b> JPY has 0 decimals, USD 2, KWD 3 (ISO 4217).</p></li>
+<li><p><b>Store the quote.</b> Rate, source, timestamp and expiry, so every conversion can be audited later.</p></li>
+<li><p><b>Book FX as two ledger legs.</b> Credit USD, debit EUR, with the spread booked as revenue or cost.</p></li>
+<li><p><b>Round once, at the end,</b> with a documented rule (banker's rounding or half-up).</p></li>
+</ol>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">How a payment company like PayPal could run its side of this on AWS or Azure: quoting a rate, booking both currencies in the ledger, converting through Bank E and paying Alice. The banks and the FX market stay outside the cloud and are reached through SWIFT or the banks' APIs.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Quotes expire.</b> The rate Bob sees is stored with its source, time and an expiry (say 30 seconds). Accepting after that asks for a new quote.</li>
+<li><b>Net before converting.</b> The treasury workflow converts only the difference between USD→EUR and EUR→USD flows for each period, as in the netting section above.</li>
+<li><b>Every amount has a currency.</b> The ledger stores amounts in minor units with an ISO 4217 code, and books the conversion as two legs plus the spread.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Show that you know money can't cross currency systems, so someone always holds a position.</p></div>
+<ol class="steps">
+<li><p>Funding pools in each currency; pay out from local balances.</p></li>
+<li><p>Net the flows; convert the difference in batches.</p></li>
+<li><p>Quotes with expiry; hedge the exposure between quote and conversion.</p></li>
+<li><p>Multi-currency ledger with explicit FX legs and minor units.</p></li>
+<li><p>Reconcile each currency's bank account separately.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Alice gets 88 EUR for 100 USD at a mid-market rate of 0.92. What's the all-in cost?</summary><div><p>At mid she would get 92 EUR. 88 is 4 EUR less, about 4.3% of the payment, split between the payment company's markup and the provider's spread.</p></div></details>
+<details class="qa"><summary>Why doesn't PayPal convert every payment at the moment it happens?</summary><div><p>Flows in opposite directions cancel out, so converting each one wastes spread twice. Batching the net position into a few large trades a day gets wholesale rates and fewer transactions.</p></div></details>
+<details class="qa"><summary>What is a quote expiry protecting against?</summary><div><p>Rate movements between the moment a price is shown and the moment the currency is bought. Without an expiry, a customer could accept an old, better rate after the market moved, leaving the provider with the loss.</p></div></details>
+<details class="qa"><summary>Your ledger shows "total balance: 1,250". What's wrong?</summary><div><p>It summed amounts in different currencies. A multi-currency ledger keeps balances per currency and only converts for reporting, at a stated rate and time.</p></div></details>
+<details class="qa"><summary>What does CLS do?</summary><div><p>It settles both legs of an FX trade simultaneously (payment versus payment), removing the risk that one side pays and the other fails, as happened with Herstatt in 1974.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-does-foreign-exchange-work-from">“How does foreign exchange work from the system's perspective?”</a> (Feb 16, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:650,minw:800,label:'Foreign exchange in a cross-border payment',
+regions:[{x:230,y:14,w:540,h:380,t:'Foreign exchange market',fill:1},{x:262,y:250,w:476,h:128,t:'Bank E · FX provider'}],
+notes:[{x:760,y:74,t:'Top-level',a:'end',c:'b'},{x:760,y:174,t:'Wholesale',a:'end',c:'b'},{x:760,y:290,t:'Retail',a:'end',c:'b'},{x:500,y:640,t:'USD side  ·  EUR side',c:'m'}],
+nodes:{top:{x:500,y:70,w:230,h:46,k:'svc',t:'Top-level banks'},whole:{x:500,y:170,w:230,h:46,k:'svc',t:'Wholesale market'},
+eUSD:{x:345,y:326,w:136,h:48,t:'USD account'},pool:{x:500,y:326,w:130,h:52,k:'dark',t:'Funding pool'},eEUR:{x:655,y:326,w:136,h:48,t:'EUR account'},
+pUSD:{x:380,y:470,w:170,h:56,t:'PayPal USD',s:'Bank P1'},pEUR:{x:620,y:470,w:170,h:56,t:'PayPal EUR',s:'Bank P2'},
+bob:{x:150,y:572,k:'user',t:'Bob'},bobA:{x:380,y:590,w:170,h:56,t:'Bob · USD',s:'Bank B'},
+alice:{x:850,y:572,k:'user',t:'Alice'},aliceA:{x:620,y:590,w:170,h:56,t:'Alice · EUR',s:'Bank A'}},
+edges:{u:{a:'bob',b:'bobA'},f1:{a:'bobA',b:'pUSD',t:'1 · 100 USD',lx:-62},f2:{a:'pUSD',b:'eUSD',t:'2 · 100 USD',lx:-58,ly:16},f3:{a:'eUSD',b:'pool',t:'3',ly:-12},f3w:{a:'pool',b:'whole',o:-12,t:'3.1–3.3',lx:-40,ly:-34},f4w:{a:'whole',b:'pool',o:-12,t:'4.1–4.3',lx:40,ly:-34},f3b:{a:'whole',b:'top',o:12,lx:30,t:'USD'},
+f4:{a:'top',b:'whole',o:12,lx:-30,t:'EUR'},f4b:{a:'pool',b:'eEUR',t:'4',ly:-12},f5:{a:'eEUR',b:'pEUR',t:'5 · 88 EUR',lx:52,ly:22},f6:{a:'pEUR',b:'aliceA',t:'6 · 88 EUR',lx:62},ua:{a:'aliceA',b:'alice'}},
+steps:[{e:['u','f1'],t:'1. Bob pays 100 USD',d:'Bob sends 100 USD through PayPal, from his account at Bank B to PayPal\'s account at Bank P1.',p:'100 USD'},
+{e:['f2'],t:'2. PayPal sends the dollars to Bank E',d:'Alice can only receive EUR, so PayPal converts through a foreign exchange provider, Bank E. It moves the 100 USD into its USD account at Bank E.',p:'100 USD'},
+{e:['f3'],t:'3. Sell USD to the funding pool',d:'The 100 USD is sold to Bank E\'s funding pool.',p:'sell USD'},
+{e:['f3w','f3b','f4','f4w'],t:'3.1–4.3 The pool trades upstream',d:'The funding pool holds currency bought in advance. When it needs to rebalance, the orders it has collected go to the wholesale market, which trades with the top-level banks.',p:'rebalance'},
+{e:['f4b'],t:'4. The pool pays 88 EUR',d:'In exchange for the 100 USD, the funding pool provides 88 EUR, which goes into PayPal\'s EUR account at Bank E.',p:'88 EUR'},
+{e:['f5'],t:'5. Euros reach Bank P2',d:'PayPal\'s EUR account at Bank P2 receives the 88 EUR.',p:'88 EUR'},
+{e:['f6','ua'],t:'6. Alice is paid',d:'88 EUR is paid into Alice\'s EUR account at Bank A. She never handles dollars.',p:'88 EUR'}],
+cap:'The six numbered steps from the post. Steps 3.1–3.3 and 4.1–4.3 show the funding pool trading with the wholesale market.'});
+
+/* quote calculator */
+const g=id=>$('#'+id);
+function quote(){
+  const amt=+g('q-amt').value,mid=+g('q-mid').value,spr=+g('q-spr').value/10000,mk=+g('q-mk').value/100,fee=+g('q-fee').value;
+  const atMid=amt*mid,net=Math.max(0,amt-fee),provRate=mid*(1-spr),custRate=provRate*(1-mk),recv=net*custRate;
+  const cFee=fee*mid,cSpr=net*mid*spr,cMk=net*provRate*mk;
+  g('q-amtv').textContent=amt+' USD';g('q-midv').textContent=mid.toFixed(4);g('q-sprv').textContent=(spr*10000)+' bps';g('q-mkv').textContent=(mk*100).toFixed(1)+'%';g('q-feev').textContent=fee.toFixed(2)+' USD';
+  const rows=[['Alice receives',recv,'g'],['Payment company markup',cMk,''],['Provider spread',cSpr,'s'],['Fixed fee',cFee,'y']];
+  g('q-bars').innerHTML=rows.map(([l,v,c])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${atMid?Math.max(v/atMid*100,v>0?.8:0):0}%"></span></span><span class="v">${v.toFixed(2)} €</span></div>`).join('');
+  const cost=atMid-recv;
+  g('q-kv').innerHTML=[[atMid.toFixed(2)+' €','At mid-market'],[recv.toFixed(2)+' €','Alice receives'],[custRate.toFixed(4),'Effective rate'],[(atMid?cost/atMid*100:0).toFixed(2)+'%','All-in cost']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  g('q-eff').textContent=`${amt} USD → ${recv.toFixed(2)} EUR`;
+}
+['q-amt','q-mid','q-spr','q-mk','q-fee'].forEach(i=>g(i).addEventListener('input',quote));quote();
+
+/* netting */
+const fmt=v=>'$'+(v/1e6).toFixed(2)+'M';
+function net(){const a=+g('n-us').value,b=+g('n-eu').value,d=Math.abs(a-b);g('n-usv').textContent=fmt(a);g('n-euv').textContent=fmt(b);
+  g('n-kv').innerHTML=[[fmt(a+b),'Converted one by one'],[fmt(d),'Converted after netting'],[(a+b?Math.round((1-d/(a+b))*100):0)+'%','Volume avoided'],[a>=b?'USD → EUR':'EUR → USD','Direction of the net trade']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+['n-us','n-eu'].forEach(i=>g(i).addEventListener('input',net));net();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:640,minw:900,label:{aws:'Cross-border payment with FX on AWS',az:'Cross-border payment with FX on Azure'},
+regions:[{x:180,y:30,w:690,h:500,t:{aws:'PayPal-like payment company · AWS',az:'PayPal-like payment company · Azure'}},{x:880,y:30,w:212,h:600,t:'Outside: market and banks'}],
+nodes:{bob:{x:75,y:110,k:'user',any:['Bob','pays USD']},
+api:{x:300,y:110,w:160,k:'svc',aws:['ECS on Fargate','payment API','Amazon ECS on AWS Fargate'],az:['Container Apps','payment API','Azure Container Apps'],r:'PayPal payment service',n:'Takes Bob\'s payment and the quote he accepted.'},
+quote:{x:520,y:110,w:140,k:'svc',aws:['Lambda','FX quote','AWS Lambda'],az:['Functions','FX quote','Azure Functions'],r:'Rate quote',n:'Rate, source, time and expiry stored with the payment.'},
+rates:{x:740,y:110,w:150,k:'db',aws:['ElastiCache','latest rates','Amazon ElastiCache for Valkey'],az:['Managed Redis','latest rates','Azure Managed Redis'],r:'Rate cache',n:'Latest rate per currency pair, refreshed from the feed.'},
+feed:{x:985,y:110,w:170,k:'ext',any:['Rate feed','Bank E / market data','Rate feed from the FX provider or a market data vendor'],r:'Market rates',n:'Outside both clouds.'},
+ledger:{x:300,y:280,w:150,k:'db',aws:['Aurora','multi-currency ledger','Amazon Aurora PostgreSQL'],az:['SQL Database','multi-currency ledger','Azure SQL Database'],r:'Ledger',n:'Separate balances per currency; FX booked as two legs.'},
+treas:{x:520,y:280,w:160,k:'svc',aws:['Step Functions','treasury: net + convert','AWS Step Functions'],az:['Durable Functions','treasury: net + convert','Azure Durable Functions'],r:'Funding and conversion',n:'Nets the period\'s flows and sends one order per currency pair.'},
+gw:{x:740,y:280,w:150,k:'svc',any:['SWIFT / bank API','messages to banks','SWIFT connectivity or the banks\' APIs'],r:'Bank connectivity',n:'Same idea on both clouds; often a service bureau or the bank\'s own API.'},
+bankE:{x:985,y:280,w:170,k:'ext',any:['Bank E','FX provider + pool','Bank E (FX provider with a funding pool)'],r:'FX provider',n:'Sells EUR from its funding pool (steps 3 and 4).'},
+payout:{x:520,y:450,w:150,k:'svc',aws:['Lambda','payout','AWS Lambda'],az:['Functions','payout','Azure Functions'],r:'Pay Alice',n:'Sends the EUR payment from Bank P2.'},
+banks:{x:985,y:450,w:170,k:'ext',any:['Banks P1 / P2','USD and EUR accounts','Banks P1 (USD) and P2 (EUR)'],r:'PayPal\'s banks',n:'Statements come back for reconciliation.'},
+alice:{x:985,y:565,k:'user',any:['Alice','paid in EUR']}},
+edges:{x1:{a:'bob',b:'api',t:'100 USD',ly:-12},x2:{a:'api',b:'quote',t:'quote',ly:-12},x3:{a:'quote',b:'rates',t:'read',ly:-12},x0:{a:'feed',b:'rates',t:'updates',ly:-12},
+x4:{a:'api',b:'ledger',t:'+100 USD',lx:40},x5:{a:'ledger',b:'treas',t:'positions',ly:-12},x6:{a:'treas',b:'gw',t:'FX order',ly:-12},x7:{a:'gw',b:'bankE',t:'2–4',ly:-12},
+x8:{a:'bankE',b:'banks',t:'5 · EUR',lx:32},x9:{a:'treas',b:'payout',t:'release',lx:34},x10:{a:'payout',b:'banks',t:'6 · pay Alice',ly:-12},x11:{a:'banks',b:'alice'}},
+steps:[{e:['x1','x2','x0','x3'],t:'1. Bob pays 100 USD',d:'Bob pays through {api}. Alice takes only EUR, so the API asks {quote} for a rate. The quote reads the latest USD/EUR rate from {rates}, which the rate feed keeps up to date, and is saved with a 30-second expiry.',p:'100 USD'},
+{e:['x4'],t:'Record the dollars',d:'The 100 USD arrives in PayPal\'s account at Bank P1, and {ledger} records +100 USD on PayPal\'s USD account.',p:'+100 USD'},
+{e:['x5','x6','x7'],t:'2–4. Convert through Bank E',d:'Every hour {treas} nets the USD→EUR payments against the EUR→USD ones and sends one order for the difference to Bank E. Bank E sells the dollars to its funding pool (step 3), and the pool provides the euros (step 4).',p:'FX order'},
+{e:['x8'],t:'5. Euros reach Bank P2',d:'Bank E pays the euros to PayPal\'s EUR account at Bank P2. The ledger books the conversion as two legs: −100 USD and +88 EUR, with the spread recorded separately.',p:'88 EUR'},
+{e:['x9','x10','x11'],t:'6. Pay Alice',d:'{payout} sends a SEPA credit transfer of 88 EUR from Bank P2 to Alice\'s account at Bank A.',p:'88 EUR'}],
+extra:[['Secrets','AWS Secrets Manager, AWS KMS','Azure Key Vault','Bank certificates and API keys.']]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

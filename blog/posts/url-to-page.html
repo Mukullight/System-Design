@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What happens when you type a URL</title>
+<meta name="description" content="URL parsing, DNS, TCP and TLS, the HTTP request and response, and how the browser renders a page, with a URL dissector and a page-load waterfall you can tune.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.url{font:500 clamp(15px,1.6vw,19px)/1.9 var(--fm);word-break:break-all;padding:14px 16px;background:var(--soft);border:1px solid var(--rule)}
+.url span{padding:2px 1px;border-bottom:3px solid}
+.u-s{border-color:#1018EB;color:#1018EB}.u-h{border-color:#12a51f;color:#0b6b14}.u-p{border-color:#F5A623;color:#8a5a00}.u-q{border-color:#8A2BE2;color:#6a1fb0}.u-f{border-color:#E5242B;color:#b0151b}.u-o{border-color:#0F0F0F}
+.wf svg{width:100%;height:auto;display:block;background:#fff;border:1px solid var(--rule)}
+</style>
+</head>
+<body data-root="../" data-post="url-to-page">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>18</span></nav>
+<h1>What happens when you type a URL</h1>
+<p class="lead">The post answers this in six numbered steps, with one example: Bob types <code>http://example.com/product/electric/phone</code> into his browser. This page follows the same steps, then adds what the post leaves out: HTTPS, what sits behind the web server, and how the browser turns HTML into pixels.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">URL dissector and waterfall simulator</span><a class="chip" href="https://blog.bytebytego.com/p/what-happens-when-you-type-a-url">Original post · Feb 8, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="url"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Step 1 · Simulator</p>
+<h2 id="anatomy" data-toc="Anatomy of a URL">Anatomy of a URL</h2>
+<p class="lead">The post splits Bob's URL into four parts. The scheme, <code>http://</code>, tells the browser to talk to the server over HTTP. The domain is <code>example.com</code>. The path is <code>product/electric</code>, and the resource is <code>phone</code>. Edit the URL and see which part goes where: the host goes to DNS and into TLS, the port picks the TCP connection, the path and query go in the HTTP request line, and the fragment never leaves the browser.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">URL dissector</span><span id="u-st" class="st ok">Valid</span></div>
+<div class="sim-b">
+<label class="rng" for="u-in">URL<input type="text" id="u-in" value="http://example.com/product/electric/phone" spellcheck="false" style="font-family:var(--fm)"></label>
+<div class="ctl"><button class="tb" type="button" data-u="https://shop.example.com/product/electric/cars?color=red&amp;page=2#reviews">Query and fragment</button><button class="tb" type="button" data-u="https://api.example.com:8443/v1/orders?id=42">Custom port</button><button class="tb" type="button" data-u="https://user:pw@example.com/a/b/../c?q=caf%C3%A9">Credentials and encoding</button></div>
+<div class="url" id="u-out"></div>
+<div class="cols" style="margin-top:14px">
+<table class="stack"><thead><tr><th>Part</th><th>Value</th><th>Used for</th></tr></thead><tbody id="u-tab"></tbody></table>
+<div><span class="label">What actually goes on the wire</span><pre class="term" id="u-wire"></pre></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="dns"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Step 2</p>
+<h2 id="dns-lookup" data-toc="DNS lookup">DNS lookup</h2>
+<p>The browser needs the IP address of <code>example.com</code>. To make the lookup fast, the answer is cached at several layers, checked from nearest to farthest:</p>
+<ol>
+<li>Browser cache (<code>chrome://net-internals/#dns</code>)</li>
+<li>Operating system cache, and <code>/etc/hosts</code></li>
+<li>Local network cache: the home or office router</li>
+<li>ISP cache: the ISP's resolver (or a public one such as 1.1.1.1 or 8.8.8.8)</li>
+</ol>
+<p>If the address isn't in any cache, the post's step 2.1 runs: a recursive DNS lookup through the DNS servers until the IP is found. The resolver walks the hierarchy: root servers → <code>.com</code> TLD servers → the domain's authoritative servers. Each answer is cached for its TTL. The <a href="dns.html">DNS post</a> has the full walk and a resolver you can drive.</p>
+</div>
+<div>
+<pre class="term"><span class="pr">$</span> dig +noall +answer shop.example.com
+shop.example.com.   <span class="hot">300</span>  IN  CNAME  shop.example.com.cdn.net.
+shop.example.com.cdn.net. 60 IN A   93.184.216.34
+
+<span class="pr">$</span> dig +trace shop.example.com   <span class="dim"># see every hop</span></pre>
+<div class="callout"><span class="label">Typical cost</span><p>0 ms from cache. 20–50 ms from a warm resolver. 100–300 ms for a cold, multi-step walk. That's why <code>&lt;link rel="dns-prefetch"&gt;</code> and long TTLs help.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="connect"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Step 3</p>
+<h2 id="handshakes" data-toc="TCP and TLS handshakes">TCP and TLS handshakes</h2>
+<div class="cols">
+<div class="prose">
+<p>With the IP address, the browser opens a <b>TCP</b> connection to the server: a three-way handshake of SYN, SYN-ACK, ACK. That is one round trip before any data. Bob's URL is plain <code>http://</code>, so in the post that is the whole of step 3.</p>
+<p>Most sites today use HTTPS, which adds a TLS handshake after TCP.</p>
+<p><b>TLS</b> then agrees keys and verifies the server's certificate for the host name (sent in the clear as SNI). TLS 1.3 needs one round trip; TLS 1.2 needed two. Resumed sessions can send data with the first packet (0-RTT).</p>
+<p><b>HTTP/3</b> runs over QUIC on UDP, which combines the transport and TLS handshakes into one round trip.</p>
+</div>
+<table class="stack"><thead><tr><th>Setup</th><th>Round trips before request</th><th>At 80 ms RTT</th></tr></thead><tbody>
+<tr><td>HTTP/1.1 + TLS 1.2</td><td>1 (TCP) + 2 (TLS)</td><td>240 ms</td></tr>
+<tr><td>HTTP/2 + TLS 1.3</td><td>1 + 1</td><td>160 ms</td></tr>
+<tr><td>HTTP/3 (QUIC)</td><td>1</td><td>80 ms</td></tr>
+<tr><td>Resumed, 0-RTT</td><td>0</td><td>0 ms</td></tr>
+<tr><td>Reused keep-alive connection</td><td>0</td><td>0 ms</td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="sec soft" id="http"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Steps 4 and 5</p>
+<h2 id="request-response" data-toc="Request and response">Request and response</h2>
+<div class="cols">
+<div><span class="label">Step 4: the request in the post</span>
+<pre class="code"><span class="k">GET</span> /phone HTTP/1.1
+Host: example.com</pre>
+<span class="label">A request from a current browser over HTTPS</span>
+<pre class="code"><span class="k">GET</span> /product/electric/cars?color=red&amp;page=2 HTTP/2
+host: shop.example.com
+accept: text/html
+accept-encoding: br, gzip
+accept-language: en-GB
+cookie: session=7f3a…
+if-none-match: <span class="s">"v42"</span></pre>
+<p>The post shows a single web server. Behind the IP of a larger site there's usually a load balancer that terminates TLS, then a web server, an application server, and caches and databases. The <a href="payment-system.html">payment system post</a> shows that side in depth.</p>
+</div>
+<div><span class="label">Step 5: the response in the post</span>
+<pre class="code">HTTP/1.1 <span class="hot">200 OK</span>
+Date: Sun, 30 Jan 2022 00:01:01 GMT
+Server: Apache
+Content-Type: text/html; charset=utf-8
+
+&lt;!DOCTYPE html&gt;
+&lt;html lang="en"&gt;
+Hello world
+&lt;/html&gt;</pre>
+<span class="label">A response from a current site</span>
+<pre class="code">HTTP/2 <span class="hot">200</span>
+content-type: text/html; charset=utf-8
+content-encoding: br
+cache-control: private, max-age=0, must-revalidate
+etag: <span class="s">"v43"</span>
+set-cookie: cart=3; Secure; HttpOnly; SameSite=Lax
+link: &lt;/app.css&gt;; rel=preload; as=style
+
+&lt;!doctype html&gt;&lt;html&gt;…</pre>
+<table class="stack"><thead><tr><th>Status</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>301 / 308</td><td>Moved permanently; follow <code>location</code> (costs another round trip)</td></tr>
+<tr><td>304</td><td>Not modified; use your cached copy</td></tr>
+<tr><td>404 / 410</td><td>Not found / gone</td></tr>
+<tr><td>503</td><td>Overloaded or in maintenance; retry later</td></tr>
+</tbody></table>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="render"><div class="in cols">
+<div>
+<p class="eyebrow"><span class="tri"></span>Step 6</p>
+<h2 id="rendering" data-toc="Rendering the page">Rendering the page</h2>
+<ol class="steps">
+<li><p><b>Parse HTML into the DOM,</b> streaming, as bytes arrive. Discover CSS, JS, fonts and images, and fetch them in parallel.</p></li>
+<li><p><b>Parse CSS into the CSSOM.</b> CSS blocks rendering: the page isn't painted until it's loaded.</p></li>
+<li><p><b>Run JavaScript.</b> A plain <code>&lt;script&gt;</code> blocks parsing; <code>defer</code> and <code>async</code> don't.</p></li>
+<li><p><b>Build the render tree</b> from DOM and CSSOM: only visible elements, with computed styles.</p></li>
+<li><p><b>Layout:</b> compute every box's position and size.</p></li>
+<li><p><b>Paint and composite:</b> draw layers, and let the GPU combine them.</p></li>
+</ol>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Make it faster</p>
+<h3 style="margin-top:0">Remove round trips first</h3>
+<ul>
+<li>Serve static assets from a <a href="cdn.html">CDN</a> close to users.</li>
+<li>HTTP/2 or HTTP/3, so many requests share one connection.</li>
+<li><code>&lt;link rel="preconnect"&gt;</code> to third-party origins you'll need.</li>
+<li>Cache headers: hashed filenames with <code>max-age=31536000, immutable</code>.</li>
+<li>Compress with Brotli; inline the critical CSS; <code>defer</code> scripts.</li>
+<li>Avoid redirect chains: each costs a full round trip, sometimes a new connection.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec soft" id="waterfall"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="waterfall-sim" data-toc="Page-load waterfall">Page-load waterfall</h2>
+<p class="lead">A simplified model of a page with an HTML document, one stylesheet, one script, a font and eight images. Change the network and the protocol choices and watch the bars move. Times are estimates, but the relative effects are realistic.</p>
+<div class="sim wf">
+<div class="sim-h"><span class="label">Waterfall</span><span class="label" id="w-h"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng" for="w-rtt">Round-trip time <b id="w-rttv"></b><input type="range" id="w-rtt" min="10" max="300" step="10" value="80"></label>
+<label class="rng" for="w-bw">Bandwidth <b id="w-bwv"></b><input type="range" id="w-bw" min="1" max="100" value="20"></label>
+<label class="rng" for="w-srv">Server think time <b id="w-srvv"></b><input type="range" id="w-srv" min="10" max="800" step="10" value="120"></label>
+</div>
+<div class="ctl"><label class="chk"><input type="checkbox" id="w-dns"> DNS cached</label><label class="chk"><input type="checkbox" id="w-tls" checked> TLS 1.3 (not 1.2)</label><label class="chk"><input type="checkbox" id="w-h2" checked> HTTP/2 (not HTTP/1.1)</label><label class="chk"><input type="checkbox" id="w-cdn"> Assets on a nearby CDN</label></div>
+<div id="w-svg"></div>
+<div class="kv" id="w-kv"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Bob's request again, this time to a shop hosted on each cloud. The site's DNS, CDN, load balancer, web servers and database are all managed services. The post's six steps still happen in the same order; the cloud decides who answers each one.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>http:// becomes https://.</b> Bob typed <code>http://</code>. CloudFront (viewer protocol policy) and Front Door (route setting) answer the first request with a redirect to HTTPS, and an HSTS header makes the browser skip plain HTTP next time.</li>
+<li><b>Alias records.</b> Route 53 alias records and Azure DNS alias records can point the bare domain <code>example.com</code> at the CDN, which a plain CNAME can't do at the zone apex.</li>
+<li><b>What gets cached.</b> The HTML for <code>/product/electric/phone</code> usually comes from the origin, or is cached for seconds. CSS, JS and images are cached at the edge for a year with hashed file names.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Follow the six steps, say where the time goes, and offer to go deeper on whichever part they pick.</p></div>
+<ol class="steps">
+<li><p>Parse the URL; check HSTS; maybe autocomplete.</p></li>
+<li><p>DNS through caches, then recursive resolution.</p></li>
+<li><p>TCP handshake, TLS handshake (certificate, SNI, ALPN picks HTTP/2).</p></li>
+<li><p>HTTP request; load balancer → web → app → data.</p></li>
+<li><p>Response with status, headers, compressed body.</p></li>
+<li><p>Critical rendering path: DOM, CSSOM, JS, layout, paint.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Is the <code>#reviews</code> part of the URL sent to the server?</summary><div><p>No. The fragment is handled entirely by the browser (scrolling to an element, or client-side routing). It never appears in the HTTP request.</p></div></details>
+<details class="qa"><summary>With HTTPS, can someone on the network see which site you're visiting?</summary><div><p>Usually the host name, yes: through DNS queries (unless DNS over HTTPS is used) and the SNI field in the TLS handshake (unless Encrypted Client Hello is used). They can't see the path, query, headers or body.</p></div></details>
+<details class="qa"><summary>Why does CSS block rendering but images don't?</summary><div><p>Without the CSS, the browser would paint unstyled content and then repaint it, a jarring flash. Images only fill boxes whose sizes can be reserved, so the page can render around them.</p></div></details>
+<details class="qa"><summary>RTT is 150 ms. How long before the first byte of HTML, with a cold DNS cache and TLS 1.2 over HTTP/1.1?</summary><div><p>Roughly DNS (~150 ms or more) + TCP (150) + TLS 1.2 (300) + request (150) + server time. About 750 ms plus server time before anything arrives.</p></div></details>
+<details class="qa"><summary>What does HTTP/2 change compared with HTTP/1.1 for a page with 50 assets?</summary><div><p>HTTP/1.1 sends one request at a time per connection, so browsers open about six connections and queue the rest. HTTP/2 multiplexes all requests over a single connection, avoiding extra handshakes and queuing.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/what-happens-when-you-type-a-url">“What happens when you type a URL into your browser?”</a> (Feb 8, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:520,minw:840,label:'What happens when you type a URL',
+nodes:{user:{x:50,y:250,k:'user',t:'Bob'},browser:{x:200,y:250,w:150,k:'app',t:'Browser'},caches:{x:200,y:85,w:170,t:'DNS caches',s:'browser · OS · LAN · ISP'},
+res:{x:450,y:85,w:170,k:'svc',t:'Recursive resolver',s:'ISP · 1.1.1.1'},hier:{x:770,y:85,w:240,k:'ext',t:'Root → TLD → authoritative'},
+lb:{x:450,y:250,w:170,k:'svc',t:'Load balancer',s:'terminates TLS'},web:{x:690,y:250,w:150,t:'Web / app server'},db:{x:890,y:250,w:120,k:'db',t:'Database'},
+render:{x:200,y:430,w:190,k:'dark',t:'Rendering engine',s:'DOM · CSSOM · paint'},cdn:{x:450,y:430,w:170,k:'ext',t:'CDN',s:'CSS · JS · images'}},
+edges:{u:{a:'user',b:'browser'},d1:{a:'browser',b:'caches',t:'lookup',lx:-30},d2:{a:'caches',b:'res',t:'miss'},d3:{a:'res',b:'hier',t:'iterate'},
+t1:{a:'browser',b:'lb',o:-10,t:'TCP',ly:-12},h1:{a:'browser',b:'lb',o:10,t:'GET /phone',ly:14},h2:{a:'lb',b:'web'},h3:{a:'web',b:'db',t:'query'},
+r1:{a:'browser',b:'render',t:'HTML bytes',lx:-40},r2:{a:'render',b:'cdn',t:'assets'}},
+steps:[{e:['u'],t:'1. Bob enters a URL',d:'<code>http://example.com/product/electric/phone</code>. The browser splits it into scheme (<code>http</code>), domain (<code>example.com</code>), path (<code>product/electric</code>) and resource (<code>phone</code>).',p:'URL'},
+{e:['d1'],t:'2. Look up the IP in cache',d:'Browser cache, then the operating system, then the local network, then the ISP. A hit ends the lookup.',p:'example.com?'},
+{e:['d2','d3'],t:'2.1 Recursive DNS lookup',d:'If no cache has it, the DNS resolver asks the DNS servers in turn: a root server, the <code>.com</code> TLD servers, then the domain\'s authoritative servers.',p:'query'},
+{e:['-d3','-d2','-d1'],n:['hier','res','caches','browser'],t:'The IP comes back',d:'Every layer caches the answer for its TTL, so the next lookup is fast.',p:'93.184.216.34'},
+{e:['t1'],t:'3. TCP connection',d:'The browser opens a TCP connection to the server: SYN, SYN-ACK, ACK. Over HTTPS a TLS handshake would follow.',p:'SYN'},
+{e:['h1','h2','h3'],t:'4. Send the HTTP request',d:'<code>GET /phone HTTP/1.1</code> with <code>Host: example.com</code>. In the post this goes to one web server; larger sites put a load balancer in front, and the app reads from caches and a database.',p:'GET'},
+{e:['-h3','-h2','-h1'],n:['db','web','lb','browser'],t:'5. The server responds',d:'<code>HTTP/1.1 200 OK</code>, a date, <code>Server: Apache</code>, <code>Content-Type: text/html</code>, and the body: an HTML page that says Hello world.',p:'200 OK'},
+{e:['r1','r2'],t:'6. The browser renders',d:'The parser builds the DOM as bytes arrive, fetches CSS, JS and images in parallel, then lays out and paints.',p:'pixels'}],
+cap:'The post\'s six steps, with 2.1 for the recursive lookup. Each network step costs at least one round trip.'});
+
+/* URL dissector */
+const DEF={'http:':80,'https:':443,'ftp:':21,'ws:':80,'wss:':443};
+function dissect(){const raw=$('#u-in').value.trim();let u;try{u=new URL(raw)}catch(e){$('#u-st').className='st bad';$('#u-st').textContent='Not a valid URL';$('#u-out').textContent=raw;$('#u-tab').innerHTML='';$('#u-wire').textContent='';return}
+  $('#u-st').className='st ok';$('#u-st').textContent='Valid';
+  const port=u.port||DEF[u.protocol]||'',cred=u.username?`${u.username}${u.password?':'+u.password:''}@`:'';
+  $('#u-out').innerHTML=`<span class="u-s">${esc(u.protocol)}//</span>${cred?`<span class="u-o">${esc(cred)}</span>`:''}<span class="u-h">${esc(u.hostname)}</span>${u.port?`<span class="u-o">:${esc(u.port)}</span>`:''}<span class="u-p">${esc(u.pathname)}</span>${u.search?`<span class="u-q">${esc(u.search)}</span>`:''}${u.hash?`<span class="u-f">${esc(u.hash)}</span>`:''}`;
+  const rows=[['Scheme',u.protocol.replace(':',''),'Protocol and default port'+(u.protocol==='http:'?' (unencrypted!)':'')],['Host',u.hostname,'DNS lookup, TLS SNI, Host header'],['Port',port+(u.port?'':' (default)'),'TCP connection']];
+  if(u.username)rows.push(['Credentials',cred.slice(0,-1),'Basic auth; browsers warn, avoid']);
+  rows.push(['Path',u.pathname,'Which resource; normalized: dot segments removed']);
+  [...u.searchParams].forEach(([k,v])=>rows.push(['Query · '+k,v,'Parameters for the server (decoded)']));
+  if(u.hash)rows.push(['Fragment',u.hash,'Browser only; never sent']);
+  $('#u-tab').innerHTML=rows.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td></tr>`).join('');
+  const tls=u.protocol==='https:'||u.protocol==='wss:';
+  $('#u-wire').innerHTML=`<span class="dim"># 1. DNS</span>\nA? ${esc(u.hostname)}\n<span class="dim"># 2. TCP</span>\nconnect ${esc(u.hostname)}:${port}\n`+(tls?`<span class="dim"># 3. TLS ClientHello</span>\nSNI=${esc(u.hostname)}  ALPN=h2,http/1.1\n`:`<span class="hot"># no TLS: everything below is readable on the network</span>\n`)+`<span class="dim"># ${tls?4:3}. HTTP</span>\nGET ${esc(u.pathname+u.search)} HTTP/1.1\nHost: ${esc(u.host)}${u.username?'\nAuthorization: Basic …':''}`+(u.hash?`\n<span class="dim"># ${esc(u.hash)} stays in the browser</span>`:'')}
+$('#u-in').addEventListener('input',dissect);
+$$('[data-u]').forEach(b=>b.addEventListener('click',()=>{$('#u-in').value=b.dataset.u;dissect()}));dissect();
+
+/* waterfall */
+const g=id=>$('#'+id);
+function wf(){const rtt=+g('w-rtt').value,bw=+g('w-bw').value,srv=+g('w-srv').value,dnsC=g('w-dns').checked,t13=g('w-tls').checked,h2=g('w-h2').checked,cdn=g('w-cdn').checked;
+  g('w-rttv').textContent=rtt+' ms';g('w-bwv').textContent=bw+' Mbit/s';g('w-srvv').textContent=srv+' ms';
+  const xfer=kb=>kb*8/(bw*1000)*1000; // ms
+  const rows=[];let t=0;
+  const dns=dnsC?0:Math.round(rtt*.4+60);rows.push(['DNS',t,dns,'s']);t+=dns;
+  rows.push(['TCP',t,rtt,'']);t+=rtt;const tls=(t13?1:2)*rtt;rows.push(['TLS',t,tls,'']);t+=tls;
+  const htmlKB=30,ttfb=t+rtt+srv;rows.push(['index.html',t,rtt+srv+xfer(htmlKB),'g',ttfb]);const htmlEnd=t+rtt+srv+xfer(htmlKB);
+  const A=[['app.css',40,1],['app.js',200,1],['font.woff2',50,0],...Array.from({length:8},(_,i)=>[`img-${i+1}.jpg`,80,0])];
+  const aRtt=cdn?Math.min(rtt,20):rtt,start=ttfb+xfer(htmlKB)*.3;let setup=0;
+  if(cdn){setup=(dnsC?0:Math.round(aRtt*.4+60))+aRtt+(t13?1:2)*aRtt;rows.push(['CDN connect',start,setup,'s'])}
+  const s0=start+setup;let ends=[];
+  if(h2){let cum=0;A.forEach(([n,kb])=>{cum+=kb;const e=s0+aRtt+xfer(cum);rows.push([n,s0,e-s0,n.endsWith('.css')||n.endsWith('.js')?'y':'']);ends.push([n,e])})}
+  else{const lanes=[],conn=aRtt+(t13?1:2)*aRtt;A.forEach(([n,kb])=>{let li,st;if(lanes.length<6){li=lanes.length;st=s0+(li>0?conn:0);lanes.push(0)}else{li=lanes.indexOf(Math.min(...lanes));st=lanes[li]}
+    const e=st+aRtt+xfer(kb)*lanes.length;lanes[li]=e;rows.push([n,st,e-st,n.endsWith('.css')||n.endsWith('.js')?'y':'']);ends.push([n,e])})}
+  const blk=Math.max(htmlEnd,...ends.filter(([n])=>n.endsWith('.css')||n.endsWith('.js')).map(x=>x[1]));const dcl=blk+40,load=Math.max(dcl,...ends.map(x=>x[1]))+20;
+  const W=760,lab=110,rowH=20,H=rows.length*rowH+46,X=v=>lab+v/load*(W-lab-20);
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Page load waterfall">`;
+  const step=load>3000?1000:load>1200?500:load>500?200:100;for(let v=0;v<=load;v+=step)s+=`<line x1="${X(v)}" x2="${X(v)}" y1="6" y2="${H-26}" stroke="rgba(15,15,15,.08)"/><text x="${X(v)}" y="${H-12}" text-anchor="middle" font-family="Geist Mono, monospace" font-size="10" fill="rgba(15,15,15,.55)">${v} ms</text>`;
+  const col={s:'#C9CCFF','':'#1018EB',g:'#12a51f',y:'#F5A623'};
+  rows.forEach(([n,a,d,c,tt],i)=>{const y=8+i*rowH;s+=`<text x="${lab-8}" y="${y+12}" text-anchor="end" font-family="Geist Mono, monospace" font-size="11" fill="#0F0F0F">${n}</text><rect x="${X(a)}" y="${y+2}" width="${Math.max(2,X(a+d)-X(a))}" height="13" fill="${col[c]}"/>`;if(tt)s+=`<line x1="${X(tt)}" x2="${X(tt)}" y1="${y}" y2="${y+18}" stroke="#0F0F0F" stroke-width="1.5"/>`});
+  [[dcl,'DOMContentLoaded','#1018EB'],[load,'load','#E5242B']].forEach(([v,l,c])=>{s+=`<line x1="${X(v)}" x2="${X(v)}" y1="4" y2="${H-26}" stroke="${c}" stroke-dasharray="4 3"/>`});
+  s+='</svg>';g('w-svg').innerHTML=s;
+  g('w-kv').innerHTML=[[Math.round(ttfb)+' ms','Time to first byte'],[Math.round(dcl)+' ms','DOMContentLoaded (blue)'],[Math.round(load)+' ms','Load (red)'],[Math.round((dns+rtt+tls)/ttfb*100)+'%','Of TTFB spent connecting']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  g('w-h').textContent=`${h2?'HTTP/2':'HTTP/1.1 · 6 connections'} · ${t13?'TLS 1.3':'TLS 1.2'}`}
+['w-rtt','w-bw','w-srv','w-dns','w-tls','w-h2','w-cdn'].forEach(i=>g(i).addEventListener('input',wf));wf();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:540,minw:900,label:{aws:'Serving example.com on AWS',az:'Serving example.com on Azure'},
+nodes:{bob:{x:60,y:270,k:'user',any:['Bob','browser']},
+res:{x:260,y:90,w:170,k:'ext',any:['ISP resolver','caches · recursive','ISP DNS resolver']},
+dns:{x:540,y:90,w:190,k:'svc',aws:['Route 53','authoritative · alias','Amazon Route 53 hosted zone'],az:['Azure DNS','authoritative · alias','Azure DNS zone'],r:'Authoritative DNS',n:'Answers for example.com with the CDN\'s addresses.'},
+cdn:{x:300,y:270,w:190,k:'svc',aws:['CloudFront','TLS · edge cache','Amazon CloudFront with an ACM certificate'],az:['Front Door','TLS · edge cache','Azure Front Door with a managed certificate'],r:'CDN and TLS',n:'Nearest edge; redirects http to https.'},
+lb:{x:560,y:270,w:160,k:'svc',aws:['ALB','origin','Application Load Balancer'],az:['App Service','front ends','Azure App Service built-in load balancing'],r:'Load balancer',n:'Spreads requests over web servers.'},
+web:{x:800,y:270,w:160,k:'svc',aws:['ECS Fargate','web server','Amazon ECS on AWS Fargate'],az:['App Service','web app','Azure App Service web app'],r:'Web server',n:'Renders /product/electric/phone.'},
+db:{x:1010,y:270,w:150,k:'db',aws:['RDS','products','Amazon RDS for PostgreSQL'],az:['Azure SQL','products','Azure SQL Database'],r:'Database',n:'Product data.'},
+st:{x:300,y:450,w:190,k:'db',aws:['S3','CSS · JS · images','Amazon S3 bucket (origin access control)'],az:['Blob Storage','CSS · JS · images','Azure Blob Storage (private, via Front Door)'],r:'Static assets',n:'Served through the CDN only.'}},
+edges:{e1:{a:'bob',b:'res',t:'example.com?',lx:-50},e2:{a:'res',b:'dns',t:'recursive',ly:-12},e3:{a:'bob',b:'cdn',o:-8,t:'TCP',ly:-12},e4:{a:'cdn',b:'lb',t:'GET',ly:-12},e5:{a:'lb',b:'web',ly:-12},e6:{a:'web',b:'db',t:'query',ly:-12},e7:{a:'cdn',b:'bob',o:-8,t:'200 OK',ly:14},e8:{a:'cdn',b:'st',t:'cache miss',lx:44}},
+steps:[{e:[],n:['bob'],t:'1. Bob enters the URL',d:'<code>http://example.com/product/electric/phone</code>: scheme, domain, path, resource.'},
+{e:['e1','e2'],t:'2. Find the IP',d:'Bob\'s browser, OS and router have no entry, so {res} looks it up recursively. The answer comes from {dns}: an alias that returns the addresses of {cdn}.',p:'A record'},
+{e:['e3','e7'],t:'3. Connect, then redirect',d:'Bob\'s browser opens TCP to the nearest edge. Because the URL is plain http, the edge answers <code>301</code> to <code>https://</code>, and the browser connects again with TCP and TLS.',p:'301'},
+{e:['e3','e4','e5'],t:'4. The request goes to the origin',d:'<code>GET /product/electric/phone</code> arrives at {cdn}. Product pages aren\'t cached at the edge, so it goes on to {lb} and a {web} task.',p:'GET'},
+{e:['e6','-e5','-e4','e7'],t:'5. The response',d:'The web server reads the phone\'s details from {db}, builds the HTML and returns <code>200 OK</code> through the edge to Bob.',p:'200 OK'},
+{e:['e8','e7'],t:'6. Render',d:'While parsing the HTML, the browser asks the same edge for CSS, JS and images. Most are cached; a miss is fetched once from {st}.',p:'assets'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

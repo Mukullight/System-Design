@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Designing for a Black Friday flash sale</title>
+<meta name="description" content="Millions of buyers, ten thousand items, a few seconds: CDN, gateway filtering, isolated services, in-memory inventory, queues and preventing oversell, with race and rate-limit simulators.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="flash-sale">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Commerce and trading</span><span>/</span><span>10</span></nav>
+<h1>Designing for a Black Friday flash sale</h1>
+<p class="lead">A flash sale needs very high concurrency, high availability and quick responses, and the design has to cover everything from the web page down to the database. The original post gives six principles and one diagram that follows a request from the browser to the cache. This page goes through both, using one example: 10,000 discounted items go on sale at 00:00 and ten million people are waiting.</p>
+<div class="meta"><span class="chip">20 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Oversell race and rate-limit simulators</span><a class="chip" href="https://blog.bytebytego.com/p/black-friday-flash-sale">Original post · Nov 25, 2021</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="hard"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The problem</p>
+<h2 id="why-hard" data-toc="Why it's hard">Why it's hard</h2>
+<p>Normal traffic rises and falls over hours, so autoscaling keeps up. A flash sale goes from quiet to peak in about a second, and most of that peak comes from people who will get nothing. The post names three requirements:</p>
+<ul>
+<li><b>High concurrency.</b> Millions of requests arrive in the first few seconds.</li>
+<li><b>High availability.</b> The sale must stay up, and so must the rest of the shop, including payments for normal orders.</li>
+<li><b>Quick response.</b> Everyone gets an answer within a second or two, even when the answer is "sold out".</li>
+</ul>
+<p>Two more follow from the principles below. The shop must not sell more than 10,000 items, and bots should not win every item.</p>
+</div>
+<div class="stats" style="margin-top:0">
+<div class="stat"><b>10M</b><span>Buyers waiting</span></div>
+<div class="stat"><b>10k</b><span>Items in stock</span></div>
+<div class="stat"><b>~1 s</b><span>Time to the first peak</span></div>
+<div class="stat"><b>0</b><span>Items oversold</span></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="principles"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Design principles</p>
+<h2 id="six-principles" data-toc="Six design principles">Six design principles</h2>
+<p class="lead">The six principles from the post, in its order. Under each one, what it means for the 10,000-item sale.</p>
+<div class="cols3">
+<div class="card"><span class="label">01</span><h4>Less is more</h4><p>Fewer elements on the web page, fewer database queries, fewer web requests, fewer system dependencies. Here the product page is static, the buy click is one request, and each buyer costs one cache call.</p></div>
+<div class="card"><span class="label">02</span><h4>Short critical path</h4><p>Fewer hops between services, or merge services. The buy request goes gateway, sale service, cache, and back. Writing the order happens later, off this path.</p></div>
+<div class="card"><span class="label">03</span><h4>Async</h4><p>Use message queues to handle high TPS. A successful reservation becomes a message, and the order service reads the queue at a pace the database can take.</p></div>
+<div class="card"><span class="label">04</span><h4>Isolation</h4><p>Put static and dynamic content in different places, and give rarely sold items their own processes and databases. The page lives on the CDN; the sale has its own service, cache and queue.</p></div>
+<div class="card"><span class="label">05</span><h4>Overselling is bad</h4><p>When the inventory is decreased matters. The diagram's answer: lock a unit when the order is placed, and decrease the inventory only after payment succeeds. A lock that is never paid for runs out.</p></div>
+<div class="card"><span class="label">06</span><h4>User experience</h4><p>Don't tell users their order went through and then tell them there are no items. "You got it" is shown only after a unit is locked for that buyer.</p></div>
+</div>
+<h3>What the diagram adds</h3>
+<p>The post's diagram runs from users and the browser, through a firewall and CDN, then NGINX and risk control, to the service and its cache, with the database behind. Each layer has a note box:</p>
+<table class="stack"><thead><tr><th>Layer</th><th>Note in the diagram</th><th>In this design</th></tr></thead>
+<tbody>
+<tr><td><b>Frontend</b></td><td>Fewer page elements, less JavaScript to load, static content on the CDN; a check before placing an order to stop bots</td><td>Static page and countdown on the CDN; a challenge such as a CAPTCHA before the buy request</td></tr>
+<tr><td><b>Rate limit</b></td><td>Anti-DDoS, ban suspicious IPs, rate limit each IP</td><td>Firewall at the edge, token buckets per IP and per account at NGINX, risk checks</td></tr>
+<tr><td><b>Data storage</b></td><td>A separate cache for Black Friday; inventory kept in the cache; the database updated separately in batches</td><td>Stock counter in Redis; the order service writes orders to the database in batches from the queue</td></tr>
+<tr><td><b>Over-sale prevention</b></td><td>Lock the inventory when the order is placed; decrease it after payment succeeds</td><td>A locked count in Redis and the database; the stock row changes for good on payment</td></tr>
+<tr><td><b>Backend services</b></td><td>A separate instance for Black Friday, a message queue for async work, less RPC and fewer dependencies, no single point of failure</td><td>Own cluster, queue between sale and orders, replicas for the cache and database</td></tr>
+</tbody></table>
+<p>Three ideas on this page are not in the post: a buy URL that only appears at 00:00, switching off extras such as reviews and recommendations during the peak, and a load test with production-like traffic before the day.</p>
+</div></section>
+
+<section class="sec" id="funnel"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Worked example</p>
+<h2 id="capacity" data-toc="Capacity funnel">Capacity funnel</h2>
+<p class="lead">Drag the sliders: how many requests reach each layer, and what each layer must handle per second. Assumes the peak arrives within the first two seconds.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Requests surviving each layer</span><span class="label" id="fn-h"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng" for="fn-u">Buyers clicking at T0 <b id="fn-uv"></b><input type="range" id="fn-u" min="100000" max="20000000" step="100000" value="10000000"></label>
+<label class="rng" for="fn-s">Items in stock <b id="fn-sv"></b><input type="range" id="fn-s" min="1000" max="100000" step="1000" value="10000"></label>
+<label class="rng" for="fn-a">Gateway admits (× stock) <b id="fn-av"></b><input type="range" id="fn-a" min="1" max="20" step="1" value="5"></label>
+</div>
+<div class="bars" id="fn-bars"></div>
+<p class="muted" id="fn-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="oversell"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="race" data-toc="Oversell race lab">Oversell race lab</h2>
+<p class="lead">Forty buyers race for ten items. Pick how stock is decremented and run it. Each square is a buyer: green got an item, red got an "order confirmed" that can't be fulfilled, grey was told sold out.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Stock: 10 · Buyers: 40</span><span id="r-st" class="st wait">Ready</span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Strategy">
+<button class="tb" data-m="naive" aria-pressed="true" type="button">Read, then write</button>
+<button class="tb" data-m="cond" aria-pressed="false" type="button">Conditional UPDATE</button>
+<button class="tb" data-m="redis" aria-pressed="false" type="button">Redis atomic DECR</button>
+<span class="gap"></span><button class="tb pri" id="r-run" type="button">Run the race</button></div>
+<pre class="code" id="r-code" style="margin:0 0 14px"></pre>
+<div class="grid-cells" id="r-grid" style="grid-template-columns:repeat(10,minmax(0,1fr))"></div>
+<div class="kv" id="r-kv"></div>
+</div>
+</div>
+<div class="cols">
+<div><h3>Why "read, then write" breaks</h3><p>Two buyers read <code>stock = 1</code> at nearly the same moment. Both see an item left, both write <code>stock = 0</code>, both get a confirmation. That's a <b>lost update</b>. Adding more servers makes it worse, because more requests overlap.</p></div>
+<div><h3>Why not just lock the row?</h3><p><code>UPDATE … WHERE stock &gt; 0</code> is correct, but every buyer waits for the same row lock. At a few milliseconds per transaction, one row handles a few hundred buyers per second. That's why inventory moves to Redis and the database sees only winners.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="code"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Code</p>
+<h2 id="inventory-code" data-toc="Inventory code">Inventory code</h2>
+<div class="cols">
+<div>
+<span class="label">1 · Redis: reserve atomically (Lua runs as one step)</span>
+<pre class="code"><span class="c">-- KEYS[1]=stock:sku42  KEYS[2]=buyers:sku42  ARGV[1]=user_id</span>
+<span class="k">if</span> redis.call(<span class="s">'SISMEMBER'</span>, KEYS[2], ARGV[1]) == 1 <span class="k">then</span>
+  <span class="k">return</span> -2                 <span class="c">-- one per customer</span>
+<span class="k">end</span>
+<span class="k">local</span> left = tonumber(redis.call(<span class="s">'GET'</span>, KEYS[1]))
+<span class="k">if</span> left &lt;= 0 <span class="k">then return</span> -1 <span class="k">end</span>  <span class="c">-- sold out</span>
+redis.call(<span class="s">'DECR'</span>, KEYS[1])
+redis.call(<span class="s">'SADD'</span>, KEYS[2], ARGV[1])
+<span class="k">return</span> left - 1</pre>
+<span class="label">2 · Queue the winner</span>
+<pre class="code">publish(<span class="s">"flash-orders"</span>, {
+  user, sku, reservation_id,      <span class="c"># idempotency key</span>
+  expires_at: now() + <span class="s">10m</span>
+})</pre>
+</div>
+<div>
+<span class="label">3 · Database: lock on order, decrease after payment</span>
+<pre class="code"><span class="k">BEGIN</span>;
+<span class="k">UPDATE</span> inventory
+   <span class="k">SET</span> available = available - 1, locked = locked + 1
+ <span class="k">WHERE</span> sku = <span class="s">'sku42'</span> <span class="k">AND</span> available &gt; 0;   <span class="c">-- 0 rows → sold out</span>
+<span class="k">INSERT INTO</span> orders (id, user_id, sku, status)
+<span class="k">VALUES</span> (:reservation_id, :user, <span class="s">'sku42'</span>, <span class="s">'awaiting_payment'</span>)
+<span class="k">ON CONFLICT</span> (id) <span class="k">DO NOTHING</span>;          <span class="c">-- queue redelivery is safe</span>
+<span class="k">COMMIT</span>;
+
+<span class="c">-- payment succeeded: decrease the inventory for good</span>
+<span class="k">UPDATE</span> inventory <span class="k">SET</span> locked = locked - 1, sold = sold + 1 <span class="k">WHERE</span> sku = <span class="s">'sku42'</span>;</pre>
+<div class="callout"><span class="label">Unpaid orders</span><p>A scheduler cancels orders still unpaid at <code>expires_at</code>. It moves the unit from <code>locked</code> back to <code>available</code> in the database and adds it back in Redis, so the item reappears for buyers still on the page.</p></div>
+<div class="callout warn"><span class="label">Hot key</span><p>One Redis key for one SKU lives on one shard. At very high rates, split stock into N sub-keys (<code>stock:sku42:0..7</code>) and pick one at random.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="limit"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="token-bucket" data-toc="Token-bucket rate limiter">Token-bucket rate limiter</h2>
+<div class="cols">
+<div class="prose">
+<p>The gateway (NGINX or an API gateway) keeps a bucket of tokens per key: per IP, per user, or global. Tokens refill at a fixed rate up to a capacity. Each request takes one token; with no tokens left, the request gets <code>429 Too Many Requests</code> immediately.</p>
+<p>Capacity allows short bursts. The refill rate sets the sustained limit. Try a burst and watch the bucket drain, then refill.</p>
+<pre class="code"><span class="c"># nginx: 10 req/s per IP, bursts of 20 served immediately</span>
+limit_req_zone $binary_remote_addr zone=flash:10m rate=10r/s;
+location /flash/buy {
+  limit_req zone=flash burst=20 nodelay;
+  limit_req_status 429;
+}</pre>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">Token bucket</span><span id="tb-st" class="st wait">Paused</span></div>
+<div class="sim-b">
+<label class="rng" for="tb-cap">Capacity (burst) <b id="tb-capv"></b><input type="range" id="tb-cap" min="1" max="50" value="20"></label>
+<label class="rng" for="tb-ref">Refill rate (tokens/s) <b id="tb-refv"></b><input type="range" id="tb-ref" min="1" max="50" value="10"></label>
+<label class="rng" for="tb-in">Incoming rate (req/s) <b id="tb-inv"></b><input type="range" id="tb-in" min="0" max="80" value="8"></label>
+<div class="ctl"><button class="tb pri" id="tb-go" type="button">Start</button><button class="tb" id="tb-burst" type="button">Burst of 40</button></div>
+<div class="bars"><div class="row"><span>Tokens</span><span class="tr"><span class="fill" id="tb-fill"></span></span><span class="v" id="tb-lvl"></span></div></div>
+<div class="grid-cells" id="tb-strip" style="grid-template-columns:repeat(30,minmax(0,1fr));gap:2px"></div>
+<p class="muted" style="font-size:13px;margin-top:6px">Each square is 0.2 s: green all accepted, amber some rejected, red all rejected.</p>
+<div class="kv" id="tb-kv"></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="failures"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Failure modes</p>
+<h2 id="what-breaks" data-toc="What breaks">What breaks</h2>
+<table class="stack"><thead><tr><th>Failure</th><th>Symptom</th><th>Fix</th></tr></thead><tbody>
+<tr><td>Redis primary dies mid-sale</td><td>Reservations since the last sync are lost; stock count resets</td><td>Replica with AOF; rebuild stock as <code>initial − orders − pending</code>; pause sale briefly</td></tr>
+<tr><td>Queue backlog grows</td><td>Users wait minutes for confirmation</td><td>Return "reserved" immediately; scale consumers; show order status by polling</td></tr>
+<tr><td>Message delivered twice</td><td>Duplicate orders</td><td>Reservation id as order primary key; <code>ON CONFLICT DO NOTHING</code></td></tr>
+<tr><td>Bots grab everything</td><td>Items sold in milliseconds to a few accounts</td><td>Hidden URL token, CAPTCHA, one per account, device fingerprint, pre-registration lottery</td></tr>
+<tr><td>Cache and DB disagree</td><td>Redis says 3 left, DB says 0</td><td>The conditional update in the database is the final guard; reconcile after the sale</td></tr>
+<tr><td>Payment service overwhelmed</td><td>Winners can't pay before expiry</td><td>Extend expiry; payment has its own capacity plan and queue</td></tr>
+</tbody></table>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The same sale on each cloud. At 00:00, 10,000 units of one discounted item go on sale. The walkthrough follows a buyer named Priya from the waiting page to a paid order, and notes what happens to everyone who loses.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Scale before 00:00.</b> Autoscaling is too slow for a one-second peak. Add capacity for the sale service, cache and order workers the day before, and warm connection pools.</li>
+<li><b>Keep the cache on its own.</b> Use a separate cluster for the sale, as the diagram says, so the stock key can't be evicted by normal shop traffic and a hot key can't slow other pages.</li>
+<li><b>Queue choice.</b> A standard queue is enough, because the reservation id makes each order write idempotent. Strict ordering isn't needed.</li>
+<li><b>Payment.</b> The PSP (Stripe, Adyen) is outside both clouds. Agree on the peak rate with them before the sale.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Follow the request from the browser to the database, and give numbers for each layer.</p></div>
+<ol class="steps">
+<li><p>Less on the page, static content on the CDN, a bot check before the order.</p></li>
+<li><p>Firewall, rate limits per IP and risk control at NGINX; admit a small multiple of the stock.</p></li>
+<li><p>A separate service, cache and database for the sale.</p></li>
+<li><p>Inventory in the cache, locked atomically (Lua), one per user.</p></li>
+<li><p>A message queue to the order service; batch writes; a conditional update in the database.</p></li>
+<li><p>Decrease the inventory after payment; unpaid locks expire.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why does the gateway admit only a few times the stock instead of everyone?</summary><div><p>Everyone beyond the first few multiples of stock will get "sold out" anyway. Dropping them at the gateway costs almost nothing; dropping them after a Redis call and a queue message costs far more and protects nothing.</p></div></details>
+<details class="qa"><summary>Redis already decrements atomically. Why keep a conditional update in the database?</summary><div><p>Redis can lose writes on failover, and the queue can redeliver. The database is the source of truth; its conditional update guarantees you never record more sales than stock.</p></div></details>
+<details class="qa"><summary>What's the danger of using GET then DECR as two Redis commands?</summary><div><p>Another client can run between them, the same lost-update race as read-then-write in SQL. Use a single DECR (and check for a negative result) or a Lua script, which Redis runs atomically.</p></div></details>
+<details class="qa"><summary>Why isolate the flash sale onto its own cluster?</summary><div><p>Blast radius. If the sale saturates connections, caches or CPU, everything else in the shop still works, including payments for regular orders.</p></div></details>
+<details class="qa"><summary>A winner never pays. What happens to the item?</summary><div><p>The reservation expires. A job cancels the order and adds the unit back to the database and Redis stock, so another buyer can get it.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/black-friday-flash-sale">“Black Friday flash sale”</a> (Nov 25, 2021) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B,RM=B.rm;
+Flow($('#f-main'),{w:1000,h:540,minw:820,label:'Flash sale architecture',
+regions:[{x:390,y:24,w:595,h:500,t:'Flash sale zone · isolated',fill:1}],
+nodes:{users:{x:60,y:270,k:'user',t:'10M buyers'},cdn:{x:240,y:90,w:170,k:'ext',t:'CDN',s:'page · countdown'},gw:{x:240,y:270,w:170,k:'svc',t:'NGINX',s:'firewall · rate limit'},risk:{x:240,y:440,w:170,t:'Risk control',s:'bots · banned IPs'},
+fs:{x:510,y:270,w:170,k:'svc',t:'Flash sale service'},redis:{x:510,y:110,w:150,k:'db',t:'Isolated cache',s:'stock: 10,000'},mq:{x:740,y:270,w:150,k:'queue',t:'Order queue'},order:{x:740,y:440,w:150,t:'Order service'},db:{x:920,y:440,w:116,k:'db',t:'Orders DB'}},
+edges:{e1:{a:'users',b:'cdn',t:'static'},e2:{a:'users',b:'gw',t:'click buy',ly:-14},e3:{a:'gw',b:'risk',both:1,t:'check'},e4:{a:'gw',b:'fs',t:'~5× stock',ly:-12},e5:{a:'fs',b:'redis',t:'lock 1',lx:-30},e6:{a:'fs',b:'mq',t:'reserved',ly:-12},e7:{a:'mq',b:'order',t:'consume',lx:-36},e8:{a:'order',b:'db',t:'batch',ly:-14},e9:{a:'order',b:'redis',t:'release unpaid',lx:44,ly:-86}},
+steps:[{e:['e1'],t:'1. A light page on the CDN',d:'The product page has few elements and little JavaScript. It and the countdown are static and cached on the CDN, so millions of refreshes never reach the shop. The buy button is disabled until 00:00.',p:'page'},
+{e:['e2'],t:'2. 00:00: everyone clicks',d:'The page shows a quick check before the order, such as a CAPTCHA, to slow down bots. Then millions of buy requests reach NGINX within a couple of seconds.',p:'buy'},
+{e:['e3'],t:'3. Firewall, rate limit, risk control',d:'Anti-DDoS rules, banned suspicious IPs, a rate limit for each IP and account, and risk checks. Rejected requests get an instant "try again" or "sold out".',p:'check'},
+{e:['e4'],t:'4. A trickle reaches the sale service',d:'Only a small multiple of the stock gets through, to a service that runs apart from the rest of the shop.',p:'50k'},
+{e:['e5'],t:'5. Lock a unit in the cache',d:'The inventory lives in a cache used only for the sale. A Lua script checks "one per user" and locks one unit atomically. When none are left, "sold out" is cached and returned at once.',p:'lock'},
+{e:['e6'],t:'6. Queue the order',d:'The locked unit becomes a message on the queue. Only now does the buyer see "You got it, pay within 10 minutes."',p:'order'},
+{e:['e7','e8'],t:'7. Write orders in batches',d:'The order service reads the queue at a pace the database can take and writes orders in batches, locking the unit in the database as well.',p:'batch'},
+{e:['e9'],t:'8. Decrease after payment',d:'When payment succeeds, the inventory is decreased for good. If payment doesn\'t arrive in time, the lock is released and the unit goes back to the cache for someone else.',p:'+1'}],
+cap:'Each layer drops most of what reaches it: CDN, NGINX, cache, then the queue protects the database.'});
+
+/* funnel */
+const g=id=>$('#'+id),fmt=n=>n>=1e6?(n/1e6).toFixed(n%1e6?1:0)+'M':n>=1e3?(n/1e3).toFixed(n%1e3?1:0)+'k':String(n);
+function funnel(){const u=+g('fn-u').value,s=+g('fn-s').value,a=+g('fn-a').value;g('fn-uv').textContent=fmt(u);g('fn-sv').textContent=fmt(s);g('fn-av').textContent=a+'×';
+  const rows=[['Page loads (CDN)',u*5,'s','refreshes near T0'],['Buy clicks (gateway)',u,'','all of them'],['After rate limit',Math.min(u,s*a*3),'','3× the admit cap'],['After risk checks',Math.min(u,s*a),'','admitted'],['Reserved in Redis',Math.min(u,s),'g','= stock'],['Orders in DB',Math.min(u,s),'g','via queue']];
+  const mx=Math.log10(rows[0][1]);
+  g('fn-bars').innerHTML=rows.map(([l,v,c,n])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${Math.max(2,Math.log10(Math.max(v,1))/mx*100)}%"></span></span><span class="v">${fmt(v)}</span></div>`).join('');
+  const per2=v=>fmt(Math.round(v/2))+'/s';
+  g('fn-h').textContent=`${(u/Math.min(u,s)).toFixed(0)} buyers per item`;
+  g('fn-note').innerHTML=`Log scale. Over a 2-second peak the gateway must reject about <b>${per2(u-Math.min(u,s*a))}</b>, Redis sees <b>${per2(Math.min(u,s*a))}</b>, and the database writes only <b>${fmt(Math.min(u,s))}</b> orders, spread over a minute or two by the queue.`}
+['fn-u','fn-s','fn-a'].forEach(i=>g(i).addEventListener('input',funnel));funnel();
+
+/* oversell race */
+const CODE={naive:`<span class="k">SELECT</span> stock <span class="k">FROM</span> inventory <span class="k">WHERE</span> sku=<span class="s">'sku42'</span>;   <span class="c">-- read: 1</span>
+<span class="c">-- … another buyer reads 1 here too …</span>
+<span class="k">UPDATE</span> inventory <span class="k">SET</span> stock = <span class="s">0</span> <span class="k">WHERE</span> sku=<span class="s">'sku42'</span>; <span class="c">-- write read-1</span>`,
+cond:`<span class="k">UPDATE</span> inventory <span class="k">SET</span> stock = stock - 1
+ <span class="k">WHERE</span> sku=<span class="s">'sku42'</span> <span class="k">AND</span> stock &gt; 0;   <span class="c">-- row lock: one buyer at a time</span>`,
+redis:`DECR stock:sku42      <span class="c"># single-threaded, atomic, ~10 µs</span>
+<span class="c"># result &lt; 0 → INCR back, reply "sold out"</span>`};
+let mode='naive';
+$$('[data-m]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.m;$$('[data-m]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));$('#r-code').innerHTML=CODE[mode];reset()}));
+$('#r-code').innerHTML=CODE.naive;
+const grid=$('#r-grid');let rt=[];
+function reset(){rt.forEach(clearTimeout);rt=[];grid.innerHTML=Array.from({length:40},(_,i)=>`<div class="cell">${i+1}</div>`).join('');$('#r-kv').innerHTML='';const s=$('#r-st');s.className='st wait';s.textContent='Ready'}
+reset();
+function race(){
+  const B=Array.from({length:40},(_,i)=>({i,arr:Math.random()*20}));let stock=10,res=[],t=0;
+  if(mode==='naive'){const ev=[];B.forEach(b=>{ev.push({t:b.arr,k:'r',b});ev.push({t:b.arr+3+Math.random()*9,k:'w',b})});ev.sort((x,y)=>x.t-y.t);
+    ev.forEach(e=>{if(e.k==='r')e.b.seen=stock;else{if(e.b.seen>0){stock=e.b.seen-1;res.push({b:e.b,ok:true,t:e.t})}else res.push({b:e.b,ok:false,t:e.t})}t=Math.max(t,e.t)});}
+  else{const svc=mode==='cond'?4:0.01;B.sort((x,y)=>x.arr-y.arr);let clock=0;B.forEach(b=>{clock=Math.max(clock,b.arr)+svc;if(stock>0){stock--;res.push({b,ok:true,t:clock})}else res.push({b,ok:false,t:clock})});t=clock}
+  res.sort((x,y)=>x.t-y.t);let conf=0;const cells=$$('.cell',grid);
+  res.forEach((r,k)=>{rt.push(setTimeout(()=>{if(r.ok){conf++;cells[r.b.i].className='cell '+(conf>10?'bad':'on')}else cells[r.b.i].className='cell tint'},RM?0:k*45))});
+  rt.push(setTimeout(()=>{const ov=Math.max(0,conf-10),s=$('#r-st');s.className='st '+(ov?'bad':'ok');s.textContent=ov?`Oversold by ${ov}`:'Exactly 10 sold';
+    $('#r-kv').innerHTML=[[conf,'Confirmations'],[ov,'Oversold'],[stock,'Stock value at end'],[t.toFixed(t<1?2:0)+' ms','Time to serve all']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')},res.length*45+60));
+}
+$('#r-run').addEventListener('click',()=>{reset();const s=$('#r-st');s.textContent='Running';race()});
+
+/* token bucket */
+let tok=20,timer=null,carry=0,burst=0,hist=[],acc=0,rej=0,ticks=0;
+const strip=$('#tb-strip');strip.innerHTML=Array.from({length:30},()=>'<div class="cell" style="min-height:22px"></div>').join('');
+const lbl=()=>{g('tb-capv').textContent=g('tb-cap').value;g('tb-refv').textContent=g('tb-ref').value+'/s';g('tb-inv').textContent=g('tb-in').value+'/s'};
+['tb-cap','tb-ref','tb-in'].forEach(i=>g(i).addEventListener('input',()=>{lbl();draw()}));lbl();
+function draw(){const cap=+g('tb-cap').value;tok=Math.min(tok,cap);g('tb-fill').style.width=(tok/cap*100)+'%';g('tb-lvl').textContent=tok.toFixed(1);
+  const cs=$$('.cell',strip);hist.slice(-30).forEach((h,k)=>{cs[k].className='cell '+(h.n===0?'':h.r===0?'on':h.a===0?'bad':'tint');cs[k].style.background=h.n&&h.r&&h.a?'#FFE3B3':''});
+  const sec=Math.max(ticks*.2,.2);g('tb-kv').innerHTML=[[(acc/sec).toFixed(1),'Accepted per s'],[(rej/sec).toFixed(1),'Rejected per s'],[acc,'Accepted'],[rej,'Rejected (429)']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+function step(){const cap=+g('tb-cap').value,ref=+g('tb-ref').value,inc=+g('tb-in').value;tok=Math.min(cap,tok+ref*.2);carry+=inc*.2;let n=Math.floor(carry);carry-=n;n+=burst;burst=0;
+  const a=Math.min(n,Math.floor(tok));tok-=a;acc+=a;rej+=n-a;ticks++;hist.push({n,a,r:n-a});if(hist.length>30)hist.shift();draw()}
+g('tb-go').addEventListener('click',()=>{if(timer){clearInterval(timer);timer=null;g('tb-go').textContent='Start';const s=g('tb-st');s.className='st wait';s.textContent='Paused'}else{timer=setInterval(step,200);g('tb-go').textContent='Pause';const s=g('tb-st');s.className='st ok';s.textContent='Running'}});
+g('tb-burst').addEventListener('click',()=>{burst+=40;if(!timer)step()});
+draw();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'Flash sale on AWS',az:'Flash sale on Azure'},
+regions:[{x:430,y:55,w:655,h:485,t:{aws:'Flash sale, isolated account and cluster',az:'Flash sale, isolated subscription and cluster'}}],
+nodes:{user:{x:60,y:260,k:'user',any:['Priya','and 10M others']},
+cdn:{x:240,y:130,w:180,k:'svc',aws:['CloudFront + S3','static page','Amazon CloudFront in front of an S3 bucket'],az:['Front Door + Blob','static page','Azure Front Door in front of Blob Storage static website'],r:'Static content on the CDN',n:'Product page, images, countdown.'},
+waf:{x:240,y:260,w:180,k:'svc',aws:['AWS WAF','rate rules · CAPTCHA','AWS WAF with rate-based rules, Bot Control and the CAPTCHA action, plus AWS Shield'],az:['Front Door WAF','rate limit · challenge','Azure Web Application Firewall on Front Door with rate limiting, bot protection and JavaScript challenge, plus Azure DDoS Protection'],r:'Firewall, anti-DDoS, bot check, rate limit per IP',n:'Blocks most requests before they reach the shop.'},
+gw:{x:240,y:420,w:180,k:'svc',aws:['API Gateway','usage plan · throttle','Amazon API Gateway with throttling'],az:['API Management','rate-limit-by-key','Azure API Management with rate-limit-by-key and quota policies'],r:'Rate limit per account (the NGINX box)',n:'Caps each account and the total admitted.'},
+fs:{x:560,y:260,w:170,k:'svc',aws:['ECS on Fargate','sale service','Amazon ECS on AWS Fargate'],az:['AKS','sale node pool','Azure Kubernetes Service, separate node pool'],r:'Isolated sale service',n:'Separate from the main shop.'},
+cache:{x:560,y:130,w:170,k:'db',aws:['ElastiCache','Valkey · Lua','Amazon ElastiCache for Valkey'],az:['Managed Redis','Lua script','Azure Managed Redis'],r:'Isolated cache with the inventory',n:'Lua script locks one unit per buyer.'},
+q:{x:780,y:260,w:150,k:'queue',aws:['SQS','order queue','Amazon SQS'],az:['Service Bus','order queue','Azure Service Bus queue'],r:'Message queue (async)',n:'Buffers winners for the order service.'},
+ord:{x:780,y:420,w:150,k:'svc',aws:['Lambda','batch of 10','AWS Lambda with an SQS event source (batches)'],az:['Functions','batch','Azure Functions with a Service Bus trigger (batches)'],r:'Order service',n:'Writes orders in batches.'},
+db:{x:990,y:420,w:150,k:'db',aws:['Aurora','orders · inventory','Amazon Aurora PostgreSQL'],az:['SQL Database','orders · inventory','Azure SQL Database'],r:'Database updated in batches',n:'Conditional update is the last guard against overselling.'},
+psp:{x:990,y:260,w:150,k:'ext',any:['Stripe / Adyen','payment','Payment service provider'],r:'Payment',n:'Outside both clouds.'},
+exp:{x:990,y:130,w:150,k:'svc',aws:['EventBridge','10-min expiry','Amazon EventBridge Scheduler one-time schedule'],az:['Durable timer','10-min expiry','Azure Durable Functions timer'],r:'Lock expiry',n:'Releases unpaid locks.'}},
+edges:{c1:{a:'user',b:'cdn',t:'page',ly:-12},c2:{a:'user',b:'waf',t:'buy',ly:-12},c3:{a:'waf',b:'gw',t:'5% pass'},c4:{a:'gw',b:'fs',t:'50k',ly:-12},c5:{a:'fs',b:'cache',t:'lock 1',lx:-34},c6:{a:'fs',b:'q',t:'won',ly:-12},c7:{a:'q',b:'ord',t:'batch',lx:-30},c8:{a:'ord',b:'db',t:'insert',lx:22,ly:-12},
+c9:{a:'user',b:'psp',via:[[60,30],[990,30],[1085,30],[1085,260]],ap:[60,222],bp:[1065,260],t:'pay within 10 min',lx:-300,ly:-10},c10:{a:'psp',b:'db',t:'paid',lx:36},c11:{a:'ord',b:'exp',via:[[880,405],[880,142]],ap:[855,405],bp:[915,142],t:'timer',lx:-30,ly:-70},c12:{a:'exp',b:'cache',ap:[915,120],bp:[645,120],t:'release',ly:-12}},
+steps:[{e:['c1'],t:'1. Wait on a static page',d:'Priya opens the product page at 23:58. It comes from {cdn}: a few elements, little JavaScript, a countdown. Refreshes cost the shop nothing.',p:'23:58'},
+{e:['c2'],t:'2. Click Buy at 00:00',d:'The button unlocks. Priya solves a quick challenge and clicks. About 3 million buy requests reach {waf} in the first two seconds.',p:'3M'},
+{e:['c3'],t:'3. Filter at the edge',d:'{waf} drops floods, banned IPs and IPs over their rate. About 5% of requests pass. Priya\'s does.',p:'5%'},
+{e:['c4'],t:'4. Cap per account',d:'{gw} lets one request per account through and caps the total at about five times the stock, 50,000 requests. The rest get "sold out" or "try again" right away.',p:'50k'},
+{e:['c5'],t:'5. Lock a unit',d:'{fs} runs the Lua script on {cache}. Priya hasn\'t bought yet and 6,212 units are left, so one is locked for her. After the 10,000th lock, every call returns "sold out" from the cache.',p:'6,211'},
+{e:['c6'],t:'6. Queue the order',d:'{fs} puts her reservation id, item and a 10-minute expiry on {q}, then answers "You got it, pay within 10 minutes." This is the first time she is told she has the item.',p:'queued'},
+{e:['c7','c8'],t:'7. Write orders in batches',d:'{ord} reads {q} in batches and writes orders to {db}. The reservation id is the order key, so a message delivered twice doesn\'t create a second order.',p:'batch'},
+{e:['c9','c10'],t:'8. Pay',d:'Priya pays through {psp} within the window. The webhook marks the order paid, and only then is the inventory decreased for good in {db}.',p:'paid'},
+{e:['c11','c12'],t:'9. Unpaid locks go back',d:'Each order also starts a timer in {exp}. If a buyer doesn\'t pay in 10 minutes, the order is canceled and the unit goes back to {cache}, where someone still on the page can get it.',p:'+1'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

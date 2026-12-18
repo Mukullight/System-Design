@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagram as code: six tools</title>
+<meta name="description" content="Six tools for keeping diagrams as text, compared, with a lab that renders a Mermaid-style flowchart as SVG and ASCII and translates it to Graphviz and PlantUML, a Markdown mind map lab, and a docs pipeline on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.f-io{align-items:start}
+.f-ed textarea{width:100%;min-height:240px;font:12.5px/1.55 var(--fm);padding:10px;border:1px solid var(--rule-strong);background:#fff;color:var(--ink);resize:vertical;box-sizing:border-box}
+#f-out{margin-top:10px;border:1px solid var(--rule);background:#fff;min-height:240px;overflow:auto}
+#f-out svg{width:100%;height:auto;display:block}
+#f-out .f-b{fill:var(--tint);stroke:var(--blue);stroke-width:1.2}
+#f-out .f-nt{font:12px var(--fm);fill:var(--ink)}
+#f-out .f-el{font:11px var(--fm);fill:var(--blue);paint-order:stroke;stroke:#fff;stroke-width:4px}
+.f-pre{margin:0;border:0;font-size:12px;white-space:pre;overflow:auto}
+#k-svg{width:100%;height:auto;display:block;background:#fff;border:1px solid var(--rule)}
+#k-svg .k-t{font:12px var(--fm);fill:var(--ink)}
+#k-svg .k-r{font-weight:600;font-size:13px}
+#f-out pre.f-pre{background:#fff;color:var(--ink);padding:14px 16px}
+#f-out pre.f-pre code{background:none;color:inherit;padding:0;border:0;font:inherit}
+</style>
+</head>
+<body data-root="../" data-post="diagram-as-code">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Cloud and infrastructure</span><span>/</span><span>58</span></nav>
+<h1>Diagram as code: six tools</h1>
+<p class="lead">Six ways to keep diagrams as text: Diagrams and Go diagrams turn code into cloud architecture pictures, Mermaid and PlantUML turn a small text language into flowcharts and UML, Markmap turns Markdown into mind maps, and ASCII editors draw in plain characters. This page compares them, then lets you write a flowchart and see it rendered as an SVG and as ASCII, and translated to Graphviz and PlantUML. It ends with a docs pipeline on AWS and Azure that renders the diagrams on every merge.</p>
+<div class="meta"><span class="chip">14 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Flowchart lab</span><span class="chip">Mind map lab</span><a class="chip" href="https://blog.bytebytego.com/p/diagram-as-code">Original post · Jul 25, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="tools"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The six tools</p>
+<h2 id="tools-h" data-toc="The six tools">The six tools in the post</h2>
+<div class="cols3">
+<div class="card"><h3>1. Diagrams</h3><p>Turns Python code into cloud system architecture diagrams, with icons for each provider's services. Clusters group nodes, and <code>&gt;&gt;</code> draws an arrow. <a href="https://github.com/mingrammer/diagrams">mingrammer/diagrams</a></p></div>
+<div class="card"><h3>2. Mermaid</h3><p>Generates diagrams and flowcharts from text, in a similar way to Markdown. The post's example is a sequence diagram between Alice, John and Bob, with a loop and a note. <a href="https://github.com/mermaid-js/mermaid">mermaid-js/mermaid</a></p></div>
+<div class="card"><h3>3. ASCII editors</h3><p>Free: <a href="https://asciiflow.com/">Asciiflow</a>, an editor, and <a href="https://dot-to-ascii.ggerganov.com/">dot-to-ascii</a>, which turns a Graphviz graph into ASCII. Paid: <a href="https://monodraw.helftone.com/">Monodraw</a>. The result is plain text, so it fits in a code comment or a terminal.</p></div>
+<div class="card"><h3>4. PlantUML</h3><p>An open-source tool for creating diagrams from a plain-text language. The post's example is a whole serverless architecture on AWS. <a href="https://github.com/plantuml/plantuml">plantuml/plantuml</a></p></div>
+<div class="card"><h3>5. Markmap</h3><p>Visualizes Markdown as mind maps: headings and list items become branches. It has a VS Code plugin. <a href="https://markmap.js.org/repl">markmap.js.org</a></p></div>
+<div class="card"><h3>6. Go diagrams</h3><p>Creates system diagrams with Go: the same idea as Diagrams, for teams that write Go. <a href="https://github.com/blushft/go-diagrams">blushft/go-diagrams</a></p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="compare"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Comparison</p>
+<h2 id="compare-h" data-toc="Choosing one">Choosing one</h2>
+<div class="cols">
+<table class="stack">
+<thead><tr><th>Tool</th><th>You write</th><th>You get</th><th>Good for</th></tr></thead>
+<tbody>
+<tr><td>Diagrams</td><td>Python</td><td>An image, laid out by Graphviz</td><td>Cloud architecture with real service icons</td></tr>
+<tr><td>Go diagrams</td><td>Go</td><td>A Graphviz file, then an image</td><td>The same, in a Go codebase</td></tr>
+<tr><td>Mermaid</td><td>A Markdown-like text language</td><td>SVG, drawn in the browser</td><td>Flowcharts and sequence diagrams in docs and READMEs</td></tr>
+<tr><td>PlantUML</td><td>Its own text language</td><td>PNG or SVG</td><td>UML: sequence, class, component and more</td></tr>
+<tr><td>Markmap</td><td>Markdown</td><td>An interactive mind map</td><td>Notes, outlines, study maps</td></tr>
+<tr><td>ASCII editors</td><td>A drawing, or Graphviz input</td><td>Plain text</td><td>Code comments, terminals, plain-text docs</td></tr>
+</tbody>
+</table>
+<div class="prose">
+<h3>Why keep diagrams as code</h3>
+<ul>
+<li><b>They live next to the code.</b> A diagram in the repository is versioned with what it describes, and a change to both arrives in one pull request.</li>
+<li><b>They can be reviewed.</b> A text diff shows that a queue was added between two services; a changed PNG shows only that something changed.</li>
+<li><b>They can be regenerated.</b> A build step renders them, so nobody needs the original drawing tool or file.</li>
+</ul>
+<h3>What you give up</h3>
+<p>Control over layout. The tool places the boxes, and when it puts one somewhere odd, all you can do is nudge it with hints. For a slide that has to look a certain way, a drawing tool is still faster.</p>
+<p>The <a href="high-availability.html#dac">high availability post</a> has a small editor for Diagrams' Python syntax.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Flowchart lab">Flowchart lab: one text, four outputs</h2>
+<p class="lead">Write a flowchart in a small subset of Mermaid's syntax. The lab lays it out and draws it as an SVG and as ASCII, and translates it to Graphviz DOT, which dot-to-ascii and Go diagrams build on, and to PlantUML.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Text in, diagrams out</span><span id="f-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols f-io">
+<div class="f-ed"><textarea id="f-src" spellcheck="false" aria-label="Flowchart text">flowchart LR
+  U[Users] --> LB[Load balancer]
+  LB --> W1[Web server 1]
+  LB --> W2[Web server 2]
+  W1 --> DB[(Database)]
+  W2 --> DB
+  W1 -->|cache| C[(Redis)]
+  W2 -->|cache| C</textarea>
+<p class="muted">Supported: <code>flowchart LR</code> or <code>TD</code>; nodes <code>A[box]</code>, <code>A(rounded)</code>, <code>A{decision}</code>, <code>A[(database)]</code>; arrows <code>--&gt;</code>, <code>---</code>, <code>-.-&gt;</code>, with an optional <code>|label|</code>; chains such as <code>A --&gt; B --&gt; C</code>.</p></div>
+<div><div class="ctl" role="group" aria-label="Output"><button type="button" class="tb" data-fo="svg" aria-pressed="true">SVG</button><button type="button" class="tb" data-fo="ascii" aria-pressed="false">ASCII</button><button type="button" class="tb" data-fo="dot" aria-pressed="false">Graphviz DOT</button><button type="button" class="tb" data-fo="puml" aria-pressed="false">PlantUML</button></div>
+<div id="f-out"></div></div>
+</div>
+<p id="f-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="mind"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="mind-h" data-toc="Mind map lab">Mind map lab: Markdown in, branches out</h2>
+<p class="lead">Markmap's idea in a few lines: every heading or list item is a node, and its level decides its parent. Edit the outline and the map redraws.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Markdown outline</span><span id="k-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols f-io">
+<div class="f-ed"><textarea id="k-src" spellcheck="false" aria-label="Markdown outline"># Diagram as code
+## From code
+- Diagrams, in Python
+- Go diagrams
+## From a text language
+- Mermaid
+  - flowcharts
+  - sequence diagrams
+- PlantUML
+## From Markdown
+- Markmap
+## Plain text
+- Asciiflow
+- dot-to-ascii
+- Monodraw</textarea></div>
+<svg id="k-svg" viewBox="0 0 640 420" role="img" aria-label="The outline drawn as a mind map"></svg>
+</div>
+<p id="k-txt" class="muted"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: diagrams rendered on every merge</h2>
+<p class="lead">Rohan's platform team keeps its architecture docs in the same repository as the infrastructure code: Markdown pages with Mermaid blocks, plus Python files for Diagrams. A pipeline renders every diagram when a change is merged and publishes the docs site, so the pictures never fall behind the code.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>One build image with every renderer.</b> Graphviz for Diagrams and Go diagrams, a JDK for PlantUML, and Mermaid's command-line renderer, which drives a headless browser. Pinning versions in the image keeps the pictures from shifting between builds.</li>
+<li><b>Previews on pull requests.</b> The same build runs on each pull request and attaches the rendered images, so reviewers see the picture next to the text diff.</li>
+<li><b>Mermaid can skip the build.</b> GitHub renders Mermaid blocks in Markdown directly, which is enough for READMEs; the pipeline is for the published site.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Drawing during a design interview.</p></div>
+<ol class="steps">
+<li><p>Start with boxes and arrows for the request path; add detail only where the discussion goes.</p></li>
+<li><p>Label every arrow with what flows: a request, an event, a file.</p></li>
+<li><p>Group by boundary: client, edge, services, data, third parties.</p></li>
+<li><p>Draw a sequence diagram for any flow where order matters, such as payments or logins.</p></li>
+<li><p>After the interview, if it's your own system, keep the diagram as code next to the system.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Which tools in the list need Graphviz to lay out the picture?</summary><div><p>Diagrams, and Go diagrams, which produces a Graphviz file. dot-to-ascii reads Graphviz input too.</p></div></details>
+<details class="qa"><summary>Which tool suits a sequence diagram in a README?</summary><div><p>Mermaid: the text sits in the Markdown, and platforms such as GitHub render it. PlantUML works too, with a render step.</p></div></details>
+<details class="qa"><summary>What does Markmap use to decide the branches?</summary><div><p>The Markdown structure: headings and list items, nested by level.</p></div></details>
+<details class="qa"><summary>When is an ASCII diagram the right choice?</summary><div><p>When the diagram has to live where only text works: a code comment, a commit message, a terminal.</p></div></details>
+<details class="qa"><summary>What is the main cost of diagrams as code?</summary><div><p>Less control over layout: the tool decides where boxes go.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/diagram-as-code">“Diagram as Code”</a> (Jul 25, 2022), ByteByteGo newsletter, and the six tools it lists: <a href="https://github.com/mingrammer/diagrams">Diagrams</a>, <a href="https://github.com/mermaid-js/mermaid">Mermaid</a>, ASCII editors (<a href="https://asciiflow.com/">Asciiflow</a>, <a href="https://dot-to-ascii.ggerganov.com/">dot-to-ascii</a>, <a href="https://monodraw.helftone.com/">Monodraw</a>), <a href="https://github.com/plantuml/plantuml">PlantUML</a>, <a href="https://markmap.js.org/">Markmap</a> and <a href="https://github.com/blushft/go-diagrams">Go diagrams</a>. Diagrams, examples and the simulators drawn for this blog; the labs implement small subsets of the ideas, not the tools themselves.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+
+/* hero: text in, pictures out */
+Flow($('#f-main'),{w:1060,h:540,minw:880,label:'Diagram as code: text kept in the repository goes through one of six tools. Diagrams, Go diagrams and PlantUML produce images; Mermaid and Markmap draw SVG in the browser; ASCII editors produce plain text',
+nodes:{src:{x:120,y:270,w:170,h:70,k:'doc',t:'Text in the repo',s:'.py · .go · .puml · .md'},
+t1:{x:450,y:60,w:200,t:'1 · Diagrams',s:'Python'},t6:{x:450,y:145,w:200,t:'6 · Go diagrams',s:'Go'},t4:{x:450,y:230,w:200,t:'4 · PlantUML',s:'its own text language'},
+t2:{x:450,y:315,w:200,t:'2 · Mermaid',s:'Markdown-like text'},t5:{x:450,y:400,w:200,t:'5 · Markmap',s:'Markdown'},t3:{x:450,y:485,w:200,t:'3 · ASCII editors',s:'draw, or convert Graphviz'},
+img:{x:860,y:145,w:200,h:60,k:'svc',t:'An image',s:'PNG or SVG'},svg:{x:860,y:355,w:200,h:60,k:'svc',t:'SVG in the browser',s:'flowcharts, mind maps'},txt:{x:860,y:485,w:200,h:52,k:'svc',t:'Plain text',s:'comments, terminals'}},
+edges:{d1:{a:'src',b:'t1'},d6:{a:'src',b:'t6'},d4:{a:'src',b:'t4'},d2:{a:'src',b:'t2'},d5:{a:'src',b:'t5'},d3:{a:'src',b:'t3'},
+x1:{a:'t1',b:'img',t:'via Graphviz',ly:-12},x6:{a:'t6',b:'img',t:'DOT file',ly:12},x4:{a:'t4',b:'img'},x2:{a:'t2',b:'svg'},x5:{a:'t5',b:'svg'},x3:{a:'t3',b:'txt'}},
+steps:[{e:['d1','x1'],n:['t1','img'],t:'1 · Diagrams',d:'Python code that names cloud services, groups them in clusters and connects them with <code>&gt;&gt;</code>. Graphviz lays it out, and you get an architecture picture with each provider\'s icons.',p:'.py'},
+{e:['d2','x2'],n:['t2','svg'],t:'2 · Mermaid',d:'A text language in the spirit of Markdown for flowcharts, sequence diagrams and more. It is drawn in the browser, and platforms such as GitHub render it inside Markdown.',p:'.mmd'},
+{e:['d3','x3'],n:['t3','txt'],t:'3 · ASCII editors',d:'Draw with characters in Asciiflow or Monodraw, or turn a Graphviz graph into ASCII with dot-to-ascii. The result is plain text that works anywhere.',p:'+--+'},
+{e:['d4','x4'],n:['t4','img'],t:'4 · PlantUML',d:'An open-source tool with its own plain-text language for UML and other diagrams, from sequence diagrams to whole cloud architectures.',p:'.puml'},
+{e:['d5','x5'],n:['t5','svg'],t:'5 · Markmap',d:'Markdown in, a mind map out: headings and list items become branches. It has a VS Code plugin.',p:'.md'},
+{e:['d6','x6'],n:['t6','img'],t:'6 · Go diagrams',d:'The Diagrams idea for Go: the program writes a Graphviz DOT file, and any Graphviz renderer turns it into an image.',p:'.go'}]});
+
+/* flowchart lab */
+{
+const NODE=/^([A-Za-z_]\w*)\s*(\[\((.*?)\)\]|\(\((.*?)\)\)|\[(.*?)\]|\((.*?)\)|\{(.*?)\})?\s*/,ARROW=/^(-\.->|-->|==>|---)\s*(?:\|([^|]*)\|\s*)?/;
+let out='svg';
+function parse(src){
+  const lines=src.split(/\n|;/).map(l=>l.trim()).filter(l=>l&&!l.startsWith('%%'));let dir='TD',errs=[];const N=new Map(),E=[];
+  if(lines.length&&/^(flowchart|graph)\b/i.test(lines[0])){const m=lines.shift().match(/^(?:flowchart|graph)\s*(LR|RL|TD|TB|BT)?/i);dir=m&&m[1]&&/LR|RL/i.test(m[1])?'LR':'TD'}
+  const node=(s)=>{const m=s.match(NODE);if(!m)return null;const id=m[1];let label=null,shape='box';
+    if(m[3]!==undefined){label=m[3];shape='db'}else if(m[4]!==undefined){label=m[4];shape='round'}else if(m[5]!==undefined){label=m[5]}else if(m[6]!==undefined){label=m[6];shape='round'}else if(m[7]!==undefined){label=m[7];shape='dia'}
+    if(!N.has(id))N.set(id,{id,label:label??id,shape,i:N.size});else if(label!==null){const n=N.get(id);n.label=label;n.shape=shape}
+    return {id,rest:s.slice(m[0].length)}};
+  lines.forEach((l,k)=>{let r=node(l);if(!r){errs.push(k+1);return}
+    let rest=r.rest,prev=r.id;
+    while(rest.length){const a=rest.match(ARROW);if(!a){errs.push(k+1);break}rest=rest.slice(a[0].length);const nx=node(rest);if(!nx){errs.push(k+1);break}
+      E.push({a:prev,b:nx.id,label:(a[2]||'').trim(),style:a[1]});prev=nx.id;rest=nx.rest}});
+  return {dir,N:[...N.values()],E,errs}}
+function layout(g){
+  const ids=g.N.map(n=>n.id),out={},state={},back=new Set();ids.forEach(i=>out[i]=[]);g.E.forEach((e,k)=>out[e.a].push([e.b,k]));
+  const dfs=u=>{state[u]=1;out[u].forEach(([v,k])=>{if(state[v]===1)back.add(k);else if(!state[v])dfs(v)});state[u]=2};ids.forEach(i=>{if(!state[i])dfs(i)});
+  const L={};ids.forEach(i=>L[i]=0);let changed=true,guard=0;
+  while(changed&&guard++<ids.length+2){changed=false;g.E.forEach((e,k)=>{if(!back.has(k)&&e.a!==e.b&&L[e.b]<L[e.a]+1){L[e.b]=L[e.a]+1;changed=true}})}
+  const layers=[];g.N.forEach(n=>{(layers[L[n.id]]=layers[L[n.id]]||[]).push(n)});
+  const pos={};layers.forEach((ly,li)=>{if(li>0)ly.sort((p,q)=>{const bc=n=>{const ps=g.E.filter(e=>e.b===n.id&&pos[e.a]!==undefined).map(e=>pos[e.a]);return ps.length?ps.reduce((a,b)=>a+b,0)/ps.length:n.i};return bc(p)-bc(q)});ly.forEach((n,j)=>pos[n.id]=j)});
+  g.N.forEach(n=>{n.w=Math.max(80,Math.min(230,n.label.length*7.4+28));n.h=n.shape==='dia'?60:n.shape==='db'?54:44;n.L=L[n.id]});
+  return {layers,back}}
+function svg(g,lay){
+  const LR=g.dir==='LR',gap=LR?70:56,sep=LR?24:30,P={};let main=0,cross=[];
+  const lsz=lay.layers.map(ly=>Math.max(...ly.map(n=>LR?n.w:n.h))),tot=lay.layers.map(ly=>ly.reduce((a,n)=>a+(LR?n.h:n.w),0)+sep*(ly.length-1)),M=Math.max(...tot);
+  lay.layers.forEach((ly,li)=>{let c=(M-tot[li])/2;ly.forEach(n=>{const s=LR?n.h:n.w;P[n.id]=LR?[20+main+lsz[li]/2,20+c+s/2]:[20+c+s/2,20+main+lsz[li]/2];c+=s+sep});main+=lsz[li]+gap});
+  const W=LR?main-gap+40:M+40,H=LR?M+40:main-gap+40;
+  const clip=(n,tx,ty)=>{const [x,y]=P[n.id],dx=tx-x,dy=ty-y;if(!dx&&!dy)return[x,y];const s=Math.min(dx?(n.w/2+2)/Math.abs(dx):1e9,dy?(n.h/2+2)/Math.abs(dy):1e9);return[x+dx*s,y+dy*s]};
+  const byId=Object.fromEntries(g.N.map(n=>[n.id,n]));
+  let s='<svg viewBox="0 0 '+Math.round(W)+' '+Math.round(H)+'" role="img" aria-label="Rendered flowchart"><defs><marker id="fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--blue)"/></marker></defs>';
+  g.E.forEach(e=>{const A=byId[e.a],Bn=byId[e.b];if(e.a===e.b)return;const [bx,by]=P[e.b],[ax,ay]=P[e.a],p=clip(A,bx,by),q=clip(Bn,ax,ay);
+    s+='<line x1="'+p[0].toFixed(1)+'" y1="'+p[1].toFixed(1)+'" x2="'+q[0].toFixed(1)+'" y2="'+q[1].toFixed(1)+'" stroke="var(--blue)" stroke-width="'+(e.style==='==>'?2.6:1.4)+'"'+(e.style==='-.->'?' stroke-dasharray="5 4"':'')+(e.style==='---'?'':' marker-end="url(#fa)"')+'/>';
+    if(e.label)s+='<text x="'+((p[0]+q[0])/2).toFixed(1)+'" y="'+((p[1]+q[1])/2-5).toFixed(1)+'" text-anchor="middle" class="f-el">'+esc(e.label)+'</text>'});
+  g.N.forEach(n=>{const [x,y]=P[n.id],l=x-n.w/2,t=y-n.h/2;
+    if(n.shape==='dia')s+='<path d="M'+x+' '+t+' L'+(x+n.w/2)+' '+y+' L'+x+' '+(t+n.h)+' L'+l+' '+y+' Z" class="f-b"/>';
+    else if(n.shape==='db')s+='<path d="M'+l+' '+(t+7)+' V'+(t+n.h-7)+' A'+n.w/2+' 7 0 0 0 '+(l+n.w)+' '+(t+n.h-7)+' V'+(t+7)+'" class="f-b"/><ellipse cx="'+x+'" cy="'+(t+7)+'" rx="'+n.w/2+'" ry="7" class="f-b"/>';
+    else s+='<rect x="'+l+'" y="'+t+'" width="'+n.w+'" height="'+n.h+'" rx="'+(n.shape==='round'?14:0)+'" class="f-b"/>';
+    s+='<text x="'+x+'" y="'+(y+(n.shape==='db'?8:4))+'" text-anchor="middle" class="f-nt">'+esc(n.label)+'</text>'});
+  return s+'</svg>'}
+function ascii(g,lay){
+  const gapX=10,colX=[],colW=lay.layers.map(ly=>Math.max(...ly.map(n=>n.label.length+4)));let x=0;colW.forEach(w=>{colX.push(x);x+=w+gapX});
+  const byL={};lay.layers.forEach((ly,li)=>ly.forEach(n=>byL[n.id]=li));
+  const rows=Math.max(...lay.layers.map(l=>l.length)),Hh=rows*4,Ww=x,G=[...Array(Hh)].map(()=>Array(Ww).fill(' ')),Bm=[...Array(Hh)].map(()=>Array(Ww).fill(false)),box={};
+  const put=(r,c,ch)=>{if(r<0||r>=Hh||c<0||c>=Ww||Bm[r][c])return;const o=G[r][c];if(o===' ')G[r][c]=ch;else if((o==='-'&&ch==='|')||(o==='|'&&ch==='-'))G[r][c]='+';else if(ch==='+')G[r][c]='+'};
+  lay.layers.forEach((ly,li)=>{const off=Math.floor((rows-ly.length)*2);ly.forEach((n,j)=>{const w=n.label.length+4,c=colX[li]+Math.floor((colW[li]-w)/2),r=off+j*4;box[n.id]={r,c,w};
+    for(let rr=r;rr<r+3;rr++)for(let k=0;k<w;k++)Bm[rr][c+k]=true;
+    for(let k=0;k<w;k++){G[r][c+k]=k===0||k===w-1?'+':'-';G[r+2][c+k]=k===0||k===w-1?'+':'-'}
+    G[r+1][c]='|';G[r+1][c+w-1]='|';[...(' '+n.label+' ')].forEach((ch,k)=>G[r+1][c+1+k]=ch)})});
+  let skipped=0;const lane={};
+  g.E.forEach((e,k)=>{if(lay.back.has(k)||e.a===e.b){skipped++;return}const A=box[e.a],Bx=box[e.b],ya=A.r+1,yb=Bx.r+1,xs=A.c+A.w,xe=Bx.c-1,Lb=byL[e.b];lane[Lb]=(lane[Lb]||0)+1;const xm=Math.max(xs+1,colX[Lb]-1-lane[Lb]);
+    for(let c=xs;c<=xm;c++)put(ya,c,'-');
+    if(ya!==yb){const d=yb>ya?1:-1;put(ya,xm,'+');for(let r=ya+d;r!==yb;r+=d)put(r,xm,'|');put(yb,xm,'+')}
+    for(let c=xm+1;c<xe;c++)put(yb,c,'-');if(!Bm[yb][xe])G[yb][xe]='>'});
+  return {t:G.map(r=>r.join('').replace(/\s+$/,'')).join('\n'),skipped}}
+const dot=g=>'digraph G {\n  rankdir='+(g.dir==='LR'?'LR':'TB')+';\n  node [shape=box];\n'+g.N.map(n=>'  '+n.id+' [label="'+n.label.replace(/"/g,'\\"')+'"'+(n.shape==='db'?', shape=cylinder':n.shape==='dia'?', shape=diamond':n.shape==='round'?', style=rounded':'')+'];').join('\n')+'\n'+g.E.map(e=>'  '+e.a+' -> '+e.b+(e.label||e.style!=='-->'?' ['+[e.label?'label="'+e.label.replace(/"/g,'\\"')+'"':'',e.style==='-.->'?'style=dashed':'',e.style==='==>'?'penwidth=2':'',e.style==='---'?'dir=none':''].filter(Boolean).join(', ')+']':'')+';').join('\n')+'\n}';
+const puml=g=>'@startuml\n'+(g.dir==='LR'?'left to right direction\n':'')+g.N.map(n=>(n.shape==='db'?'database':'rectangle')+' "'+n.label.replace(/"/g,"'")+'" as '+n.id).join('\n')+'\n'+g.E.map(e=>e.a+' '+(e.style==='-.->'?'..>':e.style==='---'?'--':'-->')+' '+e.b+(e.label?' : '+e.label:'')).join('\n')+'\n@enduml';
+function draw(){
+  const g=parse($('#f-src').value),st=$('#f-st');
+  if(!g.N.length){$('#f-out').innerHTML='<p class="muted">Nothing to draw yet.</p>';st.className='st wait';st.textContent='empty';$('#f-txt').textContent='';return}
+  const lay=layout(g);let html='',note='';
+  if(out==='svg')html=svg(g,lay);
+  else if(out==='ascii'){const a=ascii(g,lay);html='<pre class="code f-pre"><code>'+esc(a.t)+'</code></pre>';note=(g.dir==='TD'?' ASCII is always drawn left to right here.':'')+' Edge labels are left out'+(a.skipped?', and so are '+a.skipped+' arrow'+(a.skipped>1?'s':'')+' that point back up the flow':'')+'.'}
+  else html='<pre class="code f-pre"><code>'+esc(out==='dot'?dot(g):puml(g))+'</code></pre>';
+  $('#f-out').innerHTML=html;
+  const cyc=lay.back.size;
+  $('#f-txt').textContent=g.N.length+' nodes and '+g.E.length+' arrows in '+lay.layers.length+' layers, '+(g.dir==='LR'?'left to right':'top down')+'. Each node goes one layer past the longest chain of arrows leading to it, and nodes in a layer are ordered by where their sources sit, to cut down crossings.'+(cyc?' The text has a cycle, so '+cyc+' arrow'+(cyc>1?'s are':' is')+' treated as pointing back.':'')+note+(g.errs.length?' Line'+(g.errs.length>1?'s ':' ')+g.errs.join(', ')+' couldn\'t be read and '+(g.errs.length>1?'were':'was')+' skipped.':'');
+  st.className='st '+(g.errs.length?'wait':'ok');st.textContent=g.errs.length?g.errs.length+' line'+(g.errs.length>1?'s':'')+' skipped':g.N.length+' nodes · '+g.E.length+' arrows';
+}
+$$('[data-fo]').forEach(bt=>bt.addEventListener('click',()=>{out=bt.dataset.fo;press('[data-fo]',bt);draw()}));
+$('#f-src').addEventListener('input',draw);draw();
+}
+
+/* mind map lab */
+{
+function parse(src){
+  const root={t:'',c:[],d:0};let stack=[root],hl=0,count=0;
+  src.split('\n').forEach(line=>{if(!line.trim())return;let lvl,t;const h=line.match(/^(#{1,6})\s+(.*)$/),li=line.match(/^(\s*)[-*+]\s+(.*)$/);
+    if(h){lvl=h[1].length;t=h[2];hl=lvl}else if(li){lvl=hl+1+Math.floor(li[1].replace(/\t/g,'  ').length/2);t=li[2]}else return;
+    count++;while(stack.length>1&&stack[stack.length-1].lv>=lvl)stack.pop();const p=stack[stack.length-1],n={t:t.trim(),c:[],lv:lvl,d:p.d+1};p.c.push(n);stack.push(n)});
+  return {root:root.c.length===1?root.c[0]:Object.assign(root,{t:'(outline)',lv:0}),count}}
+function draw(){
+  const {root,count}=parse($('#k-src').value),svg=$('#k-svg');
+  if(!count){svg.innerHTML='';$('#k-txt').textContent='Write a heading or a list item to start.';$('#k-st').className='st wait';$('#k-st').textContent='empty';return}
+  let leaf=0,maxd=0,maxw=0;const base=root.d;
+  const place=(n,d)=>{n.dd=d;maxd=Math.max(maxd,d);maxw=Math.max(maxw,n.t.length);if(!n.c.length){n.y=leaf++}else{n.c.forEach(c=>place(c,d+1));n.y=(n.c[0].y+n.c[n.c.length-1].y)/2}};place(root,0);
+  const colW=Math.min(190,Math.max(120,maxw*6.4+26)),X=d=>20+d*colW,Y=y=>24+y*28,W=X(maxd)+maxw*6.6+40,H=Y(leaf-1)+24;
+  let s='';const walk=n=>{n.c.forEach(c=>{const x1=X(n.dd)+(n.dd?0:0),y1=Y(n.y),x2=X(c.dd),y2=Y(c.y),mx=(x1+x2)/2;s+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" stroke="'+(n.dd===0?'var(--blue)':'rgba(16,24,235,.45)')+'" stroke-width="'+(n.dd===0?2:1.3)+'"/>';walk(c)})};walk(root);
+  const lab=n=>{s+='<circle cx="'+X(n.dd)+'" cy="'+Y(n.y)+'" r="4" fill="'+(n.c.length?'var(--blue)':'#fff')+'" stroke="var(--blue)"/><text x="'+(X(n.dd)+8)+'" y="'+(Y(n.y)-6)+'" class="k-t'+(n.dd===0?' k-r':'')+'">'+esc(n.t)+'</text>';n.c.forEach(lab)};lab(root);
+  svg.setAttribute('viewBox','0 0 '+Math.max(320,Math.round(W))+' '+Math.max(120,Math.round(H)));svg.innerHTML=s;
+  $('#k-txt').textContent=count+' items, '+leaf+' leaves, '+(maxd+1)+' levels deep. Headings set the level for the list items under them; each two spaces of indent adds a level.';
+  $('#k-st').className='st ok';$('#k-st').textContent=count+' nodes';
+}
+$('#k-src').addEventListener('input',draw);draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1100,h:500,minw:900,label:{aws:'Docs as code on AWS: a pull request to the Git repository starts AWS CodePipeline, an AWS CodeBuild job running a renderer image from Amazon ECR turns every diagram into SVG, previews go back to the pull request, and on merge the site is uploaded to S3 behind CloudFront',az:'Docs as code on Azure: a pull request to the Git repository starts Azure Pipelines, a job running a renderer image from Azure Container Registry turns every diagram into SVG, previews go back to the pull request, and on merge the site is deployed to Azure Static Web Apps'},
+nodes:{eng:{x:70,y:230,k:'user',any:['Engineer','','the engineer']},
+repo:{x:280,y:250,w:180,h:56,k:'ext',any:['Git repository','docs, .py, .mmd, .puml','the Git repository']},
+pipe:{x:530,y:250,w:170,h:56,k:'svc',aws:['Pipeline','AWS CodePipeline','AWS CodePipeline'],az:['Pipeline','Azure Pipelines','Azure Pipelines'],r:'CI/CD'},
+img:{x:530,y:90,w:190,aws:['Renderer image','Amazon ECR','a renderer image in Amazon ECR'],az:['Renderer image','Container Registry','a renderer image in Azure Container Registry'],r:'Build image',n:'Graphviz, a JDK, Mermaid\'s CLI, pinned versions.'},
+build:{x:770,y:250,w:170,h:56,k:'dark',aws:['Render','AWS CodeBuild','an AWS CodeBuild job'],az:['Render','pipeline job','a pipeline job'],r:'Render step'},
+site:{x:1015,y:250,w:150,k:'db',aws:['Docs site','S3 + CloudFront','the docs site, an S3 bucket behind CloudFront'],az:['Docs site','Static Web Apps','the docs site on Azure Static Web Apps'],r:'Hosting'},
+read:{x:1015,y:430,k:'user',any:['Readers','','the readers']}},
+edges:{e1:{a:'eng',b:'repo',t:'pull request',ly:-12},e2:{a:'repo',b:'pipe',t:'webhook',ly:-12},e3:{a:'pipe',b:'build',t:'run',ly:-12},e4:{a:'img',b:'build',t:'image',lx:28,ly:-4},
+e5:{a:'build',b:'site',t:'publish',ly:-12},e6:{a:'build',b:'repo',ap:[770,280],via:[[770,360],[280,360]],bp:[280,280],t:'preview images',lx:-250,ly:-10},e7:{a:'site',b:'read',t:'HTTPS',lx:32}},
+steps:[{e:['e1'],n:['repo'],t:'One change, one pull request',d:'An engineer adds a cache in front of the database. The same pull request changes the infrastructure code, the Mermaid block in the runbook, and the Diagrams file for the architecture page.',p:'PR'},
+{e:['e2','e3','e4'],n:['pipe','build','img'],t:'Render',d:'{pipe} starts {build} with {img}. It renders every .mmd, .puml and .py diagram to SVG, and fails the check if one doesn\'t parse.',p:'render'},
+{e:['e6'],n:['repo'],t:'Preview',d:'The rendered images are attached to the pull request, so reviewers see the new cache in the picture next to the text diff.',p:'SVG'},
+{e:['e2','e3','e5'],n:['site'],t:'Merge and publish',d:{aws:'On merge the same build runs and uploads the site to S3, then invalidates the changed paths in CloudFront so readers get the new pictures.',az:'On merge the same build runs and deploys the site to Static Web Apps, and readers get the new pictures.'},p:'site'},
+{e:['e7'],n:['read'],t:'Read',d:'Readers always see diagrams built from the same commit as the code they describe.',p:'read'}],
+extra:[['Mermaid in READMEs','Rendered by GitHub','Rendered by GitHub, or in Azure DevOps wikis','No build step needed for simple cases.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

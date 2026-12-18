@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchestration and choreography</title>
+<meta name="description" content="How microservices work together: a central orchestrator or shared rules between services, the post's benefits and limits, a workflow lab with failures and undo steps, and an order flow on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.seq{overflow-x:auto;border:1px solid var(--rule);background:#fff;margin:6px 0 0}
+.seq .sq-a{font:500 12px var(--fm);fill:var(--ink)}
+.seq .sq-l{font:500 11.5px var(--fm);fill:var(--ink)}
+.seq .sq-t{font:500 11px var(--fm);fill:var(--muted)}
+.seq .sq-x{font:600 12px var(--fm)}
+.seq .sq-m{transition:opacity .2s}
+.sim p.sub{font:500 11px/1.4 var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:14px 0 0}
+pre.code .y{color:#ffd37a}pre.code .d{color:#9a9a9a}
+#w-rules{font-size:12.5px}
+.sim .tb:disabled{opacity:.45;cursor:not-allowed}
+#w-rules{white-space:pre-wrap}
+</style>
+</head>
+<body data-root="../" data-post="orchestration-choreography">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>29</span></nav>
+<h1>Orchestration and choreography</h1>
+<p class="lead">How do microservices work together on one task? The original post names two ways. In orchestration, one component, the orchestrator, invokes each service and decides what happens next. In choreography, there is no one in charge: every service follows shared rules and talks to the others directly. This page animates both diagrams from the post, runs an order through each style in a sequence-diagram lab, including failures and an orchestrator outage, and builds both on AWS and Azure.</p>
+<div class="meta"><span class="chip">14 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Workflow lab</span><a class="chip" href="https://blog.bytebytego.com/p/orchestration-and-choreography">Original post · Apr 16, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="two"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Choreography</p>
+<h2 id="choreo" data-toc="Choreography">Dancers who know the rules</h2>
+<p>The post's image for choreography is a choreographer who sets all the rules before the show. Then the dancers on stage, the microservices, interact according to those rules, with nobody directing them during the performance.</p>
+<p>Service choreography describes this exchange of messages and the rules by which the services interact. In the post's diagram every pair of services that needs to talk has its own invoke and reply link: A with B, C and D; B with D; C with D.</p>
+<p>The diagram's notes list the cost. Service dependency is complicated, which makes debugging and testing harder. Communication is point to point. Fault tolerance scenarios are complex, because no single place knows how far a task got.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Orchestration</p>
+<h2 id="orch" data-toc="Orchestration">A conductor in front of the orchestra</h2>
+<p>The orchestrator acts as a center of authority. It is responsible for invoking and combining the services, and it describes the interactions between all the participating services, the way a conductor leads the musicians in a symphony.</p>
+<p>The orchestration pattern also includes transaction management among the services: when one step fails, the orchestrator knows which earlier steps succeeded and can undo them.</p>
+<p>The diagram's notes give the gain. Services are more loosely coupled, because each one talks only to the orchestrator. Domain boundaries are clearly defined, and test cases can be confined to each domain.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="trade"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The trade-off</p>
+<h2 id="tradeoff" data-toc="Benefits and limits">Benefits and limits of orchestration</h2>
+<p class="lead">The post lists two benefits of orchestration and two limitations. Each one has a counterpart in choreography.</p>
+<table class="stack">
+<thead><tr><th></th><th>Orchestration</th><th>Choreography</th></tr></thead>
+<tbody>
+<tr><td><b>Reliability</b> (benefit)</td><td>Transaction management and error handling are built in, in one place.</td><td>Point-to-point communication; fault tolerance scenarios are much more complicated.</td></tr>
+<tr><td><b>Scalability of change</b> (benefit)</td><td>Adding a service means changing the interaction rules in the orchestrator only.</td><td>All the services that interact with the new one need to be modified.</td></tr>
+<tr><td><b>Performance</b> (limit)</td><td>Every exchange goes through the orchestrator, so latency is higher, and throughput is bound by the orchestrator's capacity.</td><td>Services talk directly, with fewer hops.</td></tr>
+<tr><td><b>Single point of failure</b> (limit)</td><td>If the orchestrator goes down, no service can talk to another. It must be highly available.</td><td>No central component to lose.</td></tr>
+</tbody>
+</table>
+<div class="cols">
+<div class="card"><h3>Undo, not rollback</h3><p>Each service has its own database, so there is no single transaction to roll back across them. A multi-service task undoes finished steps with compensating actions instead: refund the charge, release the stock. This pattern is usually called a saga, and it can be orchestrated or choreographed. The lab below runs one both ways.</p></div>
+<div class="card"><h3>Events are the common form</h3><p>The post's choreography diagram shows direct invoke and reply between services. Many systems choreograph with events instead: a service publishes "payment done" to a broker, and whoever cares subscribes. The trade-offs stay the same, though the broker then needs to be highly available too.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="workflow" data-toc="Workflow lab">Workflow lab: one order, two styles</h2>
+<p class="lead">An order needs three services: Payment charges the card, Inventory reserves stock, Shipping books a courier. Pick a style, make a step fail, take the orchestrator down, or add a fraud check between payment and stock, then run the order and watch the messages. Each network hop costs the time on the slider, each service spends 20 ms on its work, and the orchestrator spends its own time on every decision.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Order workflow</span><span id="w-st" class="st wait">Ready</span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Style"><button type="button" class="tb" data-sty="orch" aria-pressed="true">Orchestration</button><button type="button" class="tb" data-sty="chor" aria-pressed="false">Choreography</button><span class="gap"></span><button type="button" class="tb pri" id="w-run">Run the order</button></div>
+<div class="ctl" role="group" aria-label="Failure"><span class="muted">Fails at</span><button type="button" class="tb" data-fail="-" aria-pressed="true">Nothing</button><button type="button" class="tb" data-fail="Payment" aria-pressed="false">Payment</button><button type="button" class="tb" data-fail="Fraud" aria-pressed="false" id="w-ffraud">Fraud check</button><button type="button" class="tb" data-fail="Inventory" aria-pressed="false">Inventory</button><button type="button" class="tb" data-fail="Shipping" aria-pressed="false">Shipping</button></div>
+<div class="ctl"><label class="chk"><input type="checkbox" id="w-fraud"> Add a fraud check after payment</label><label class="chk"><input type="checkbox" id="w-down"> Orchestrator is down</label></div>
+<div class="cols">
+<label class="rng">Network hop <b id="w-hv"></b><input type="range" id="w-h" min="1" max="50" value="5"></label>
+<label class="rng">Orchestrator time per decision <b id="w-ov"></b><input type="range" id="w-o" min="0" max="30" value="2"></label>
+</div>
+<div class="seq" id="w-svg"></div>
+<div class="kv" id="w-kv"></div>
+<div class="cols">
+<div><p class="sub">Where the rules live</p><pre class="code" id="w-rules"></pre></div>
+<div><p class="sub">Throughput</p>
+<label class="rng">Orders per second <b id="w-lv"></b><input type="range" id="w-l" min="100" max="5000" step="100" value="1500"></label>
+<label class="rng">Orchestrator capacity, workflows per second <b id="w-cv"></b><input type="range" id="w-c" min="200" max="5000" step="100" value="1000"></label>
+<p id="w-tp" class="muted"></p></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="real"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Real world</p>
+<h2 id="conductor" data-toc="Netflix Conductor">Netflix Conductor</h2>
+<p>The post points to Netflix Conductor as a real microservice orchestrator. Conductor keeps the definition of each workflow, the ordered tasks and what to do when one fails, on a central server, and its README says workflows can be created with JSON or with code. Netflix archived its GitHub repository on December 13, 2023 and stopped maintaining it; community forks carry the project on.</p>
+<p>Other orchestrators work the same way: AWS Step Functions and Azure Durable Functions as managed services, Temporal and Apache Airflow as open source, the last one mostly for data pipelines.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="pick" data-toc="When to use which">When to use which</h2>
+<p>The post ends by asking readers about orchestrators they have run in production. A common split:</p>
+<ul>
+<li><b>Orchestrate</b> a business process with ordered steps, compensations and a status someone will ask about: orders, bookings, onboarding, payouts.</li>
+<li><b>Choreograph</b> reactions that don't depend on each other: when an order completes, send an email, add loyalty points, update analytics. A new listener changes nothing else.</li>
+<li><b>Both</b> is normal. An orchestrated order workflow can end by publishing one "order completed" event that a choreographed set of listeners picks up. The build below does exactly that.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Elif's team runs an online furniture shop. Each order is a workflow with payment, stock and delivery, orchestrated so it can be undone step by step. When an order completes, one event goes out, and the email, loyalty and analytics services react to it on their own.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The orchestrator's state is durable.</b> Step Functions records every state transition of a Standard workflow, and Durable Functions replays an orchestration from its history in storage. If a worker crashes, the workflow resumes from the last recorded step, which is how a managed orchestrator answers the single-point-of-failure concern.</li>
+<li><b>Steps must be safe to repeat.</b> Retries mean a payment call can arrive twice. Each step takes the order ID as an idempotency key.</li>
+<li><b>Correlation IDs for the choreographed part.</b> Every event carries the order ID, so logs from the email, loyalty and analytics services can be joined when someone asks why a customer didn't get points.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "how do your services coordinate?"</p></div>
+<ol class="steps">
+<li><p>Orchestration: one component invokes services and owns the flow.</p></li>
+<li><p>Choreography: services follow shared rules or react to events.</p></li>
+<li><p>Multi-service writes need compensations (a saga), not a rollback.</p></li>
+<li><p>Orchestration costs latency and needs a highly available orchestrator.</p></li>
+<li><p>Choreography makes change and debugging harder; use correlation IDs.</p></li>
+<li><p>Mixing both is normal: orchestrate the process, broadcast the result.</p></li>
+</ol>
+</div></section>
+
+<section class="sec soft" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Which style has a center of authority?</summary><div><p>Orchestration. The orchestrator invokes and combines the services, like a conductor.</p></div></details>
+<details class="qa"><summary>Why is latency higher with an orchestrator?</summary><div><p>Every exchange goes through it: the orchestrator calls a service, the reply comes back, and only then is the next service called. Choreographed services pass work to each other directly.</p></div></details>
+<details class="qa"><summary>A new step is added between two existing ones. What changes in each style?</summary><div><p>Orchestration: the workflow definition in the orchestrator. Choreography: every service that interacts with the new one, such as the service that used to react to the previous step.</p></div></details>
+<details class="qa"><summary>The orchestrator is down. What happens?</summary><div><p>No workflow can run, because the services only talk through it. That's why it must be highly available, with its state stored durably.</p></div></details>
+<details class="qa"><summary>Stock runs out after payment succeeded. How is the charge undone?</summary><div><p>With a compensating action, a refund. The orchestrator calls it, or in choreography the payment service reacts to a "stock failed" message.</p></div></details>
+<details class="qa"><summary>Name a real orchestrator from the post.</summary><div><p>Netflix Conductor. Managed examples include AWS Step Functions and Azure Durable Functions.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/orchestration-and-choreography">“Orchestration and choreography”</a> (Apr 16, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/flowchart-of-how-slack-decides-to-923">Episode 3</a> (Apr 16, 2022). Netflix Conductor details are from its <a href="https://github.com/Netflix/conductor">GitHub repository</a>. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's two diagrams */
+Flow($('#f-main'),{w:1000,h:540,minw:860,label:'Orchestration: four services around one orchestrator. Choreography: the same four services linked point to point.',
+regions:[{x:15,y:30,w:470,h:490,t:'Orchestration'},{x:515,y:30,w:470,h:490,t:'Choreography'}],
+nodes:{oA:{x:110,y:130,w:120,t:'Service A'},oB:{x:390,y:130,w:120,t:'Service B'},orc:{x:250,y:275,w:150,k:'dark',t:'Orchestrator'},oC:{x:110,y:420,w:120,t:'Service C'},oD:{x:390,y:420,w:120,t:'Service D'},
+cA:{x:610,y:130,w:120,t:'Service A'},cB:{x:890,y:130,w:120,t:'Service B'},cC:{x:610,y:420,w:120,t:'Service C'},cD:{x:890,y:420,w:120,t:'Service D'}},
+edges:{oa:{a:'orc',b:'oA'},ob:{a:'orc',b:'oB'},oc:{a:'orc',b:'oC'},od:{a:'orc',b:'oD'},
+ab:{a:'cA',b:'cB',t:'invoke · reply',ly:-12},ac:{a:'cA',b:'cC',t:'invoke · reply',lx:54},ad:{a:'cA',b:'cD'},bd:{a:'cB',b:'cD',t:'invoke · reply',lx:-54},cd:{a:'cC',b:'cD',t:'invoke · reply',ly:16}},
+notes:[{x:250,y:495,t:'Each service talks only to the orchestrator',c:'m'},{x:750,y:495,t:'Five point-to-point links for four services',c:'m'}],
+steps:[{e:['oa','-oa'],t:'A center of authority',d:'The orchestrator invokes Service A and gets the reply. It decides what happens next, like a conductor leading the musicians.',p:'invoke'},
+{e:['ob','-ob','oc','-oc'],t:'Invoking and combining services',d:'It calls B and C and combines their results. The services don\'t know about each other, so they are loosely coupled and each can be tested inside its own domain.',p:'invoke'},
+{e:['od','-od'],t:'Transaction management',d:'If D fails, the orchestrator knows A, B and C already succeeded and can call their undo steps. Error handling lives in one place.',p:'reply'},
+{e:[],n:['orc'],t:'The price: latency and a single point of failure',d:'Every exchange passes through the orchestrator, so there are more hops, and throughput is limited by its capacity. If it goes down, no service can reach another.',p:''},
+{e:['ab','-ab'],t:'Choreography: rules set in advance',d:'There is no one in charge. Service A invokes Service B directly and B replies, following rules every service knows, like dancers following a choreographer\'s plan.',p:'invoke'},
+{e:['ac','ad','bd','cd'],t:'Point-to-point communication',d:'Each service knows which others to call. With four services the post\'s diagram already has five links, each with its own invoke and reply.',p:'invoke'},
+{e:[],n:['cA','cB','cC','cD'],t:'Harder to change, test and debug',d:'Adding a service means changing every service that talks to it. When something fails halfway, the state of the task is spread across several services and no one place knows how far it got.',p:''}],
+cap:'An original drawing of the post\'s two diagrams. Each link stands for an invoke and its reply.'});
+
+/* workflow lab */
+{
+const W=20,DO={Payment:'charge',Fraud:'check',Inventory:'reserve',Shipping:'ship'},UNDO={Payment:'refund',Inventory:'release'},
+EV={Payment:'PaymentDone',Fraud:'FraudCleared',Inventory:'StockReserved',Shipping:'Shipped'},FEV={Payment:'PaymentFailed',Fraud:'FraudRejected',Inventory:'StockFailed',Shipping:'ShipFailed'},UEV={Payment:'Refunded',Inventory:'StockReleased'};
+let sty='orch',fail='-',timer=null;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function steps(fr){return['Payment',fr?'Fraud':null,'Inventory','Shipping'].filter(Boolean)}
+function gen(o){const st=steps(o.fraud),M=[],done=[];let outcome='done';
+  if(o.sty==='orch'){
+    M.push({f:'Order',t:'Orchestrator',l:'start order',k:o.down?'down':'do'});
+    if(o.down)return{M,outcome:'stuck',undone:0};
+    for(const s of st){M.push({f:'Orchestrator',t:s,l:DO[s],k:'do',w:1});
+      if(s===o.fail){M.push({f:s,t:'Orchestrator',l:'failed',k:'fail'});let u=0;
+        for(const j of done.slice().reverse())if(UNDO[j]){M.push({f:'Orchestrator',t:j,l:UNDO[j],k:'undo',w:1});M.push({f:j,t:'Orchestrator',l:'undone',k:'ok'});u++}
+        M.push({f:'Orchestrator',t:'Order',l:'order failed',k:'fail'});return{M,outcome:'cancelled',undone:u}}
+      M.push({f:s,t:'Orchestrator',l:'ok',k:'ok'});done.push(s)}
+    M.push({f:'Orchestrator',t:'Order',l:'order done',k:'ok'});return{M,outcome,undone:0}}
+  M.push({f:'Order',t:st[0],l:'OrderPlaced',k:'event',w:1});
+  for(let i=0;i<st.length;i++){const s=st[i];
+    if(s===o.fail){const comp=done.filter(j=>UNDO[j]);comp.forEach(j=>M.push({f:s,t:j,l:FEV[s],k:'fail',w:1}));M.push({f:s,t:'Order',l:FEV[s],k:'fail'});
+      comp.forEach(j=>M.push({f:j,t:'Order',l:UEV[j],k:'undo'}));return{M,outcome:'cancelled',undone:comp.length}}
+    const nx=st[i+1]||'Order';M.push({f:s,t:nx,l:EV[s],k:'event',w:nx!=='Order'?1:0});done.push(s)}
+  return{M,outcome,undone:0}}
+function timeIt(M,h,o){const ready={};let end=0;
+  M.forEach(m=>{const send=ready[m.f]||0,arr=send+h;m.at=arr;if(m.k==='down'){end=Math.max(end,arr);return}
+    const proc=m.t==='Orchestrator'?o:m.w?W:0;ready[m.t]=Math.max(ready[m.t]||0,arr+proc);end=Math.max(end,ready[m.t])});return end}
+const COL={do:'var(--blue)',event:'var(--blue)',ok:'var(--green-deep)',fail:'var(--red)',undo:'#b26b00',down:'var(--red)'};
+function draw(R,o,animate){
+  const actors=['Order',o.sty==='orch'?'Orchestrator':null,...steps(o.fraud)].filter(Boolean);
+  const SW=900,L=70,Rr=SW-160,rowH=30,top=58,H=top+R.M.length*rowH+24,x={};
+  actors.forEach((a,i)=>x[a]=L+i*(Rr-L)/(actors.length-1));
+  let s=`<svg viewBox="0 0 ${SW} ${H}" style="min-width:640px;width:100%;display:block" role="img" aria-label="Sequence of messages for one order">`;
+  actors.forEach(a=>{const lbl=a==='Fraud'?'Fraud check':a,wd=lbl.length*7.6+22;s+=`<line x1="${x[a]}" x2="${x[a]}" y1="${top-12}" y2="${H-8}" stroke="var(--rule-strong)" stroke-dasharray="3 4"/><rect x="${x[a]-wd/2}" y="10" width="${wd}" height="28" fill="${a==='Orchestrator'?'var(--ink)':'var(--tint)'}" stroke="var(--blue)"/><text x="${x[a]}" y="29" text-anchor="middle" class="sq-a"${a==='Orchestrator'?' style="fill:#fff"':''}>${lbl}</text>`});
+  s+=`<text x="${SW-8}" y="29" text-anchor="end" class="sq-t">arrives at</text>`;
+  R.M.forEach((m,i)=>{const y=top+i*rowH+10,x1=x[m.f],x2=m.k==='down'?(x[m.f]+x[m.t])/2:x[m.t],dir=x2>x1?1:-1,c=COL[m.k];
+    s+=`<g class="sq-m" data-i="${i}"${animate?' style="opacity:0"':''}><line x1="${x1}" x2="${x2-dir*7}" y1="${y}" y2="${y}" stroke="${c}" stroke-width="2"${m.k==='down'?' stroke-dasharray="5 4"':''}/>`;
+    s+=m.k==='down'?`<text x="${x2+4}" y="${y+5}" class="sq-x" fill="${c}">✗ no answer</text>`:`<polygon points="${x2},${y} ${x2-dir*9},${y-5} ${x2-dir*9},${y+5}" fill="${c}"/>`;
+    s+=`<text x="${(x1+x2)/2}" y="${y-5}" text-anchor="middle" class="sq-l">${esc(m.l)}</text><text x="${SW-8}" y="${y+4}" text-anchor="end" class="sq-t">${m.at} ms</text></g>`});
+  s+='</svg>';$('#w-svg').innerHTML=s;
+  if(animate&&!reduce){clearInterval(timer);let i=0;const g=$$('#w-svg .sq-m');timer=setInterval(()=>{if(i>=g.length){clearInterval(timer);return}g[i++].style.opacity=1},260)}}
+function rules(o){const n=o.fraud,ch=t=>n?` <span class="y">← ${t}</span>`:'';
+  if(o.sty==='orch')return`order workflow, kept in the orchestrator\n1 Payment.charge      undo Payment.refund\n${n?`2 Fraud.check${ch('new step')}\n`:''}${n?3:2} Inventory.reserve   undo Inventory.release\n${n?4:3} Shipping.ship\non failure: undo finished steps, newest first\n\n<span class="d">services: no rules about each other</span>`;
+  return`Payment    on OrderPlaced → charge\n           on StockFailed, ShipFailed → refund\n${n?`           on FraudRejected → refund${ch('new rule')}\n`:''}${n?`Fraud      on PaymentDone → check${ch('new service')}\n`:''}Inventory  on ${n?'FraudCleared':'PaymentDone'} → reserve${ch('was PaymentDone')}\n           on ShipFailed → release\nShipping   on StockReserved → ship\nOrder      on Shipped → complete\n           on a failure event → cancel\n${n?`           on FraudRejected → cancel${ch('new rule')}\n`:''}           on Refunded, StockReleased → update`}
+function run(animate){clearInterval(timer);
+  const o={sty,fail,fraud:$('#w-fraud').checked,down:$('#w-down').checked,h:+$('#w-h').value,o:+$('#w-o').value};
+  $('#w-hv').textContent=o.h+' ms';$('#w-ov').textContent=o.o+' ms';
+  $('#w-ffraud').disabled=!o.fraud;if(!o.fraud&&fail==='Fraud'){fail='-';$$('[data-fail]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.fail==='-')))}o.fail=fail;
+  const R=gen(o),end=timeIt(R.M,o.h,o.o);draw(R,o,animate);
+  const st=$('#w-st');
+  if(R.outcome==='done'){st.className='st ok';st.textContent='Order completed'}
+  else if(R.outcome==='stuck'){st.className='st bad';st.textContent='Stuck: the orchestrator is down'}
+  else{st.className='st wait';st.textContent=R.undone?`Cancelled, ${R.undone} step${R.undone>1?'s':''} undone`:'Cancelled, nothing to undo'}
+  const chg=o.sty==='orch'?'1':'3';
+  $('#w-kv').innerHTML=[[R.M.length,'Messages'],[R.outcome==='stuck'?'none':end+' ms','Until the order settles'],[chg,o.sty==='orch'?'Places to change to add a step':'Services to change to add a step'],[o.sty==='orch'?(o.down?'down':'up'):'no orchestrator','Orchestrator']].map(([v,l])=>`<div><b>${esc(String(v))}</b><span>${esc(l)}</span></div>`).join('');
+  $('#w-rules').innerHTML=rules(o);
+  const Lr=+$('#w-l').value,C=+$('#w-c').value;$('#w-lv').textContent=Lr.toLocaleString('en-US');$('#w-cv').textContent=C.toLocaleString('en-US');
+  $('#w-tp').textContent=o.sty==='orch'?(Lr>C?`Throughput is capped at ${C.toLocaleString('en-US')} orders a second by the orchestrator. The backlog grows by ${((Lr-C)*60).toLocaleString('en-US')} orders a minute until it scales out.`:`${Lr.toLocaleString('en-US')} orders a second, within the orchestrator's capacity of ${C.toLocaleString('en-US')}.`)
+    :`No central component sits in the path. Each service scales on its own, so the limit is the slowest service (assumed here to keep up with ${Lr.toLocaleString('en-US')} orders a second).`}
+$$('[data-sty]').forEach(b=>b.addEventListener('click',()=>{sty=b.dataset.sty;$$('[data-sty]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run(true)}));
+$$('[data-fail]').forEach(b=>b.addEventListener('click',()=>{fail=b.dataset.fail;$$('[data-fail]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run(true)}));
+['#w-fraud','#w-down'].forEach(s=>$(s).addEventListener('change',()=>run(true)));
+['#w-h','#w-o','#w-l','#w-c'].forEach(s=>$(s).addEventListener('input',()=>run(false)));
+$('#w-run').addEventListener('click',()=>run(true));
+run(false);
+window.__wf={gen,timeIt};
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'A furniture shop on AWS: Step Functions orchestrates each order, EventBridge fans the result out',az:'A furniture shop on Azure: Durable Functions orchestrates each order, Event Grid fans the result out'},
+regions:[{x:590,y:15,w:500,h:270,t:'Orchestrated: one order'},{x:310,y:300,w:780,h:245,t:'Choreographed: who hears about it'}],
+nodes:{cust:{x:60,y:120,k:'user',any:['Customer','web shop']},
+api:{x:220,y:120,w:150,k:'svc',aws:['API Gateway','POST /orders','Amazon API Gateway'],az:['API Management','POST /orders','Azure API Management'],r:'API front door'},
+ord:{x:430,y:120,w:160,k:'svc',aws:['Lambda','orders','the orders function on AWS Lambda'],az:['Functions','orders','the orders function on Azure Functions'],r:'Order service'},
+db:{x:430,y:240,w:160,h:60,k:'db',aws:['DynamoDB','orders','Amazon DynamoDB'],az:['Cosmos DB','orders','Azure Cosmos DB'],r:'Order records'},
+wf:{x:720,y:120,w:190,k:'dark',aws:['Step Functions','Standard workflow','AWS Step Functions'],az:['Durable Functions','orchestrator function','a Durable Functions orchestrator'],r:'Orchestrator',n:'Keeps each order\'s state and decides the next step.'},
+pay:{x:990,y:60,w:150,k:'svc',aws:['Lambda','payment','the payment function'],az:['Activity','payment','the payment activity'],r:'Payment step'},
+inv:{x:990,y:145,w:150,k:'svc',aws:['Lambda','stock','the stock function'],az:['Activity','stock','the stock activity'],r:'Stock step'},
+shp:{x:990,y:230,w:150,k:'svc',aws:['Lambda','delivery','the delivery function'],az:['Activity','delivery','the delivery activity'],r:'Delivery step'},
+bus:{x:720,y:350,w:190,k:'svc',aws:['EventBridge','event bus','Amazon EventBridge'],az:['Event Grid','custom topic','Azure Event Grid'],r:'Event bus'},
+mail:{x:440,y:480,w:190,k:'svc',aws:['Lambda + SES','order email','an email function that sends through Amazon SES'],az:['Functions + ACS Email','order email','an email function that sends through Azure Communication Services'],r:'Email listener'},
+loy:{x:720,y:480,w:190,k:'svc',aws:['SQS → Lambda','loyalty points','an SQS queue read by the loyalty function'],az:['Service Bus → Functions','loyalty points','a Service Bus queue read by the loyalty function'],r:'Loyalty listener'},
+ana:{x:980,y:480,w:170,k:'svc',aws:['Data Firehose','to S3','Amazon Data Firehose'],az:['Event Hubs','analytics','Azure Event Hubs'],r:'Analytics listener'}},
+edges:{c1:{a:'cust',b:'api',ly:-12},a1:{a:'api',b:'ord',ly:-12},d1:{a:'ord',b:'db',t:'pending',lx:30},s1:{a:'ord',b:'wf',t:'start',ly:-12},
+p1:{a:'wf',b:'pay'},i1:{a:'wf',b:'inv'},h1:{a:'wf',b:'shp'},st:{a:'wf',b:'db',t:'status',lx:-30,ly:8},
+e1:{a:'wf',b:'bus',t:'OrderCompleted',lx:58},m1:{a:'bus',b:'mail'},l1:{a:'bus',b:'loy'},n1:{a:'bus',b:'ana'}},
+steps:[{e:['c1','a1','d1'],t:'An order comes in',d:'A customer orders a sofa from Elif\'s shop. {ord} saves the order as pending in {db}.',p:'order'},
+{e:['s1'],t:'Start the workflow',d:{aws:'The order service starts an execution of {wf} named after the order ID. A Standard workflow records every step it takes, so the order\'s progress can be read at any time.',az:'The order service starts {wf} with the order ID as the instance ID. The orchestrator\'s history is stored, so the order\'s progress can be read at any time.'},p:'start'},
+{e:['p1','-p1'],t:'Charge the card',d:{aws:'{wf} calls {pay} with the order ID as the idempotency key. A Retry rule on the task handles a timeout without charging twice.',az:'{wf} calls {pay} with the order ID as the idempotency key. A retry policy on the activity call handles a timeout without charging twice.'},p:'charge'},
+{e:['i1','-i1'],t:'Reserve the stock',d:'Next the orchestrator calls {inv} to hold one sofa in the warehouse.',p:'reserve'},
+{e:['h1','-h1','st'],t:'Book the delivery',d:'{shp} books a courier slot. The orchestrator marks the order confirmed in {db}.',p:'book'},
+{e:['e1'],t:'Publish one event',d:{aws:'The workflow\'s last state puts an OrderCompleted event on {bus}. The orchestrator doesn\'t know or care who listens.',az:'A final activity publishes an OrderCompleted event to {bus}. The orchestrator doesn\'t know or care who listens.'},p:'event'},
+{e:['m1','l1','n1'],t:'Listeners react on their own',d:'{mail} sends the confirmation, {loy} adds points, and {ana} records the sale. Each has its own subscription rule and fails or retries on its own.',p:'event'},
+{e:[],n:['bus'],t:'Adding a listener changes nothing else',d:{aws:'Marketing wants a review request two weeks after delivery. They add their own rule on {bus} and their own function. The workflow and the other listeners stay as they are.',az:'Marketing wants a review request two weeks after delivery. They add their own subscription on {bus} and their own function. The orchestrator and the other listeners stay as they are.'},p:''},
+{e:['h1','-h1','i1','p1','st'],t:'If delivery fails, undo in reverse',d:{aws:'If the courier rejects the booking, a Catch on that state sends the workflow to compensating states: release the stock, refund the charge, mark the order cancelled. No OrderCompleted event is sent.',az:'If the courier rejects the booking, the activity throws and the orchestrator\'s try/catch calls the release and refund activities, then marks the order cancelled. No OrderCompleted event is sent.'},p:'undo'},
+{e:[],n:['wf'],t:'The orchestrator is not a weak spot',d:{aws:'{wf} is a managed regional service. Because a Standard workflow records each step, an execution continues from where it was if a worker fails.',az:'{wf} keeps its history in Azure Storage. If the host restarts, the orchestration replays its history and continues from the last completed step.'},p:''}],
+extra:[['Open-source orchestrator','Temporal or a Conductor fork on EKS','Temporal or a Conductor fork on AKS','A self-run orchestrator needs its own high-availability setup.'],
+['Tracing','AWS X-Ray','Application Insights','Carry the order ID as a correlation ID through every event.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

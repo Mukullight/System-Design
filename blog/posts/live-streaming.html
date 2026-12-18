@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How does live streaming work?</title>
+<meta name="description" content="Live streaming in eight steps from camera to screen, an adaptive bitrate lab that trades delay against stalls, Visa's four-party model against AmEx's three, the fees on a card purchase with a calculator, and a school league's live stream on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#a-svg,#m-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.a-leg{font-size:12px;margin:0 0 6px}
+</style>
+</head>
+<body data-root="../" data-post="live-streaming">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>25</span></nav>
+<h1>How does live streaming work?</h1>
+<p class="lead">How does live video on YouTube, TikTok Live or Twitch reach millions of viewers only seconds behind the camera? This page follows the post's eight steps, then runs a player through a changing network, so you can see how segment length and buffering trade delay for smooth playback. The same issue compares Visa's four-party model with American Express's three-party one and follows the fees on a $100 purchase; both are here, with a fee calculator. It ends with a live stream on AWS and Azure.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Adaptive bitrate lab</span><span class="chip">Card fee calculator</span><a class="chip" href="https://blog.bytebytego.com/p/ep19-live-streaming-visa-payment">Original post · Aug 13, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="steps"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Eight steps</p>
+<h2 id="steps-h" data-toc="From camera to screen">From camera to screen</h2>
+<p class="lead">Live streaming differs from ordinary streaming because the video is sent over the internet in real time, usually with a delay of only a few seconds.</p>
+<div class="cols">
+<div class="prose">
+<ol>
+<li><b>Capture.</b> A camera and microphone capture raw video and audio, which are sent to the server side.</li>
+<li><b>Compress and encode.</b> Compression shrinks the data, for example by separating the background from the moving parts, and the result is encoded to a standard such as H.264. The video is now much smaller.</li>
+<li><b>Segment.</b> The encoded stream is cut into small segments, usually a few seconds long, so each takes little time to download.</li>
+<li><b>Streaming server.</b> Viewers have different devices and networks, so the server offers several versions at different bitrates: adaptive bitrate streaming. That means steps 2 and 3 produce several files at once.</li>
+<li><b>CDN.</b> The segments are pushed to the edge servers of a content delivery network. Millions of viewers watch from an edge server near them, which keeps the delay low.</li>
+<li><b>Play.</b> Each viewer's device decodes and decompresses the video and plays it.</li>
+<li><b>Store,</b> and <b>8. replay.</b> If the stream is kept for replay, the encoded data is sent to a storage server, and viewers can request it later.</li>
+</ol>
+</div>
+<div class="prose">
+<h3>The protocols</h3>
+<ul>
+<li><b>RTMP</b> (Real-Time Messaging Protocol) was developed by Macromedia to send data between a Flash player and a server. Today it is mostly used to send the stream from the encoder to the streaming server. Video calling apps use real-time communication protocols such as WebRTC instead, for lower delay.</li>
+<li><b>HLS</b> (HTTP Live Streaming), Apple's format, carries H.264 or H.265 video. Apple's own players accept only HLS.</li>
+<li><b>DASH</b> (Dynamic Adaptive Streaming over HTTP) is the open standard. iPhones long couldn't play it, because Safari on iPhone had no Media Source Extensions; Managed Media Source, added in iOS 17.1, opened the door for JavaScript DASH players.</li>
+</ul>
+<p>Both HLS and DASH support adaptive bitrate streaming: the player picks which version of each segment to download.</p>
+<h3>Over to you</h3>
+<p><b>Optimizations:</b> shorter segments, or low-latency HLS and chunked CMAF, which let the player fetch a segment while it is still being written; an encoder ladder tuned to the content; and edge caching so origin servers see each segment once per edge, not once per viewer. For sub-second delay, WebRTC. <b>Storage for step 7:</b> object storage, such as S3 or Blob Storage: cheap, durable, and served straight to the CDN.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Adaptive bitrate lab">Adaptive bitrate lab: quality, stalls and delay</h2>
+<p class="lead">A viewer watches 60 seconds of a live stream. Before each segment, the player picks the highest version whose bitrate fits under 80% of the speed it measured on the last download. Pick the network, the segment length, and how many segments the player keeps in hand.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One viewer, five versions</span><span id="a-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Network"><span class="muted">Network</span><button type="button" class="tb" data-an="wifi" aria-pressed="false">Steady Wi-Fi</button><button type="button" class="tb" data-an="mobile" aria-pressed="true">Mobile, with a dip</button><button type="button" class="tb" data-an="tunnel" aria-pressed="false">Train through a tunnel</button></div>
+<div class="ctl" role="group" aria-label="Segment length"><span class="muted">Segments of</span><button type="button" class="tb" data-as="2" aria-pressed="false">2 s</button><button type="button" class="tb" data-as="4" aria-pressed="true">4 s</button><button type="button" class="tb" data-as="6" aria-pressed="false">6 s</button></div>
+<label class="rng"><span>Segments kept in hand before playing <b id="a-bv">2</b></span><input type="range" id="a-b" min="1" max="4" step="1" value="2"></label>
+<svg id="a-svg" viewBox="0 0 1000 270" role="img" aria-label="Network speed and the bitrate the player chose over 60 seconds"></svg>
+<p class="muted a-leg">Gray: network speed. Blue: bitrate of the version downloaded. Red: playback stalled, waiting for data.</p>
+<div class="kv" id="a-kv"></div>
+<p id="a-txt"></p>
+<p class="muted">Assumptions: versions at 0.4, 0.8, 1.4, 2.8 and 5 Mbps; 1 s to encode; a segment can be fetched once it is complete; the first segment is fetched at the lowest bitrate. The networks are made-up traces.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cards"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="cards-h" data-toc="Visa vs American Express">Visa vs American Express: four parties or three</h2>
+<p class="lead">The main difference: Visa uses a four-party model, where the card issuer and the acquirer are different companies; American Express uses a three-party model, where one company is both. Here is the authorization flow in each.</p>
+<figure id="f-cards"></figure>
+<div class="cols" style="margin-top:24px">
+<div class="prose">
+<h3>Four-party model, open loop</h3>
+<p>The issuing bank issues the card (step 0). The cardholder swipes it at the merchant's POS terminal (1), which sends the transaction to the acquiring bank (2). The acquirer sends it to the card network, the card scheme (3), which sends it to the issuing bank for approval (4). If approved, the issuer freezes the money, and the answer goes back to the acquirer and the terminal (4.1 to 4.3). The full flow, with settlement, is in <a href="card-swipe.html">What happens when you swipe a credit card?</a></p>
+</div>
+<div class="prose">
+<h3>Three-party model, closed loop</h3>
+<p>Steps 0 to 2 are the same. But one company does the issuing, the acquiring and the network, so the transaction is processed inside it (3), and the answer goes back to the terminal (4). The post's diagram puts Discover alongside American Express here. A closed loop is more efficient, since everything happens in one company, but nobody else can issue or acquire for it, so it grows more slowly. In recent years the closed-loop networks have partnered with other issuers and acquirers to reach more people.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="fees"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="fees-h" data-toc="Who earns what on a swipe">Why the credit card is "the most profitable product in banks"</h2>
+<div class="cols">
+<div class="prose">
+<ol>
+<li>The cardholder pays a merchant $100.</li>
+<li>The merchant sells more because it takes cards, and pays for the service: the acquiring bank charges it a <b>merchant discount fee</b>, $2.00 here.</li>
+<li>The acquirer keeps $0.25 as its <b>acquiring markup</b>,</li>
+<li>and pays $1.75 to the issuing bank as the <b>interchange fee</b>. The interchange fee is set by the card network, because it would be inefficient for every issuer to negotiate with every merchant.</li>
+<li>The card network charges the banks <b>assessments and fees</b> for its services, billed monthly. The post's example: Visa charges a 0.11% assessment plus a $0.0195 usage fee on each swipe.</li>
+<li>The cardholder pays the issuer <b>interest and fees</b>.</li>
+</ol>
+<h3>Why the issuer is paid</h3>
+<ul>
+<li>It pays the merchant even if the cardholder never pays it back.</li>
+<li>It pays the merchant before the cardholder pays it.</li>
+<li>It runs accounts, statements, fraud detection, risk management, and clearing and settlement.</li>
+</ul>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Fee calculator</span><span id="m-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Purchase <b id="m-av">$100</b></span><input type="range" id="m-a" min="0" max="9" step="1" value="5"></label>
+<label class="rng"><span>Merchant discount fee <b id="m-fv">2.00%</b></span><input type="range" id="m-f" min="150" max="350" step="10" value="200"></label>
+<label class="rng"><span>Interchange <b id="m-iv">1.75%</b></span><input type="range" id="m-i" min="100" max="300" step="5" value="175"></label>
+<svg id="m-svg" viewBox="0 0 560 250" role="img" aria-label="Where the money from one purchase goes"></svg>
+<div class="kv" id="m-kv"></div>
+<p id="m-txt"></p>
+</div>
+</div>
+</div>
+<div class="callout" style="margin-top:18px"><p><b>Over to you: do big merchants pay the same interchange as small ones?</b> Not necessarily. Networks publish many interchange rates, by card type (debit, credit, rewards), merchant category and how the card was used, in person or online, and very large merchants can negotiate terms with the networks. On top of interchange, an acquirer usually charges a big merchant a smaller markup. In the US, debit interchange at large issuers is also capped by regulation.</p></div>
+</div></section>
+
+<section class="sec" id="debug"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="debug-h" data-toc="Debugging tactics">Debugging tactics, and why Redis is fast</h2>
+<div class="cols">
+<div class="prose">
+<p>The issue shared Forrest Brazeal's cartoon of debugging tactics, plotted by how effective each one is against how often we try it.</p>
+<table class="stack">
+<thead><tr><th>Tactic</th><th>In the cartoon</th></tr></thead>
+<tbody>
+<tr><td>Read the docs</td><td>Very effective, tried less than it deserves</td></tr>
+<tr><td>Take a walk</td><td>Very effective, tried least</td></tr>
+<tr><td>The first page of search results</td><td>Effective, and tried often</td></tr>
+<tr><td>Use breakpoints</td><td>Effective, tried sometimes</td></tr>
+<tr><td>Talk to a rubber duck</td><td>Fairly effective, tried rarely</td></tr>
+<tr><td>The fifth page of search results</td><td>Not very effective</td></tr>
+<tr><td>print("here!")</td><td>Not very effective, tried a lot</td></tr>
+<tr><td>Run the same code again and hope</td><td>Least effective, tried most</td></tr>
+</tbody>
+</table>
+<p>What's your favorite one? Anything missing?</p>
+</div>
+<div class="card"><h3>Why is single-threaded Redis fast?</h3><p>The issue linked a video. The walkthrough, with a skip list explorer, is in <a href="redis-fast.html">Why is Redis so fast?</a>: memory instead of disk, I/O multiplexing with one thread, and efficient data structures.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: streaming a school's games</h2>
+<p class="lead">Tamar's team streams a school sports league: a laptop at each pitch sends the game over RTMP, parents watch on their phones, and every game stays available for replay. These are the post's steps 1 to 8, with real services in each box.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Azure has no first-party live encoder any more.</b> Azure Media Services was retired on June 30, 2024. On Azure the encoding runs as containers you operate, or comes from a partner service.</li>
+<li><b>The CDN does most of the work.</b> Each edge asks the origin for a segment once and serves it to everyone nearby, so origin load grows with the number of edges, not viewers.</li>
+<li><b>Keep the ladder honest.</b> Five versions from 0.4 to 5 Mbps cover phones on weak networks and TVs on fiber; for a slide-heavy stream, fewer and lower are enough.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For a live streaming system.</p></div>
+<ol class="steps">
+<li><p>Ingest over RTMP or SRT; encode a bitrate ladder; package as HLS and DASH.</p></li>
+<li><p>Explain where the delay comes from: encoding, segment length, player buffer, CDN.</p></li>
+<li><p>Serve through a CDN; work out origin load per edge, not per viewer.</p></li>
+<li><p>Pick a latency target: a few seconds with low-latency HLS, under one with WebRTC.</p></li>
+<li><p>Store segments in object storage for replay.</p></li>
+<li><p>For chat and reactions next to the video, use a separate real-time channel.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why is a live stream cut into segments?</summary><div><p>Small segments take little time to download, can be cached by the CDN, and let the player switch versions at each boundary.</p></div></details>
+<details class="qa"><summary>What is adaptive bitrate streaming?</summary><div><p>The stream is encoded at several bitrates, and the player picks the version of each segment that its network can sustain.</p></div></details>
+<details class="qa"><summary>Why do longer segments add delay?</summary><div><p>A segment can only be published once it is complete, and the player holds a few segments before playing, so the delay grows with segment length.</p></div></details>
+<details class="qa"><summary>What is the difference between the four-party and three-party card models?</summary><div><p>In the four-party model the issuer and the acquirer are different companies, joined by the card network. In the three-party model one company is the issuer, the acquirer and the network.</p></div></details>
+<details class="qa"><summary>On a $100 purchase with a $2.00 merchant discount fee, who gets what?</summary><div><p>The merchant keeps $98.00, the issuer gets $1.75 in interchange, and the acquirer keeps $0.25. The network charges the banks its assessments on top.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep19-live-streaming-visa-payment">“EP19: live streaming, visa payment, Redis and more”</a> (Aug 13, 2022), ByteByteGo newsletter, with the items on how live streaming works, Visa versus American Express, how Visa makes money (the fee figures are the post's examples), why Redis is fast, and debugging tactics (the cartoon is by Forrest Brazeal). Diagrams, examples and the simulators drawn for this blog; the lab's network traces and bitrate ladder are illustrative.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+
+/* hero: eight steps */
+Flow($('#f-main'),{w:1080,h:620,minw:880,label:'Live streaming in eight steps: capture, compress and encode, segment, streaming server with adaptive bitrates, CDN edge servers, decode and play on viewers\' devices, and storage for replay served back through the CDN',
+regions:[{x:150,y:150,w:820,h:150,t:'Server side'},{x:150,y:470,w:520,h:130,t:'Viewers\' devices'}],
+nodes:{cap:{x:330,y:65,w:200,h:56,k:'app',t:'1 · Capture',s:'camera, microphone'},
+enc:{x:290,y:230,w:200,h:60,k:'svc',t:'2 · Compress, encode',s:'H.264 · several bitrates'},seg:{x:560,y:230,w:160,h:60,k:'svc',t:'3 · Segment',s:'a few seconds each'},srv:{x:830,y:230,w:200,h:60,k:'svc',t:'4 · Streaming server',s:'adaptive bitrate'},
+cdn:{x:290,y:395,w:200,h:56,t:'5 · CDN edges',s:'near the viewers'},sto:{x:830,y:395,w:200,k:'db',t:'7 · Storage',s:'for replay'},
+dec:{x:290,y:535,w:200,h:52,k:'app',t:'6 · Decode',s:'decompress'},ply:{x:540,y:535,w:160,h:52,k:'app',t:'Video player'}},
+edges:{a1:{a:'cap',b:'enc',t:'raw video',lx:-34,ly:-16},a2:{a:'enc',b:'seg',t:'encoded',ly:-12},a3:{a:'seg',b:'srv',t:'RTMP',ly:-12},a4:{a:'srv',b:'cdn',t:'segments, playlists',lx:-30,ly:16},a5:{a:'cdn',b:'dec',t:'HLS / DASH',lx:46,ly:-18},a6:{a:'dec',b:'ply',ly:-12},
+a7:{a:'srv',b:'sto',t:'7 · store',lx:38},a8:{a:'sto',b:'cdn',t:'8 · replay',ly:-12}},
+notes:[{x:1060,y:560,t:'a few seconds',c:'b',a:'end'},{x:1060,y:578,t:'end to end',c:'b',a:'end'}],
+steps:[{e:['a1'],n:['cap','enc'],t:'1 · Capture',d:'A camera and microphone capture the raw video and audio and send them to the server side.',p:'raw'},
+{e:['a2'],n:['enc','seg'],t:'2, 3 · Encode and segment',d:'The video is compressed and encoded, for example to H.264, which makes it much smaller, then cut into segments a few seconds long.',p:'H.264'},
+{e:['a3'],n:['srv'],t:'4 · Streaming server',d:'Viewers have different devices and networks, so steps 2 and 3 produce several versions at different bitrates: adaptive bitrate streaming. The streaming server receives them, often over RTMP.',p:'RTMP'},
+{e:['a4'],n:['cdn'],t:'5 · CDN',d:'Segments and playlists are pushed to CDN edge servers, and millions of viewers watch from one near them, which keeps the delay low.',p:'seg'},
+{e:['a5','a6'],n:['dec','ply'],t:'6 · Play',d:'Each device downloads segments over HLS or DASH, picks the version its network can sustain, decodes and plays them.',p:'HLS'},
+{e:['a7','a8'],n:['sto'],t:'7, 8 · Replay',d:'If the stream is kept, the encoded data goes to storage, and later viewers request the replay from it through the CDN.',p:'replay'}]});
+
+/* adaptive bitrate lab */
+{
+const LAD=[400,800,1400,2800,5000],E=1;
+const TR={wifi:t=>t>=30&&t<36?6500:8000,mobile:t=>t<15?4500:t<25?2000:t<35?900:t<45?2600:5000,tunnel:t=>t>=20&&t<28?150:4000};
+let net='mobile',L=4;
+function sim(){
+  const K=+$('#a-b').value,bw=TR[net];let t=0,thr=0,segs=[];
+  for(let i=0;i<60;i++){const avail=(i+1)*L+E,r=Math.max(t,avail);let br=LAD[0];if(i>0){br=LAD.filter(b=>b<=0.8*thr).pop()||LAD[0]}
+    let bits=br*L,tt=r;while(bits>0){const c=bw(Math.floor(tt))*0.05;bits-=c;tt+=0.05;if(tt-r>120)break}
+    const d=tt-r;thr=br*L/d;segs.push({i,br,r,ready:tt});t=tt;if(t>200)break}
+  let P=segs[K-1].ready,stall=0,stalls=[];segs.forEach((s,i)=>{if(i===0){s.play=P;return}let p=segs[i-1].play+L;if(i<K){s.play=p;return}if(s.ready>p){stalls.push([p,s.ready]);stall+=s.ready-p;p=s.ready}s.play=p});
+  const shown=segs.filter(s=>s.play<60);return {segs,shown,stall:stalls.reduce((a,[x,y])=>a+Math.min(y,60)-Math.min(x,60),0),stalls,start:segs[K-1].ready,K}}
+function draw(){
+  $('#a-bv').textContent=$('#a-b').value;
+  const r=sim(),X=t=>60+t*15,Y=k=>230-k/8000*200,bw=TR[net];
+  let s='';[0,2000,4000,6000,8000].forEach(k=>{s+='<line x1="60" y1="'+Y(k)+'" x2="960" y2="'+Y(k)+'" stroke="var(--rule)"/>'+T(52,Y(k)+4,(k/1000)+' Mbps','font:10.5px var(--fm);fill:var(--muted)','end')});
+  for(let t=0;t<=60;t+=10)s+=T(X(t),250,t+' s','font:10.5px var(--fm);fill:var(--muted)','middle');
+  let p='M'+X(0)+' '+Y(bw(0));for(let t=1;t<=60;t++)p+=' L'+X(t)+' '+Y(bw(t-1))+' L'+X(t)+' '+Y(bw(Math.min(t,59)));
+  s+='<path d="'+p+'" fill="none" stroke="rgba(15,15,15,.35)" stroke-width="2"/>';
+  r.stalls.forEach(([a,b])=>{if(a<60)s+='<rect x="'+X(a)+'" y="30" width="'+Math.max(1,X(Math.min(b,60))-X(a))+'" height="200" fill="rgba(220,30,40,.14)" stroke="var(--red)" stroke-width=".8"/>'});
+  if(r.start<60)s+='<rect x="'+X(0)+'" y="30" width="'+(X(Math.min(r.start,60))-X(0))+'" height="200" fill="rgba(15,15,15,.05)"/>'+T(X(Math.min(r.start,60)/2),46,'starting','font:10.5px var(--fm);fill:var(--muted)','middle');
+  r.shown.forEach(sg=>{const a=sg.play,b=Math.min(sg.play+L,60);if(b>a)s+='<line x1="'+X(a)+'" y1="'+Y(sg.br)+'" x2="'+X(b)+'" y2="'+Y(sg.br)+'" stroke="var(--blue)" stroke-width="4"/>'});
+  $('#a-svg').innerHTML=s;
+  const sh=r.shown,avg=sh.length?sh.reduce((a,x)=>a+x.br*Math.min(L,60-x.play),0)/sh.reduce((a,x)=>a+Math.min(L,60-x.play),0):0,sw=sh.reduce((a,x,i)=>a+(i&&x.br!==sh[i-1].br?1:0),0);
+  const last=sh[sh.length-1],lat=last?last.play-last.i*L:0;
+  $('#a-kv').innerHTML='<div><b>'+(avg/1000).toFixed(1)+' Mbps</b><span>average bitrate watched</span></div><div><b>'+sw+'</b><span>quality switches</span></div><div><b>'+r.stall.toFixed(1)+' s</b><span>stalled</span></div><div><b>'+lat.toFixed(1)+' s</b><span>behind live at the end</span></div>';
+  let t='The player waits for '+r.K+' segment'+(r.K>1?'s':'')+' of '+L+' s before it starts, so playback begins '+r.start.toFixed(1)+' s after the stream does. ';
+  t+=r.stall>0?'It stalls for '+r.stall.toFixed(1)+' s in total: '+(net==='tunnel'?'in the tunnel the network drops to 0.15 Mbps, below even the lowest version, and the segments in hand run out':'the network fell faster than the player could step down, and the segments in hand ran out')+'. Each stall also pushes the viewer further behind live, to '+lat.toFixed(1)+' s by the end. ':'No stalls: the segments in hand cover the slow downloads. ';
+  t+=r.K===1?'Keeping only one segment in hand starts sooner and stays closer to live, but leaves nothing to absorb a slow download.':r.K>=3?'Keeping '+r.K+' segments in hand absorbs dips, at the cost of being '+lat.toFixed(0)+' s behind live.':'';
+  $('#a-txt').textContent=t;
+  const st=$('#a-st');st.className='st '+(r.stall>0?'bad':lat>15?'wait':'ok');st.textContent=r.stall>0?r.stall.toFixed(1)+' s stalled':lat.toFixed(1)+' s behind live';
+}
+$$('[data-an]').forEach(b=>b.addEventListener('click',()=>{net=b.dataset.an;press('[data-an]',b);draw()}));
+$$('[data-as]').forEach(b=>b.addEventListener('click',()=>{L=+b.dataset.as;press('[data-as]',b);draw()}));
+$('#a-b').addEventListener('input',draw);draw();
+}
+
+/* Visa vs American Express */
+Flow($('#f-cards'),{w:1100,h:440,minw:900,label:'Authorization in the four-party model, where the acquiring bank, the card network and the issuing bank are separate, and in the three-party model, where one company is issuer, network and acquirer',
+regions:[{x:15,y:15,w:540,h:410,t:'Four-party model · open loop · e.g. Visa'},{x:575,y:15,w:510,h:410,t:'Three-party model · closed loop · e.g. AmEx'}],
+nodes:{h4:{x:100,y:115,k:'user',t:'Cardholder'},m4:{x:100,y:290,w:150,h:52,k:'app',t:'Merchant POS'},a4:{x:290,y:380,w:160,t:'Acquiring bank'},n4:{x:290,y:205,w:170,h:56,k:'svc',t:'Card network'},i4:{x:465,y:300,w:140,t:'Issuing bank'},
+h3:{x:680,y:115,k:'user',t:'Cardholder'},m3:{x:680,y:290,w:150,h:52,k:'app',t:'Merchant POS'},one:{x:935,y:290,w:230,h:70,k:'svc',t:'One company',s:'issuer, network and acquirer'}},
+edges:{k0:{a:'i4',b:'h4',ap:[465,272],via:[[465,64],[132,64]],bp:[132,84],t:'0 · issue the card',lx:-160,ly:14},k1:{a:'h4',b:'m4',ap:[128,140],bp:[128,262],t:'1 · swipe',lx:30},
+k2:{a:'m4',b:'a4',both:true,t:'2 · 4.3',lx:-14,ly:16},k3:{a:'a4',b:'n4',both:true,t:'3 · 4.2',lx:-30},k4:{a:'n4',b:'i4',both:true,t:'4',lx:10,ly:-12},
+j0:{a:'one',b:'h3',ap:[935,253],via:[[935,64],[712,64]],bp:[712,84],t:'0 · issue the card',lx:-110,ly:14},j1:{a:'h3',b:'m3',ap:[708,140],bp:[708,262],t:'1 · swipe',lx:30},j2:{a:'m3',b:'one',both:true,t:'2 · 4',ly:-12}},
+notes:[{x:465,y:345,t:'4.1 hold the money',c:'b'},{x:935,y:345,t:'3 · processed inside the company',c:'b'}],
+steps:[{e:['k0','k1','k2'],n:['m4','a4'],t:'Four parties: to the acquirer',d:'The issuer issues the card (0). The cardholder swipes it (1), and the terminal sends the transaction to the acquiring bank (2).',p:'txn'},
+{e:['k3','k4'],n:['n4','i4'],t:'Through the network and back',d:'The acquirer sends it to the card network (3), which asks the issuing bank (4). The issuer freezes the money if it approves, and the answer comes back through the network to the acquirer and the terminal.',p:'OK'},
+{e:['j0','j1','j2'],n:['one'],t:'Three parties: one company',d:'Steps 0 to 2 are the same, but the acquirer, the network and the issuer are one company, so the transaction is processed inside it (3).',p:'txn'},
+{e:['j2'],n:['m3'],t:'The answer',d:'The approval or rejection goes back to the terminal (4). Efficient, but no one else can issue or acquire for it, so it scales more slowly; closed-loop networks now partner with other banks to grow.',p:'OK'}]});
+
+/* fee calculator */
+{
+const AM=[5,10,20,50,75,100,200,500,1000,2500];
+const usd=v=>'$'+(v<10?v.toFixed(v<1?4:2):v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})).replace(/(\.\d\d)00$/,'$1');
+function draw(){
+  const a=AM[+$('#m-a').value],f=+$('#m-f').value/10000,i=+$('#m-i').value/10000;$('#m-av').textContent='$'+a.toLocaleString('en-US');$('#m-fv').textContent=(f*100).toFixed(2)+'%';$('#m-iv').textContent=(i*100).toFixed(2)+'%';
+  const fee=a*f,ic=a*i,mk=fee-ic,net=a*0.0011+0.0195,mer=a-fee;
+  const W=480,x0=40;let s=T(x0,22,'The purchase: '+usd(a),'font:600 12px var(--fm);fill:var(--ink)');
+  const wm=W*(mer/a);s+='<rect x="'+x0+'" y="32" width="'+wm+'" height="34" fill="var(--tint)" stroke="var(--blue)"/>'+T(x0+8,54,'merchant keeps '+usd(mer),'font:11.5px var(--fm);fill:var(--ink)')+'<rect x="'+(x0+wm)+'" y="32" width="'+(W-wm)+'" height="34" fill="var(--red)"/>';
+  s+='<path d="M'+(x0+wm)+' 66 L'+x0+' 110 M'+(x0+W)+' 66 L'+(x0+W)+' 110" stroke="var(--rule-strong)" stroke-dasharray="3 3" fill="none"/>'+T(x0,104,'The merchant discount fee: '+usd(fee)+', zoomed in','font:600 12px var(--fm);fill:var(--ink)');
+  const wi=mk>=0?W*(ic/fee):W;s+='<rect x="'+x0+'" y="114" width="'+wi+'" height="34" fill="#E3FFE5" stroke="var(--green-deep)"/>'+T(x0+8,136,'interchange to the issuer '+usd(ic),'font:11.5px var(--fm);fill:var(--ink)');
+  if(mk>0)s+='<rect x="'+(x0+wi)+'" y="114" width="'+(W-wi)+'" height="34" fill="#fff" stroke="var(--ink)"/>'+T(x0+W,164,'acquirer keeps '+usd(mk),'font:11.5px var(--fm);fill:var(--ink)','end');
+  s+=T(x0,200,'The card network charges the banks: 0.11% + $0.0195 = '+usd(net),'font:11.5px var(--fm);fill:var(--blue)')+T(x0,222,'The cardholder pays the issuer interest and fees, if any, on top.','font:11.5px var(--fm);fill:var(--muted)');
+  $('#m-svg').innerHTML=s;
+  $('#m-kv').innerHTML='<div><b>'+usd(mer)+'</b><span>merchant</span></div><div><b>'+usd(ic)+'</b><span>issuer</span></div><div><b>'+usd(Math.max(mk,0))+'</b><span>acquirer</span></div><div><b>'+usd(net)+'</b><span>network</span></div>';
+  let t='';if(mk<0)t='Interchange is higher than the merchant discount fee, so the acquirer would lose '+usd(-mk)+' on every sale. The fee has to cover interchange.';
+  else t='Of the '+usd(fee)+' fee, '+(ic/fee*100).toFixed(0)+'% goes to the issuer as interchange. '+(a<=10?'On a '+usd(a)+' purchase the fixed $0.0195 usage fee alone is '+(0.0195/a*100).toFixed(2)+'% of the sale, which is why small card payments cost proportionally more.':a===100&&Math.round(f*10000)===200&&Math.round(i*10000)===175?'These are the post\'s numbers: $2.00, split $1.75 and $0.25.':'');
+  $('#m-txt').textContent=t;const st=$('#m-st');st.className='st '+(mk<0?'bad':'ok');st.textContent=mk<0?'acquirer loses':'fee '+usd(fee);
+}
+['#m-a','#m-f','#m-i'].forEach(q=>$(q).addEventListener('input',draw));draw();
+}
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1120,h:500,minw:900,label:{aws:'Live streaming on AWS: a laptop sends RTMP to AWS Elemental MediaLive, which encodes a bitrate ladder for AWS Elemental MediaPackage to package as HLS and DASH, delivered by CloudFront; MediaLive also archives to S3 for replays served through CloudFront',az:'Live streaming on Azure: a laptop sends RTMP to encoder pods running FFmpeg on AKS, which write HLS and DASH segments to Blob Storage, delivered by Azure Front Door; finished games stay in the cool tier for replays'},
+nodes:{cam:{x:90,y:230,w:160,h:56,k:'app',any:['Pitch laptop','encoder app','the laptop at the pitch']},
+enc:{x:340,y:230,w:190,h:56,k:'dark',aws:['Encoder','Elemental MediaLive','AWS Elemental MediaLive'],az:['Encoder','FFmpeg on AKS','encoder pods running FFmpeg on AKS'],r:'Ingest and encode',n:'Five-rung ladder, 4 s segments.'},
+pkg:{x:615,y:230,w:190,h:56,k:'svc',aws:['Packager','Elemental MediaPackage','AWS Elemental MediaPackage'],az:['Origin','Blob Storage','Blob Storage, where the pods write HLS and DASH'],r:'Package and origin'},
+cdn:{x:870,y:230,w:160,h:56,aws:['CDN','CloudFront','Amazon CloudFront'],az:['CDN','Front Door','Azure Front Door'],r:'Delivery'},
+view:{x:1065,y:215,k:'user',any:['Parents','phones, TVs','the parents watching']},
+arch:{x:615,y:410,w:190,k:'db',aws:['Replays','S3','an S3 bucket'],az:['Replays','Blob, cool tier','Blob Storage in the cool tier'],r:'Replay storage'}},
+edges:{e1:{a:'cam',b:'enc',t:'RTMP',ly:-12},e2:{a:'enc',b:'pkg',t:'5 versions',ly:-12},e3:{a:'pkg',b:'cdn',t:'HLS, DASH',ly:-12},e4:{a:'cdn',b:'view',t:'HTTPS',ly:-12},e5:{a:'enc',b:'arch',t:'archive',lx:-30},e6:{a:'arch',b:'cdn',t:'replay',lx:30}},
+steps:[{e:['e1'],n:['enc'],t:'Capture and send',d:'The laptop at the pitch captures the game and sends it over RTMP to {enc}.',p:'RTMP'},
+{e:['e2'],n:['enc','pkg'],t:'Encode and segment',d:{aws:'{enc} encodes five versions from 0.4 to 5 Mbps in 4-second segments and hands them to {pkg}.',az:'{enc} encodes five versions from 0.4 to 5 Mbps in 4-second segments and writes them, with HLS and DASH playlists, to {pkg}.'},p:'ladder'},
+{e:['e3'],n:['pkg','cdn'],t:'Package and serve',d:{aws:'{pkg} packages the versions as HLS and DASH, and {cdn} pulls each segment once per edge.',az:'{cdn} pulls each segment from Blob Storage once per edge and caches it there.'},p:'HLS'},
+{e:['e4'],n:['view'],t:'Watch',d:'Parents watch from the nearest edge. Each player picks the version its network can sustain, segment by segment.',p:'seg'},
+{e:['e5'],n:['arch'],t:'Keep the game',d:{aws:'{enc} also writes the stream to {arch} through an archive output.',az:'Finished games stay in {arch}, which costs less for files read rarely.'},p:'archive'},
+{e:['e6'],n:['cdn'],t:'Replay',d:'Next week, a parent who missed the game watches the replay, served from {arch} through {cdn}.',p:'replay'}],
+extra:[['Managed alternative','Amazon IVS','A partner service from the Azure Marketplace','Azure Media Services was retired on June 30, 2024.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

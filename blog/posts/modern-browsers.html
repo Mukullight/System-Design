@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How do modern browsers work?</title>
+<meta name="description" content="Browser processes, the six steps of a navigation, the renderer pipeline from HTML to pixels, and input handling, with a script loading lab.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.pipe{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px;align-items:center}
+.pipe span{font:500 13px var(--fm);padding:9px 12px;border:1.5px solid var(--rule-strong);background:#fff;color:var(--muted)}
+.pipe span.on{border-color:var(--blue);background:var(--tint);color:var(--blue-deep)}
+.pipe b{color:var(--muted);font-weight:400}
+</style>
+</head>
+<body data-root="../" data-post="modern-browsers">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>20</span></nav>
+<h1>How do modern browsers work?</h1>
+<p class="lead">The original post is one picture and a reading list. The picture shows a renderer process turning HTML into a DOM tree on its main thread, while the stylesheet, image and script it references go out as network requests. The reading list is Google's four-part series "Inside look at modern web browser", which the post calls a great read. This page follows that series: the processes a browser runs, what happens during a navigation, how the renderer turns HTML into pixels, and how input reaches the page. Two simulators show what blocks the first paint and what an animation costs. The build at the end serves a page on AWS and Azure so a browser can render it quickly.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Script loading lab</span><span class="chip">Pipeline cost</span><a class="chip" href="https://blog.bytebytego.com/p/how-do-modern-browsers-work">Original post · Mar 15, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="processes"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Part 1</p>
+<h2 id="multi-process" data-toc="Many processes, one browser">Many processes, one browser</h2>
+<p>Chrome is not one program but several cooperating processes, each with its own memory, talking over inter-process communication (IPC):</p>
+<ul>
+<li><b>Browser process.</b> The address bar, bookmarks and back and forward buttons, plus the privileged work a web page may not do itself: network requests and file access.</li>
+<li><b>Renderer process.</b> Everything inside a tab where a website is shown. Usually one per site, and sandboxed.</li>
+<li><b>GPU process.</b> Draws for all tabs, separate because GPU drivers are shared and fragile.</li>
+<li><b>Plugin, extension and utility processes</b> for the rest.</li>
+</ul>
+<p>The split pays off twice. If one tab hangs or crashes, you close it and the others carry on. And a renderer runs in a sandbox, so a compromised page can't read files or other sites' memory directly.</p>
+<p>The cost is memory: each process has its own copy of common structures. Chrome caps the number of processes on low-memory devices and lets tabs from the same site share one.</p>
+</div>
+<div class="prose">
+<h3 style="margin-top:0">Site isolation</h3>
+<p>Since Chrome 67 on desktop, each cross-site iframe gets its own renderer process too. A page from <code>a.com</code> embedding an iframe from <code>b.com</code> runs in two processes. This was a response to Spectre-style attacks, which can read memory within a process: if two sites never share a process, one can't read the other.</p>
+<h3>Servicification</h3>
+<p>The browser's own services (network, storage, audio) are being split into separate processes on powerful hardware, and merged back into one process on constrained devices. The same code serves both, which is the point.</p>
+<div class="callout"><span class="label">See it yourself</span><p>Chrome's Task Manager (Shift + Esc on Windows and Linux, or the More tools menu) lists every process with its memory and CPU, including one per site you have open.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="navigation"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Part 2</p>
+<h2 id="nav" data-toc="What happens in a navigation">What happens in a navigation</h2>
+<p class="lead">The browser process has several threads: a UI thread draws the browser's buttons and address bar, a network thread talks to the network, and a storage thread reads and writes files. A navigation goes through six steps among them.</p>
+<ol class="steps">
+<li><p><b>Handling input.</b> You type in the address bar. The UI thread decides whether it is a search query or a URL.</p></li>
+<li><p><b>Start navigation.</b> The UI thread asks the network thread to fetch the URL. The network thread does the DNS lookup and sets up the TLS connection. A redirect status sends it to a new URL.</p></li>
+<li><p><b>Read the response.</b> The network thread looks at the first bytes: the <code>Content-Type</code> header, and MIME sniffing if that is missing or wrong. HTML goes to a renderer. A zip file goes to the download manager. Safe Browsing and Cross-Origin Read Blocking checks happen here too.</p></li>
+<li><p><b>Find a renderer process.</b> To save time, the UI thread starts a renderer process in parallel with the network request, so one is ready when the data arrives.</p></li>
+<li><p><b>Commit the navigation.</b> The browser process sends an IPC message to the renderer to commit, and the HTML streams across. The address bar and session history update.</p></li>
+<li><p><b>Initial load complete.</b> When the renderer finishes loading, including all <code>onload</code> handlers, it tells the browser process, and the tab's spinner stops.</p></li>
+</ol>
+<p>Two details from the series are worth knowing. Leaving a page first gives its renderer the chance to run <code>beforeunload</code>, which is why a handler there slows every navigation away. And if a service worker is registered for the URL's scope, the network thread hands the request to it first; the worker may answer from a cache without touching the network.</p>
+</div></section>
+
+<section class="sec" id="renderer"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Part 3: the post's diagram</p>
+<h2 id="pipeline" data-toc="Inside the renderer">Inside the renderer</h2>
+<p>The renderer's main thread does most of the work: parsing, style, layout, paint and running your JavaScript. Worker threads run web workers, and a compositor thread and raster threads draw the page.</p>
+<p><b>Parsing.</b> The HTML parser turns the text into the Document Object Model (DOM): the tree of <code>document</code>, <code>body</code>, <code>p</code> and text nodes in the post's picture. HTML is forgiving; a missing closing tag is handled, never an error.</p>
+<p><b>Subresources.</b> The page needs <code>zzz.css</code>, <code>horse.png</code> and <code>zzz.js</code>. A preload scanner reads ahead of the parser and sends requests for them to the network thread in the browser process, the dotted lines in the diagram.</p>
+<p><b>JavaScript can block parsing.</b> When the parser reaches a plain <code>&lt;script&gt;</code>, it stops, fetches and runs the script, and only then carries on, because the script could call <code>document.write()</code> and change the document. <code>async</code> and <code>defer</code> tell the browser it doesn't need to wait.</p>
+</div>
+<div class="prose">
+<p><b>Style.</b> The main thread works out the computed style of every node from the CSS, including the browser's defaults.</p>
+<p><b>Layout.</b> It builds a layout tree with each element's position and size. The layout tree is not the DOM: an element with <code>display: none</code> isn't in it, and a <code>::before</code> pseudo-element with content is, though it isn't in the DOM.</p>
+<p><b>Paint.</b> It records the drawing order as paint records: "background first, then text, then rectangle".</p>
+<p><b>Compositing.</b> The page is split into layers. Raster threads turn each layer's tiles into bitmaps in GPU memory, and the compositor thread assembles them into a compositor frame that is sent, through the browser process, to the GPU. Because the compositor thread doesn't need the main thread, scrolling can stay smooth even while JavaScript runs.</p>
+<div class="callout"><span class="label">Each stage feeds the next</span><p>Change something early in the pipeline and every later stage reruns. A change to an element's width means new layout, new paint and a new composite. A change to <code>transform</code> on its own layer only needs a new composite. The second simulator shows the difference.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="script-lab" data-toc="Script loading lab">Script loading lab</h2>
+<p class="lead">One page, one stylesheet and one script, on a 10 Mbit/s connection. Choose where the script goes and how it loads, and see when the first paint happens and when <code>DOMContentLoaded</code> fires. Parsing the HTML takes 60 ms of main-thread time and painting takes 30 ms.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Main thread and network</span><span id="s-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="s-mode"><span class="label">Script</span><button type="button" class="tb" data-s="head" aria-pressed="true">In head, blocking</button><button type="button" class="tb" data-s="end" aria-pressed="false">End of body</button><button type="button" class="tb" data-s="async" aria-pressed="false">async</button><button type="button" class="tb" data-s="defer" aria-pressed="false">defer</button></div>
+<div class="cols3">
+<div><label class="rng" for="s-rtt">Round trip time <b id="s-rttv"></b><input type="range" id="s-rtt" min="10" max="300" step="10" value="80"></label></div>
+<div><label class="rng" for="s-kb">Script size <b id="s-kbv"></b><input type="range" id="s-kb" min="20" max="1000" step="20" value="300"></label></div>
+<div><label class="rng" for="s-ex">Script run time <b id="s-exv"></b><input type="range" id="s-ex" min="10" max="600" step="10" value="150"></label></div>
+</div>
+<div id="s-svg" style="overflow-x:auto"></div>
+<div class="kv" id="s-kv"></div>
+<p class="muted" id="s-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cost"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="pipeline-cost" data-toc="What a change costs">What a change costs</h2>
+<p>The series warns that updating the rendering pipeline is costly. At 60 frames a second, each frame has about 16.7 ms, and the browser needs part of that for itself. Pick a change an animation makes on every frame and see which stages rerun.</p>
+<p>The numbers are illustrative for a mid-range phone and a busy page, but the order holds everywhere: layout is the most expensive stage to trigger, and compositor-only changes are cheapest.</p>
+<p>Two more tips from the series. Long JavaScript on the main thread delays everything, so split it into small pieces with <code>requestAnimationFrame</code>, or move it to a web worker. And when an animation must stay smooth, animate <code>transform</code> and <code>opacity</code>, which the compositor thread can handle alone.</p>
+</div>
+<div>
+<div class="sim">
+<div class="sim-h"><span class="label">One frame</span><span id="p-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="p-ch"><button type="button" class="tb" data-c="transform" aria-pressed="true">transform</button><button type="button" class="tb" data-c="opacity" aria-pressed="false">opacity</button><button type="button" class="tb" data-c="color" aria-pressed="false">color</button><button type="button" class="tb" data-c="width" aria-pressed="false">width</button><button type="button" class="tb" data-c="dom" aria-pressed="false">add a node</button></div>
+<div class="pipe" id="p-pipe"></div>
+<div class="bars" id="p-bars"></div>
+<p class="muted" id="p-note"></p>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="input"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Part 4</p>
+<h2 id="input-events" data-toc="How input reaches the page">How input reaches the page</h2>
+<p>A tap or a scroll is first seen by the browser process, which only knows where it happened. It sends the event type and coordinates to the renderer.</p>
+<p>If the page has no event listener in that area, the compositor thread can scroll by itself and produce a new frame without the main thread. Areas with listeners are marked as a <b>non-fast scrollable region</b>: input there must wait for the main thread to run the handlers, in case one calls <code>preventDefault()</code>.</p>
+<p>That is why one common pattern hurts: attaching a single <code>touchstart</code> listener to <code>document.body</code> for event delegation marks the whole page as non-fast scrollable. Passing <code>{ passive: true }</code> promises the handler won't cancel scrolling, so the compositor can scroll at once.</p>
+</div>
+<div class="prose">
+<pre class="code"><span class="c">// delegate, but don't block scrolling</span>
+document.body.addEventListener('touchstart', e =&gt; {
+  if (e.target.closest('.card')) highlight(e.target);
+}, { passive: true });</pre>
+<h3>Fewer events per frame</h3>
+<p>Some events fire far more often than the screen refreshes. Chrome coalesces continuous events such as <code>wheel</code>, <code>mousemove</code>, <code>pointermove</code> and <code>touchmove</code>, and delivers them once, just before the next <code>requestAnimationFrame</code>. Discrete events such as <code>keydown</code>, <code>mousedown</code> and <code>touchend</code> are sent at once. A drawing app that needs every point can call <code>getCoalescedEvents()</code> to get the ones that were merged.</p>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A shop's product page, served so a browser can do each step of the navigation and render early: TLS ends at an edge location near the user, the HTML comes from a server-side renderer, and the CSS, scripts and images come from a cache that never needs to ask the origin twice. Zara opens the page on her phone. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Help the preload scanner.</b> The HTML lists the stylesheet in <code>&lt;head&gt;</code>, marks scripts <code>defer</code>, and adds <code>&lt;link rel="preload"&gt;</code> for the hero image, so every subresource request leaves while the first bytes of HTML are still being parsed.</li>
+<li><b>Cache by content.</b> Asset file names include a hash of their contents (<code>app.3f9c1e.js</code>), so they can be cached for a year with <code>Cache-Control: immutable</code>. A deploy publishes new names; only the HTML, which is cached briefly or not at all, has to change.</li>
+<li><b>Measure in real browsers.</b> A lab test on a fast laptop says little about a phone on a train. The page sends its own timings, as measured by the browser, to the monitoring service.</li>
+<li><b>Fewer round trips.</b> The CDN keeps connections to the origin open and compresses responses. Ending TLS at the edge saves Zara the long round trips to the origin region on every new connection.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">"What happens when you type a URL" goes deeper with these points.</p></div>
+<ol class="steps">
+<li><p>Processes: browser, renderer per site, GPU; why they are separate.</p></li>
+<li><p>Navigation: UI thread, network thread, read the response, commit to a renderer.</p></li>
+<li><p>Parse to the DOM; the preload scanner fetches subresources early.</p></li>
+<li><p>Scripts block the parser unless async or defer; CSS blocks rendering.</p></li>
+<li><p>Style, layout, paint, then composite on the compositor thread.</p></li>
+<li><p>Input: non-fast scrollable regions, passive listeners, coalesced events.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why does a plain script tag stop the HTML parser?</summary><div><p>The script might change the document with document.write() or by reading and editing the DOM, so the parser can't know what comes next until the script has run.</p></div></details>
+<details class="qa"><summary>What is the difference between async and defer?</summary><div><p>Both download without blocking the parser. An async script runs as soon as it arrives, in any order, possibly in the middle of parsing. Deferred scripts run in document order after parsing finishes, just before DOMContentLoaded.</p></div></details>
+<details class="qa"><summary>Is the layout tree the same as the DOM?</summary><div><p>No. Elements with display: none are in the DOM but not the layout tree, and pseudo-elements with content are in the layout tree but not the DOM.</p></div></details>
+<details class="qa"><summary>Why can a page keep scrolling smoothly while JavaScript is busy?</summary><div><p>Scrolling is handled by the compositor thread, which moves already-rasterized layers without the main thread, as long as the scrolled area has no blocking input handlers.</p></div></details>
+<details class="qa"><summary>Why does Chrome start a renderer process before the response arrives?</summary><div><p>To save time. The UI thread starts one in parallel with the network request, so a renderer is ready when the HTML comes back. If the response redirects to another site, a different process may be used.</p></div></details>
+<details class="qa"><summary>An animation changes an element's left property every frame and stutters. What do you change?</summary><div><p>Animate transform: translateX() instead. Changing left triggers layout and paint every frame; transform on its own layer only needs compositing.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/how-do-modern-browsers-work">“How do modern browsers work?”</a> (Mar 15, 2022) by Alex Xu, ByteByteGo newsletter, and the series it recommends, Google’s “Inside look at modern web browser” (<a href="https://developer.chrome.com/blog/inside-browser-part1/">part 1</a>, <a href="https://developer.chrome.com/blog/inside-browser-part2/">part 2</a>, <a href="https://developer.chrome.com/blog/inside-browser-part3/">part 3</a>, <a href="https://developer.chrome.com/blog/inside-browser-part4/">part 4</a>). Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: navigation in the browser process, then the renderer pipeline */
+Flow($('#f-main'),{w:1120,h:520,minw:860,label:'A navigation from the address bar to pixels: browser process threads, renderer main thread, compositor and GPU',
+regions:[{x:150,y:40,w:240,h:310,t:'Browser process'},{x:440,y:40,w:660,h:310,t:'Renderer process',fill:1}],
+nodes:{you:{x:60,y:110,k:'user',t:'You'},
+ui:{x:270,y:110,w:170,t:'UI thread',s:'address bar'},
+net:{x:270,y:270,w:170,t:'Network thread',s:'DNS, TLS, HTTP'},
+web:{x:270,y:450,w:170,k:'ext',t:'mysite.com',s:'web server'},
+parse:{x:560,y:110,w:170,t:'Parse HTML',s:'DOM tree'},
+style:{x:770,y:110,w:150,t:'Style',s:'computed styles'},
+layout:{x:980,y:110,w:150,t:'Layout',s:'layout tree'},
+paint:{x:980,y:270,w:150,t:'Paint',s:'paint records'},
+comp:{x:770,y:270,w:170,t:'Compositor thread',s:'layers'},
+raster:{x:560,y:270,w:170,t:'Raster threads',s:'tiles to bitmaps'},
+gpu:{x:770,y:450,w:170,t:'GPU process',s:'draws the frame'}},
+edges:{e1:{a:'you',b:'ui',t:'www.mysite.com',ly:-14},e2:{a:'ui',b:'net',t:'navigate',lx:-40},
+e3:{a:'net',b:'web',o:9,t:'GET /',lx:-34},e4:{a:'web',b:'net',o:9,t:'HTML',lx:34},
+e5:{a:'net',b:'parse',o:8,t:'commit, stream',lx:-18,ly:-22},e6:{a:'parse',b:'net',o:8,t:'css, png, js',lx:24,ly:22},
+e7:{a:'parse',b:'style'},e8:{a:'style',b:'layout'},e9:{a:'layout',b:'paint'},e10:{a:'paint',b:'comp'},
+e11:{a:'comp',b:'raster',o:8},e12:{a:'raster',b:'comp',o:8},e13:{a:'comp',b:'gpu',t:'compositor frame',lx:62},
+e14:{a:'ui',b:'comp',via:[[420,190],[560,190],[700,190]],t:'scroll event',ly:-9}},
+notes:[{x:1090,y:336,t:'main thread: parse → style → layout → paint',a:'end',c:'m'}],
+steps:[{e:['e1'],t:'Handling input',d:'You type in the address bar. The browser process\'s UI thread decides whether the text is a search query or a URL.',p:'URL'},
+{e:['e2','e3'],t:'Start navigation',d:'The UI thread hands the URL to the network thread, which looks up DNS, sets up the TLS connection and sends the request.',p:'GET'},
+{e:['e4'],t:'Read the response',d:'The first bytes arrive. The network thread checks the Content-Type (sniffing it if needed) and runs Safe Browsing. It is HTML, so it goes to a renderer.',p:'HTML'},
+{e:['e5'],t:'Commit to a renderer',d:'A renderer process was started in parallel with the request. The browser process tells it to commit the navigation and streams the HTML over IPC.',p:'IPC'},
+{e:['e6','e7'],t:'Parse, and fetch what the page needs',d:'The main thread parses HTML into the DOM tree from the post\'s diagram. A preload scanner reads ahead and asks the network thread for zzz.css, horse.png and zzz.js. A plain script tag would pause the parser here.',p:'DOM'},
+{e:['e8','e9'],t:'Style, layout, paint',d:'The main thread computes each element\'s style, lays out a tree of boxes with positions and sizes, and records paint operations in order.',p:'boxes'},
+{e:['e10','e11','e12'],t:'Raster and composite',d:'The page is split into layers. Raster threads draw each layer\'s tiles into bitmaps; the compositor thread collects them.',p:'tiles'},
+{e:['e13'],t:'Pixels on screen',d:'The compositor thread sends a compositor frame, through the browser process, to the GPU process, which draws it.',p:'frame'},
+{e:['e14','e13'],t:'Scrolling skips the main thread',d:'You scroll. The browser process sends the event to the compositor thread, which moves the layers and makes a new frame on its own, as long as no handler there needs the main thread.',p:'scroll'}],
+cap:'The post\'s diagram shows the renderer part: HTML parsed into a DOM tree on the main thread, with network requests for the page\'s CSS, image and script. The rest follows Google\'s series.'});
+
+/* script loading lab */
+{
+let mode='head';const BW=1.25,PARSE=60,REND=30,CSSKB=40;
+const ms=v=>Math.round(v)+' ms';
+function model(R,K,X){const t0=3*R,css=t0+R+CSSKB/BW,js=t0+R+K/BW,S=[];let fp,dcl,blocked=0,pe;
+  const seg=(a,b,k)=>{if(b>a)S.push([a,b,k])};
+  if(mode==='head'){const p1=t0+6,bu=Math.max(p1,js,css);seg(t0,p1,'parse');seg(p1,bu,'wait');seg(bu,bu+X,'exec');pe=bu+X+PARSE-6;seg(bu+X,pe,'parse');dcl=pe;seg(pe,pe+REND,'render');fp=pe+REND;blocked=bu-p1+X}
+  else if(mode==='async'){let ex0;if(js<t0+PARSE){seg(t0,js,'parse');seg(js,js+X,'exec');pe=t0+PARSE+X;seg(js+X,pe,'parse');ex0=null}else{pe=t0+PARSE;seg(t0,pe,'parse');ex0=js}
+    dcl=pe;const rr=Math.max(pe,css);
+    if(ex0!=null&&ex0<rr){seg(ex0,ex0+X,'exec');const r2=Math.max(rr,ex0+X);seg(r2,r2+REND,'render');fp=r2+REND}
+    else{seg(rr,rr+REND,'render');fp=rr+REND;if(ex0!=null){const e=Math.max(ex0,fp);seg(e,e+X,'exec')}}}
+  else{pe=t0+PARSE;seg(t0,pe,'parse');const rr=Math.max(pe,css);seg(rr,rr+REND,'render');fp=rr+REND;const e=Math.max(pe,js,css,fp);seg(e,e+X,'exec');dcl=e+X}
+  return{t0,css,js,S,fp,dcl,blocked,pe,R}}
+function draw(m){const end=Math.max(m.fp,m.dcl,m.js,...m.S.map(s=>s[1])),T=end*1.08,x0=120,x1=880,X=t=>x0+t/T*(x1-x0);
+  const C={parse:'#1018EB',wait:'#F5A524',exec:'#D92D20',render:'#12a51f'};
+  let s=`<svg viewBox="0 0 900 230" style="min-width:640px;width:100%;font:12px var(--fm)" role="img" aria-label="Timeline: first paint at ${ms(m.fp)}, DOMContentLoaded at ${ms(m.dcl)}">`;
+  const row=(y,l)=>`<text x="${x0-10}" y="${y+4}" text-anchor="end" fill="#0F0F0F">${l}</text><line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="#d9d9d9"/>`;
+  s+=row(40,'HTML')+row(70,'zzz.css')+row(100,'zzz.js')+row(160,'Main thread');
+  const bar=(a,b,y,c,h)=>`<rect x="${X(a)}" y="${y-(h||8)/2}" width="${Math.max(1.5,X(b)-X(a))}" height="${h||8}" fill="${c}"/>`;
+  s+=bar(0,m.t0,40,'#c8c8c8')+bar(m.t0,m.t0+20,40,'#0F0F0F')+bar(m.t0,m.css-CSSKB/BW,70,'#c8c8c8')+bar(m.css-CSSKB/BW,m.css,70,'#0F0F0F')+bar(m.t0,m.js-(m.js-m.t0-m.R),100,'#c8c8c8')+bar(m.t0+m.R,m.js,100,'#0F0F0F');
+  m.S.forEach(([a,b,k])=>{s+=bar(a,b,160,C[k],22)});
+  [[m.fp,'first paint','#12a51f',196],[m.dcl,'DOMContentLoaded','#1018EB',214]].forEach(([t,l,c,y])=>{s+=`<line x1="${X(t)}" y1="24" x2="${X(t)}" y2="${y-10}" stroke="${c}" stroke-dasharray="3 3"/><text x="${Math.min(X(t),x1-4)}" y="${y}" text-anchor="${X(t)>x1-120?'end':'middle'}" fill="${c}">${l} ${ms(t)}</text>`});
+  s+=`<text x="${x0}" y="20" fill="#6b6b6b">grey: waiting for the network · black: bytes arriving</text></svg>`;
+  $('#s-svg').innerHTML=s+`<p class="muted" style="margin:4px 0 0"><span style="color:#1018EB">■</span> parse <span style="color:#F5A524">■</span> parser blocked <span style="color:#D92D20">■</span> run script <span style="color:#12a51f">■</span> style, layout, paint</p>`}
+function run(){const R=+$('#s-rtt').value,K=+$('#s-kb').value,X=+$('#s-ex').value;
+  $('#s-rttv').textContent=R+' ms';$('#s-kbv').textContent=K+' KB, '+Math.round(K/BW)+' ms to download';$('#s-exv').textContent=X+' ms';
+  const m=model(R,K,X);draw(m);
+  $('#s-kv').innerHTML=[[ms(m.fp),'First paint'],[ms(m.dcl),'DOMContentLoaded'],[ms(m.blocked),'Parser blocked'],[ms(m.js),'Script downloaded']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#s-st');st.className='st '+(m.fp>2500?'bad':m.fp>1200?'wait':'ok');st.textContent='First paint at '+ms(m.fp);
+  const N={head:`The parser stopped at the script tag and waited ${ms(m.blocked)} for the script to download and run (scripts also wait for stylesheets, since they may read styles). Nothing below the tag existed yet, so nothing could paint.`,
+  end:'The whole body was parsed and painted before the script ran. The preload scanner found the script early, so it downloaded in parallel with parsing.',
+  async:m.js<m.t0+PARSE?'The script arrived while the page was still parsing and ran at once, pausing the parser. DOMContentLoaded did not wait for the script itself.':'The script ran whenever it arrived, independent of parsing. DOMContentLoaded did not wait for it, so it fired as soon as parsing finished.',
+  defer:'The script downloaded during parsing and ran after it, in document order, just before DOMContentLoaded. With a preload scanner this matches a script at the end of the body; defer keeps the tag in the head and guarantees order.'};
+  $('#s-note').textContent=N[mode]+` The HTML started arriving after 3 round trips (TCP, TLS, request): ${ms(m.t0)}.`}
+$('#s-mode').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$('#s-mode .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));mode=t.dataset.s;run()});
+['#s-rtt','#s-kb','#s-ex'].forEach(s=>$(s).addEventListener('input',run));run();
+}
+
+/* pipeline cost */
+{
+const ST=[['JS',1],['Style',2],['Layout',7],['Paint',4],['Composite',1.5]];
+const RUN={transform:[1,0,0,0,1],opacity:[1,0,0,0,1],color:[1,1,0,1,1],width:[1,1,1,1,1],dom:[1,1.5,1.15,1,1]};
+const NOTE={transform:'With the element on its own layer, the compositor thread moves it without new layout or paint. This is the cheapest kind of animation.',
+opacity:'Like transform, opacity on its own layer is applied by the compositor alone.',
+color:'Color doesn\'t change any size or position, so layout is skipped, but the element must be repainted.',
+width:'Width changes the element\'s box and can move everything after it, so layout reruns, then paint and composite. Little time is left in the frame.',
+dom:'A new node needs its style computed, a place in the layout tree, paint and composite. Done every frame, it drops frames.'};
+let ch='transform';
+function run(){const r=RUN[ch],v=ST.map(([n,c],i)=>[n,r[i]?c*r[i]:0]),tot=v.reduce((a,x)=>a+x[1],0);
+  $('#p-pipe').innerHTML=v.map(([n,c])=>`<span class="${c?'on':''}">${n}</span>`).join('<b>→</b>');
+  $('#p-bars').innerHTML=v.map(([n,c])=>`<div class="row"><span>${n}</span><span class="tr"><span class="fill" style="width:${c/16.7*100}%"></span></span><span class="v">${c?c.toFixed(1)+' ms':'skipped'}</span></div>`).join('')+`<div class="row"><span><b>Frame total</b></span><span class="tr"><span class="fill ${tot>12?'r':tot>8?'y':'g'}" style="width:${Math.min(100,tot/16.7*100)}%"></span></span><span class="v">${tot.toFixed(1)} / 16.7</span></div>`;
+  const st=$('#p-st');st.className='st '+(tot>12?'bad':tot>8?'wait':'ok');st.textContent=tot>12?'Frames will drop':tot>8?'Tight':'Smooth at 60 fps';$('#p-note').textContent=NOTE[ch]}
+$('#p-ch').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$('#p-ch .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));ch=t.dataset.c;run()});run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1140,h:500,minw:900,label:{aws:'A product page on AWS served for fast rendering: CloudFront, S3 and a server-side renderer on ECS',az:'A product page on Azure served for fast rendering: Front Door, Blob Storage and a server-side renderer on App Service'},
+nodes:{zara:{x:70,y:220,k:'user',any:['Zara','phone']},
+dns:{x:270,y:80,w:150,k:'svc',aws:['Route 53','DNS','Amazon Route 53'],az:['Azure DNS','DNS','Azure DNS'],r:'DNS',n:'Points the shop\'s name at the edge.'},
+edge:{x:300,y:220,w:170,k:'svc',aws:['CloudFront','edge, TLS','Amazon CloudFront'],az:['Front Door','edge, TLS','Azure Front Door'],r:'Edge',n:'Ends TLS near the user and caches assets.'},
+ssr:{x:600,y:110,w:180,k:'svc',aws:['Page renderer','ECS','server-side renderer on Amazon ECS'],az:['Page renderer','App Service','server-side renderer on Azure App Service'],r:'HTML',n:'Fresh HTML with preload hints; cached briefly.'},
+assets:{x:600,y:340,w:180,k:'db',aws:['Assets','S3','Amazon S3 bucket'],az:['Assets','Blob Storage','Azure Blob Storage'],r:'CSS, JS, images',n:'Hashed file names, cached for a year.'},
+api:{x:860,y:110,w:160,k:'db',aws:['Catalog','DynamoDB','Amazon DynamoDB'],az:['Catalog','Cosmos DB','Azure Cosmos DB'],r:'Product data'},
+ci:{x:860,y:340,w:160,k:'svc',any:['CI pipeline','build, upload'],r:'Deploy',n:'Uploads new assets before switching the HTML.'},
+rum:{x:300,y:420,w:170,k:'svc',aws:['CloudWatch RUM','real user timings','Amazon CloudWatch RUM'],az:['App Insights','browser timings','Application Insights JavaScript SDK'],r:'Real user monitoring',n:'Timings measured by real browsers.'}},
+edges:{d1:{a:'zara',b:'dns',t:'lookup',lx:-20,ly:-8},z1:{a:'zara',b:'edge',o:8,t:'GET /p/123',ly:16},z2:{a:'edge',b:'zara',o:8,t:'HTML, then assets',ly:-16},
+h1:{a:'edge',b:'ssr',t:'HTML',lx:-14,ly:-12},a1:{a:'edge',b:'assets',t:'on a cache miss',lx:-20,ly:14},s1:{a:'ssr',b:'api',t:'product',ly:-12},
+c1:{a:'ci',b:'assets',t:'upload',ly:-12},r1:{a:'zara',b:'rum',t:'timings',lx:-24,ly:10}},
+steps:[{e:['d1'],t:'Zara types the shop\'s address',d:'Her browser\'s network thread looks up the name in {dns}, which returns the address of a nearby {edge} location.',p:'DNS'},
+{e:['z1'],t:'A short trip for TLS',d:'The TCP and TLS handshakes happen with the edge location, a few milliseconds away, not with the origin region on another continent.',p:'TLS'},
+{e:['h1','s1','-s1','-h1'],t:'Fresh HTML',d:'The edge forwards the request for the page to the {ssr}, which reads the product from the {api} and returns HTML: stylesheet in the head, scripts marked defer, a preload link for the hero image.',p:'HTML'},
+{e:['z2'],t:'Parsing starts at once',d:'The HTML streams to Zara\'s renderer process. The preload scanner sees the stylesheet, the scripts and the hero image in the first kilobytes and requests all of them together.',p:'parse'},
+{e:['z1','z2'],t:'Assets from the edge cache',d:'The CSS, scripts and image are served from the edge cache. They were requested by other shoppers earlier and are cached for a year under their hashed names, so {assets} is not touched.',p:'hit'},
+{e:['r1'],t:'Measure what Zara saw',d:'After the page loads, a small script sends the browser\'s own timings, such as when the largest image was painted, to {rum}. The team watches the 75th percentile, not the average.',p:'LCP'},
+{e:['c1'],t:'Deploying a change',d:'The {ci} uploads assets with new hashed names first, then switches the renderer to HTML that points at them. Old pages keep working with the old files; nothing in the cache needs to be invalidated.',p:'deploy'}],
+extra:[['Compression','CloudFront compression (Brotli, gzip)','Front Door compression','Smaller transfers for HTML, CSS and JS.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

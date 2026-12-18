@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment security, threat by threat</title>
+<meta name="description" content="Eavesdropping, tampering, man-in-the-middle, card theft, DDoS, data loss and fraud: the control that answers each, with tokenization, HMAC and fraud-scoring demos.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="payment-security">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Payments</span><span>/</span><span>07</span></nav>
+<h1>Payment security, threat by threat</h1>
+<p class="lead">This post followed the payment system post a few weeks later. It is a single table: eight problems that come up in payment security, each with the usual solution. Below are the same eight in the same order, then a closer look at tokenization, certificates, tampering, DDoS and data loss, PCI DSS and fraud.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">2 walkthroughs</span><span class="chip">Tokenization, HMAC and fraud demos</span><a class="chip" href="https://blog.bytebytego.com/p/payment-security">Original post · Dec 28, 2021</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="threats"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Threat model</p>
+<h2 id="threat-table" data-toc="Threats and controls">Threats and controls</h2>
+<p class="lead">The middle column is the solution as the original table gives it. The other columns add what it looks like in practice.</p>
+<table class="stack">
+<thead><tr><th>Problem</th><th>Solution in the post</th><th>In practice</th><th>Where it lives</th></tr></thead>
+<tbody>
+<tr><td><b>Request/response eavesdropping</b></td><td>Use HTTPS</td><td>TLS 1.2 or later on every hop, including service to service (mTLS)</td><td>Load balancer, service mesh</td></tr>
+<tr><td><b>Data tampering</b></td><td>Enforce encryption and integrity monitoring</td><td>Encrypt in transit and at rest; signed webhooks (HMAC); alerts on unexpected changes to data and config</td><td>API layer, databases, audit logs</td></tr>
+<tr><td><b>Man-in-the-middle attack</b></td><td>Use SSL and authentication certificates</td><td>Validate the certificate chain, HSTS, certificate pinning in mobile apps</td><td>Client apps</td></tr>
+<tr><td><b>Data loss</b></td><td>Replicate the database across regions and take snapshots</td><td>Cross-region replica, point-in-time recovery, restores that are tested</td><td>Database layer</td></tr>
+<tr><td><b>Distributed denial-of-service (DDoS)</b></td><td>Rate limiting and firewall</td><td>Rate limits per IP, key and card; WAF rules; DDoS protection at the edge</td><td>Edge</td></tr>
+<tr><td><b>Card theft</b></td><td>Tokenization: store and pay with tokens instead of real card numbers</td><td>The PSP keeps the card in its vault and returns a token</td><td>PSP vault</td></tr>
+<tr><td><b>PCI compliance</b></td><td>PCI DSS, the security standard for organizations that handle branded credit cards</td><td>Keep card data out of your systems so fewer of them are in scope</td><td>Whole organization</td></tr>
+<tr><td><b>Fraud</b></td><td>Address verification, card verification value (CVV), user behavior analysis, and so on</td><td>3-D Secure for risky payments, velocity rules, device signals, a scoring model</td><td>Risk service</td></tr>
+</tbody></table>
+</div></section>
+
+<section class="sec soft" id="transport"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Walkthrough 2</p>
+<h2 id="mitm" data-toc="TLS, MITM and pinning">TLS, MITM and pinning</h2>
+<div class="cols">
+<div class="prose">
+<p>TLS encrypts traffic and proves the server's identity with a certificate chain that ends at a certificate authority (CA) the device already trusts. An attacker in the middle can relay bytes, but can't produce a valid certificate for your domain unless a trusted CA signs one.</p>
+<p>Two gaps remain: a device that has been tricked into trusting the attacker's root CA, and a mis-issued certificate. <b>Certificate pinning</b> closes both for mobile apps: the app ships with the hash of the expected public key and rejects anything else, whatever the chain says.</p>
+</div>
+<div class="callout warn"><span class="label">Pinning has a cost</span><p>If you rotate keys without shipping the new pin first, every installed app stops working. Pin to two or more keys (current plus backup) and pin the intermediate or public key, not the leaf certificate.</p></div>
+</div>
+<figure id="f-mitm"></figure>
+</div></section>
+
+<section class="sec" id="tokenize"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="token-lab" data-toc="Tokenization lab">Tokenization lab</h2>
+<p class="lead">Use a test number such as 4242 4242 4242 4242. The PSP checks it with the Luhn algorithm, stores it encrypted in the vault and returns a token. The merchant's database only ever sees the token and the last four digits.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">PSP vault · test mode</span><span id="t-st" class="st wait">Waiting for a card</span></div>
+<div class="sim-b">
+<div class="ctl"><input type="text" id="t-pan" value="4242 4242 4242 4242" inputmode="numeric" aria-label="Card number" style="flex:1;min-width:220px;font-family:var(--fm)"><button class="tb pri" id="t-go" type="button">Tokenize</button><button class="tb" id="t-bad" type="button">Try a typo</button></div>
+<p id="t-luhn" class="muted"></p>
+<div class="cols">
+<div><span class="label">Token vault (PSP, PCI scope)</span>
+<table><thead><tr><th>Token</th><th>Encrypted card number</th></tr></thead><tbody id="t-vault"><tr><td colspan="2" class="muted">Empty</td></tr></tbody></table></div>
+<div><span class="label">Orders DB (merchant, out of scope)</span>
+<table><thead><tr><th>Order</th><th>Token</th><th>Card</th></tr></thead><tbody id="t-mdb"><tr><td colspan="3" class="muted">Empty</td></tr></tbody></table></div>
+</div>
+<div class="ctl" style="margin-top:14px"><span class="label">Who asks to detokenize?</span><button class="tb" id="t-dm" type="button">Merchant server</button><button class="tb" id="t-dp" type="button">PSP charge service</button></div>
+<div class="log" id="t-log" aria-live="polite"></div>
+</div>
+</div>
+<div class="cols3">
+<div class="card"><span class="label">Vault token</span><h4>Random, mapped in a vault</h4><p>The token has no mathematical link to the card. Stealing tokens without the vault gives an attacker nothing they can use.</p></div>
+<div class="card"><span class="label">Network token</span><h4>Issued by the card scheme</h4><p>The card network issues a token bound to one merchant, with a cryptogram per transaction. It stays valid when the physical card is reissued.</p></div>
+<div class="card"><span class="label">Device token</span><h4>Wallets on phones</h4><p>Mobile wallets store a device-specific account number in a secure element and send a one-time cryptogram per payment.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="integrity"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="hmac" data-toc="Tamper detection with HMAC">Tamper detection with HMAC</h2>
+<div class="cols">
+<div class="prose">
+<p>Encryption hides data. Integrity proves it hasn't changed. A PSP sends you webhooks, such as "payment pi_42 succeeded, amount 100.00". How do you know the PSP sent it and nobody altered it?</p>
+<p>Both sides share a secret. The sender computes <code>HMAC-SHA256(secret, timestamp + body)</code> and sends it in a header. The receiver recomputes it and compares the two in constant time. Change a single character, and the signature doesn't match. Including a timestamp stops replays of old messages.</p>
+<pre class="code"><span class="k">def</span> verify(body, header, secret):
+    ts, sig = parse(header)          <span class="c"># "t=1700000000,v1=5f2c…"</span>
+    <span class="k">if</span> abs(now() - ts) > <span class="s">300</span>: <span class="k">return</span> <span class="k">False</span>   <span class="c"># replay window</span>
+    expected = hmac_sha256(secret, f<span class="s">"{ts}.{body}"</span>)
+    <span class="k">return</span> constant_time_eq(expected, sig)</pre>
+</div>
+<div class="sim" style="margin-top:0">
+<div class="sim-h"><span class="label">Webhook in transit</span><span id="h-st" class="st wait">Not sent</span></div>
+<div class="sim-b">
+<label class="rng" for="h-body">Body the PSP signs<input type="text" id="h-body" value='{"id":"pi_42","status":"succeeded","amount":10000}'></label>
+<button class="tb pri" id="h-sign" type="button">Sign and send</button>
+<label class="rng" for="h-wire" style="margin-top:14px">Body on the wire (edit it to tamper)<input type="text" id="h-wire" value=""></label>
+<div class="ctl"><button class="tb" id="h-ver" type="button">Receiver verifies</button><button class="tb" id="h-atk" type="button">Attacker changes amount</button></div>
+<div class="log" id="h-log"></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="availability"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Availability</p>
+<h2 id="ddos" data-toc="DDoS and data loss">DDoS and data loss</h2>
+<div class="cols">
+<div>
+<h3 style="margin-top:0">Defending against floods, layer by layer</h3>
+<ol class="steps">
+<li><p><b>Anycast edge or scrubbing.</b> Absorbs volumetric attacks (L3/L4) far from your servers.</p></li>
+<li><p><b>WAF.</b> Blocks malformed and known-bad requests (L7), bots and credential stuffing.</p></li>
+<li><p><b>Rate limits.</b> Per IP, per API key, per card number, per account. Card-testing attacks show up as many small authorizations from one source.</p></li>
+<li><p><b>Load shedding.</b> When overloaded, reject cheap requests early with 429 or 503 so payments in flight can finish.</p></li>
+<li><p><b>Autoscaling,</b> with limits so an attack doesn't become a cloud bill.</p></li>
+</ol>
+<p class="muted">The token bucket used for rate limits is animated in the <a href="flash-sale.html#limit">flash sale post</a>.</p>
+</div>
+<div>
+<h3 style="margin-top:0">Never losing a payment record</h3>
+<table class="stack"><thead><tr><th>Technique</th><th>Protects against</th><th>RPO</th></tr></thead><tbody>
+<tr><td>Synchronous replica, same region</td><td>Disk or host failure</td><td>0</td></tr>
+<tr><td>Async replica, other region</td><td>Region outage</td><td>Seconds</td></tr>
+<tr><td>Point-in-time recovery (WAL archive)</td><td>Bad deploy, dropped table</td><td>Minutes</td></tr>
+<tr><td>Daily immutable snapshot</td><td>Ransomware, operator error</td><td>24 h</td></tr>
+</tbody></table>
+<div class="callout"><span class="label">Restore drills</span><p>A backup nobody has restored is a hope, not a backup. Schedule restores and time them: that number is your real RTO.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="pci"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Compliance</p>
+<h2 id="pci-dss" data-toc="PCI DSS and scope">PCI DSS and scope</h2>
+<div class="cols">
+<div class="prose">
+<p>The Payment Card Industry Data Security Standard applies to every system that stores, processes or transmits card numbers, and to anything connected to those systems. Its 12 requirements cover networks, data protection, vulnerability management, access control, monitoring and policy.</p>
+<p>The cheapest way to comply is <b>scope reduction</b>. If card numbers go straight from the browser to the PSP through hosted fields, your servers never see them. A merchant like that fills in a short self-assessment (SAQ A) instead of the full assessment (SAQ D) with hundreds of controls.</p>
+</div>
+<table class="stack"><thead><tr><th>Goal</th><th>Requirements (v4.0)</th></tr></thead><tbody>
+<tr><td>Secure networks</td><td>1 network controls · 2 secure configs</td></tr>
+<tr><td>Protect account data</td><td>3 protect stored data · 4 encrypt in transit</td></tr>
+<tr><td>Vulnerability management</td><td>5 anti-malware · 6 secure software</td></tr>
+<tr><td>Access control</td><td>7 need to know · 8 identify users · 9 physical access</td></tr>
+<tr><td>Monitor and test</td><td>10 log and monitor · 11 test regularly</td></tr>
+<tr><td>Policy</td><td>12 security policy and programme</td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="sec" id="fraud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="fraud-score" data-toc="Fraud scoring">Fraud scoring</h2>
+<p class="lead">Fraud engines combine signals into a score. Low scores pass, middle scores get a 3-D Secure challenge (the bank asks the cardholder to confirm), high scores are declined. Toggle signals to see the decision. The weights are illustrative; real systems learn them.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Risk engine · $240 order</span><span id="f-st" class="st ok">Approve</span></div>
+<div class="sim-b">
+<div class="cols">
+<div id="f-sig"></div>
+<div><div class="bars" id="f-bars"></div><div class="kv" id="f-kv"></div></div>
+</div>
+</div>
+</div>
+<div class="cols3">
+<div class="card"><span class="label">AVS</span><h4>Address verification</h4><p>The issuer compares the billing address numbers with what it has on file and returns a match code.</p></div>
+<div class="card"><span class="label">CVV</span><h4>Card verification value</h4><p>Proves the buyer has the card. PCI DSS forbids storing it after authorization, even encrypted.</p></div>
+<div class="card"><span class="label">3-D Secure</span><h4>Step-up authentication</h4><p>The issuer authenticates the cardholder (app or one-time code). Liability for fraud usually shifts to the issuer.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The eight rows of the table, placed on one checkout. Alice pays with a card in a shop's mobile app, and each step below says which row it answers and which service does the work.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The card never reaches the shop.</b> The PSP's own card fields send the number straight to the PSP. Only the token comes back, which is what keeps PCI scope small.</li>
+<li><b>Managed checks are not an audit.</b> Security Hub and Defender for Cloud report against PCI DSS controls, but a qualified assessor (or a self-assessment questionnaire) is still required.</li>
+<li><b>Fraud tools.</b> Many shops rely on the PSP's built-in screening (Stripe Radar, Adyen RevenueProtect) and add their own model only when they need more control.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Go through the eight problems in order, then spend most of the time on tokenization and PCI scope.</p></div>
+<ol class="steps">
+<li><p>TLS everywhere, mTLS inside, pinning in mobile apps.</p></li>
+<li><p>Hosted fields so card numbers never reach your servers.</p></li>
+<li><p>Tokens in your database; vault with HSM-held keys at the PSP.</p></li>
+<li><p>Signed, timestamped webhooks; idempotent handlers.</p></li>
+<li><p>Rate limits per IP, key and card; WAF; load shedding.</p></li>
+<li><p>Fraud scoring with 3-D Secure for the grey zone.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why is a token safer than an encrypted card number in your database?</summary><div><p>An encrypted card number can be decrypted by anyone who gets the key, and the key usually lives near the data. A vault token has no relationship to the card at all; it's only meaningful inside the PSP's vault.</p></div></details>
+<details class="qa"><summary>HTTPS is on. Why also sign webhooks?</summary><div><p>TLS protects the connection, not the origin of the request. Anyone can POST to your webhook URL over HTTPS. The HMAC proves the PSP sent it and that the body is unchanged.</p></div></details>
+<details class="qa"><summary>Why compare signatures in constant time?</summary><div><p>A normal string compare returns at the first differing byte. Measuring response times lets an attacker guess a valid signature byte by byte.</p></div></details>
+<details class="qa"><summary>You see 3,000 $1 authorizations from one IP in ten minutes. What is it?</summary><div><p>Card testing: checking which stolen numbers work before using them. Rate limit per IP and per account, require CAPTCHA or 3-D Secure, and block the pattern.</p></div></details>
+<details class="qa"><summary>Can you store the CVV for one-click checkout?</summary><div><p>No. PCI DSS forbids storing sensitive authentication data after authorization. Use a stored token plus a network token or 3-D Secure instead.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/payment-security">“Payment security”</a> (Dec 28, 2021) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:520,minw:820,label:'Tokenized card payment',
+regions:[{x:20,y:20,w:370,h:270,t:'Shopper\'s browser'},{x:430,y:20,w:550,h:270,t:'PSP · PCI DSS level 1',fill:1},{x:20,y:330,w:640,h:170,t:'Merchant · no card numbers'}],
+nodes:{user:{x:80,y:150,k:'user',t:'Shopper'},iframe:{x:270,y:95,k:'app',t:'Card fields',s:'iframe served by PSP'},page:{x:270,y:225,k:'app',t:'Checkout page'},
+tok:{x:560,y:95,k:'svc',t:'Tokenize API'},vault:{x:850,y:95,w:160,k:'db',t:'Token vault',s:'HSM keys'},chg:{x:560,y:225,k:'svc',t:'Charge API'},fraud:{x:850,y:225,w:160,t:'Fraud engine',s:'AVS · CVV · signals'},
+waf:{x:120,y:425,w:150,t:'WAF + rate limit'},api:{x:330,y:425,t:'Merchant API'},mdb:{x:550,y:425,w:150,k:'db',t:'Orders DB',s:'tokens only'},
+net:{x:860,y:425,w:190,k:'ext',t:'Card network\n+ issuing bank'}},
+edges:{u1:{a:'user',b:'iframe',t:'card no.'},e2:{a:'iframe',b:'tok',o:-9,t:'PAN · TLS',ly:-10},e2r:{a:'tok',b:'iframe',o:-9,t:'tok_9f2c',ly:10},e3:{a:'tok',b:'vault',t:'encrypt'},e4:{a:'iframe',b:'page',t:'token',lx:30},
+e5:{a:'page',b:'waf',t:'POST /pay',lx:-34,ly:-22},e6:{a:'waf',b:'api'},e7:{a:'api',b:'mdb',t:'save'},e8:{a:'api',b:'chg',t:'charge(token)',lx:40,ly:10},e9:{a:'chg',b:'fraud',t:'score'},e10:{a:'chg',b:'vault',t:'detokenize',lx:-14,ly:-12},e11:{a:'chg',b:'net',t:'authorize',lx:30}},
+steps:[{e:['u1'],t:'Shopper types the card into PSP fields',d:'The card inputs are an iframe served by the PSP. The merchant\'s page can\'t read them, so card numbers never touch merchant code.',p:'4242…'},
+{e:['e2','e3'],t:'The PSP tokenizes',d:'The card number (PAN) travels over TLS to the PSP, which checks it, encrypts it with keys held in a hardware security module and stores it in the vault.',p:'PAN'},
+{e:['e2r','e4'],t:'A token comes back',d:'The browser gets <code>tok_9f2c</code>, a random reference with no mathematical link to the card number.',p:'tok_9f2c'},
+{e:['e5','e6'],t:'Checkout posts the token',d:'The order goes to the merchant through the WAF and rate limiter, which filter bots and card-testing bursts.',p:'token'},
+{e:['e7'],t:'Merchant stores the token',d:'The orders table has the token, brand and last four digits. A breach here leaks nothing usable.',p:'save'},
+{e:['e8','e9'],t:'Charge by token, score for fraud',d:'The merchant calls the PSP with the token and an idempotency key. The fraud engine scores the attempt.',p:'charge'},
+{e:['-e10','e11'],t:'Only the PSP sees the card again',d:'Inside its PCI scope, the PSP looks up the PAN in the vault and sends the authorization to the card network.',p:'auth'}],
+cap:'Tokenization moves card numbers out of the merchant\'s systems and into a vault built for them.'});
+
+Flow($('#f-mitm'),{w:900,h:380,minw:700,manual:true,label:'Man-in-the-middle with certificate pinning',
+nodes:{app:{x:110,y:120,k:'app',w:160,t:'Mobile app',s:'pins key sha256/Xy…'},mitm:{x:450,y:120,k:'pink',w:170,t:'Attacker proxy',s:'hostile Wi-Fi'},srv:{x:790,y:120,k:'svc',w:170,t:'api.shop.example'},
+ts:{x:110,y:300,k:'doc',w:170,t:'Trust store',s:'+ pinned keys'},ca:{x:790,y:300,k:'doc',w:170,t:'Real certificate',s:'signed by public CA'}},
+edges:{c1:{a:'app',b:'mitm',o:-12,t:'ClientHello',ly:-12},c2:{a:'mitm',b:'srv',o:-12,t:'ClientHello',ly:-12},c3:{a:'srv',b:'mitm',o:-12,t:'real cert',ly:12},c4:{a:'mitm',b:'app',o:-12,t:'forged cert',ly:12},c5:{a:'app',b:'ts',t:'check chain + pin',lx:66},cr:{a:'srv',b:'ca',t:'owns',lx:-30}},
+steps:[{e:['c1'],t:'The app starts a TLS handshake',d:'It thinks it\'s talking to the API, but the attacker controls the Wi-Fi and receives the connection.',p:'hello'},
+{e:['c2','c3'],t:'The attacker relays to the real server',d:'The real server answers with its genuine certificate. The attacker can see it but can\'t reuse it without the private key.',p:'cert'},
+{e:['c4'],t:'The attacker presents a forged certificate',d:'A certificate for api.shop.example, signed by the attacker\'s own CA.',p:'forged'},
+{e:['c5'],t:'Chain validation fails',d:'The forged chain doesn\'t end at a CA in the trust store, so the handshake aborts. <b>Unless</b> the device was tricked into installing the attacker\'s root CA.',p:'verify'},
+{e:['c5'],n:['app','ts','mitm'],t:'Pinning catches it anyway',d:'Even with a rogue root installed, the forged certificate\'s public key hash doesn\'t match the pinned hash. The app refuses to send anything.',p:'pin ✗'}],
+cap:'Press Play. TLS stops most interception; pinning stops the rest in apps you control.'});
+
+/* tokenization lab */
+const luhn=d=>{let s=0,alt=false;for(let i=d.length-1;i>=0;i--){let n=+d[i];if(alt){n*=2;if(n>9)n-=9}s+=n;alt=!alt}return s%10===0};
+const brand=d=>/^4/.test(d)?'Visa':/^(5[1-5]|2[2-7])/.test(d)?'Mastercard':/^3[47]/.test(d)?'Amex':'Card';
+const rnd=(n,a='0123456789abcdef')=>{const b=new Uint8Array(n);crypto.getRandomValues(b);return[...b].map(x=>a[x%a.length]).join('')};
+const vault={},mdb=[];let ord=1001;
+const tlog=(h)=>{const l=$('#t-log');l.innerHTML+=h+'\n';l.scrollTop=1e6};
+const pan=$('#t-pan');
+const chk=()=>{const d=pan.value.replace(/\D/g,'');const ok=d.length>=12&&d.length<=19&&luhn(d);$('#t-luhn').innerHTML=d.length?`${d.length} digits · Luhn check: <b style="color:${ok?'var(--green-deep)':'var(--red)'}">${ok?'passes':'fails'}</b> · ${esc(brand(d))}`:'';return ok};
+pan.addEventListener('input',chk);chk();
+const st=(el,c,t)=>{el.className='st '+c;el.textContent=t};
+function render(){
+  const v=Object.entries(vault);
+  $('#t-vault').innerHTML=v.length?v.map(([t,e])=>`<tr><td><code>${t}</code></td><td><code style="font-size:12px">${e.ct.slice(0,24)}…</code></td></tr>`).join(''):'<tr><td colspan="2" class="muted">Empty</td></tr>';
+  $('#t-mdb').innerHTML=mdb.length?mdb.map(r=>`<tr><td>#${r.o}</td><td><code>${r.t}</code></td><td>${esc(r.b)} ·${r.l}</td></tr>`).join(''):'<tr><td colspan="3" class="muted">Empty</td></tr>';
+}
+$('#t-go').addEventListener('click',()=>{const d=pan.value.replace(/\D/g,'');
+  tlog(`<span class="b">browser → PSP</span>  POST /tokens  (TLS)  pan=${'•'.repeat(Math.max(0,d.length-4))}${d.slice(-4)}`);
+  if(!chk()){tlog('<span class="r">PSP</span>  400 invalid_number: Luhn check failed, nothing stored');st($('#t-st'),'bad','Rejected');return}
+  const t='tok_'+rnd(8,'abcdefghijklmnopqrstuvwxyz0123456789');vault[t]={pan:d,ct:'AES-GCM:'+rnd(32)};
+  mdb.push({o:ord++,t,b:brand(d),l:d.slice(-4)});
+  tlog(`<span class="g">PSP</span>  encrypt with HSM key → vault  ·  return <b>${t}</b>`);
+  tlog(`<span class="d">merchant</span>  INSERT order (token=${t}, last4=${d.slice(-4)})`);
+  st($('#t-st'),'ok','Token issued');render()});
+$('#t-bad').addEventListener('click',()=>{pan.value='4242 4242 4242 4243';chk()});
+$('#t-dm').addEventListener('click',()=>{const t=mdb.length?mdb[mdb.length-1].t:'tok_?';tlog(`<span class="r">merchant server</span>  GET /vault/${t}/pan  →  403 forbidden: merchants can charge a token, never read it`);st($('#t-st'),'bad','Denied')});
+$('#t-dp').addEventListener('click',()=>{const r=mdb[mdb.length-1];if(!r){tlog('<span class="d">no tokens yet</span>');return}const d=vault[r.t].pan;tlog(`<span class="g">PSP charge service</span>  decrypt ${r.t} inside the vault → ${d.slice(0,6)}••••••${d.slice(-4)} → card network`);st($('#t-st'),'ok','Authorized')});
+render();
+
+/* HMAC lab */
+const enc=s=>new TextEncoder().encode(s);
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+async function mac(k,m){if(crypto.subtle){const key=await crypto.subtle.importKey('raw',enc(k),{name:'HMAC',hash:'SHA-256'},false,['sign']);return hex(await crypto.subtle.sign('HMAC',key,enc(m)))}
+  let h=2166136261;for(const c of k+'|'+m){h^=c.charCodeAt(0);h=Math.imul(h,16777619)>>>0}return 'toy-'+h.toString(16)}
+const SECRET='whsec_demo',hl=$('#h-log');let sent=null;
+const hlog=h=>{hl.innerHTML+=h+'\n';hl.scrollTop=1e6};
+$('#h-sign').addEventListener('click',async()=>{const ts=Math.floor(Date.now()/1000),b=$('#h-body').value;const sig=await mac(SECRET,ts+'.'+b);sent={ts,sig};$('#h-wire').value=b;
+  hlog(`<span class="b">PSP</span>  t=${ts}  v1=${sig.slice(0,20)}…`);st($('#h-st'),'wait','In transit')});
+$('#h-atk').addEventListener('click',()=>{if(!sent){hlog('<span class="d">sign and send first</span>');return}$('#h-wire').value=$('#h-wire').value.replace(/"amount":\d+/,'"amount":1');hlog('<span class="y">attacker</span>  rewrote amount to 1 (signature header unchanged)')});
+$('#h-ver').addEventListener('click',async()=>{if(!sent){hlog('<span class="d">sign and send first</span>');return}const exp=await mac(SECRET,sent.ts+'.'+$('#h-wire').value);const ok=exp===sent.sig;
+  hlog(`<span class="d">receiver</span>  expected ${exp.slice(0,20)}…  ${ok?'<span class="g">match → accept</span>':'<span class="r">mismatch → 400, drop</span>'}`);st($('#h-st'),ok?'ok':'bad',ok?'Verified':'Tampered')});
+
+/* fraud scoring */
+const SIG=[['avs','Billing address mismatch (AVS)',20],['cvv','CVV check failed',35],['dev','New device and new account',10],['geo','IP country differs from card country',20],['vel','4 cards tried from this device in 10 min',30],['amt','Amount 6× the customer\'s average',15],['mail','Disposable email domain',10],['tds','3-D Secure already passed',-35]];
+$('#f-sig').innerHTML=SIG.map(([k,l,w])=>`<label class="chk" style="display:flex"><input type="checkbox" data-k="${k}"> ${esc(l)} <span class="muted" style="margin-left:auto;font:12px var(--fm)">${w>0?'+':''}${w}</span></label>`).join('');
+function score(){const on=new Set($$('#f-sig input:checked').map(i=>i.dataset.k));let s=5;const parts=[];SIG.forEach(([k,l,w])=>{if(on.has(k)){s+=w;parts.push([l,w])}});s=Math.max(0,Math.min(100,s));
+  const dec=s<30?['ok','Approve']:s<60?['wait','Challenge with 3-D Secure']:['bad','Decline'];st($('#f-st'),dec[0],dec[1]);
+  $('#f-bars').innerHTML=`<div class="row"><span>Risk score</span><span class="tr"><span class="fill ${s<30?'g':s<60?'y':'r'}" style="width:${s}%"></span></span><span class="v">${s}</span></div><div class="row"><span>Approve</span><span class="tr"><span class="fill g" style="width:30%"></span></span><span class="v">0–29</span></div><div class="row"><span>Challenge</span><span class="tr"><span class="fill y" style="left:30%;width:30%"></span></span><span class="v">30–59</span></div><div class="row"><span>Decline</span><span class="tr"><span class="fill r" style="left:60%;width:40%"></span></span><span class="v">60+</span></div>`;
+  $('#f-kv').innerHTML=[[s,'Score'],[parts.length,'Signals on'],[dec[1].split(' ')[0],'Decision']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('')}
+$('#f-sig').addEventListener('change',score);score();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'Payment security controls on AWS',az:'Payment security controls on Azure'},
+regions:[{x:180,y:110,w:915,h:430,t:{aws:'Shop on AWS',az:'Shop on Azure'}}],
+nodes:{user:{x:70,y:180,k:'user',any:['Alice','mobile app']},
+edge:{x:290,y:180,w:170,k:'svc',aws:['CloudFront','Shield + WAF','Amazon CloudFront with AWS Shield Advanced and AWS WAF'],az:['Front Door','DDoS + WAF','Azure Front Door Premium with WAF and Azure DDoS Protection'],r:'DDoS',n:'Rate-based rules and firewall rules at the edge.'},
+lb:{x:510,y:180,w:160,k:'svc',aws:['ALB','TLS · ACM cert','Application Load Balancer with an AWS Certificate Manager certificate'],az:['App Gateway','TLS · Key Vault cert','Azure Application Gateway with a Key Vault certificate'],r:'Eavesdropping, man in the middle',n:'HTTPS with managed certificates; the app pins the public key.'},
+app:{x:740,y:180,w:150,k:'svc',aws:['EKS','checkout service','Amazon EKS'],az:['AKS','checkout service','Azure Kubernetes Service'],r:'Checkout service',n:'Handles tokens only.'},
+psp:{x:985,y:60,w:170,k:'ext',any:['Stripe / Adyen','card fields + vault','PSP card fields and card vault'],r:'Card theft',n:'Tokenization happens here, outside both clouds.'},
+kms:{x:510,y:330,w:150,k:'svc',aws:['KMS','keys','AWS KMS'],az:['Key Vault','keys','Azure Key Vault Managed HSM'],r:'Encryption keys',n:'Keys never leave the HSM-backed service.'},
+db:{x:740,y:330,w:150,k:'db',aws:['Aurora','tokens, orders','Amazon Aurora PostgreSQL encrypted with KMS'],az:['SQL Database','tokens, orders','Azure SQL Database with TDE and a customer-managed key'],r:'Data tampering: encryption',n:'Encrypted at rest; only tokens and last four digits stored.'},
+fraud:{x:985,y:330,w:170,k:'svc',aws:['SageMaker','fraud model','Amazon SageMaker AI endpoint'],az:['Azure ML','fraud model','Azure Machine Learning online endpoint'],r:'Fraud: user behavior analysis',n:'Adds behavior signals to the PSP\'s AVS and CVV results.'},
+audit:{x:510,y:480,w:170,k:'svc',aws:['Security Hub','PCI DSS checks','AWS Security Hub PCI DSS standard, with CloudTrail and GuardDuty'],az:['Defender for Cloud','PCI DSS checks','Microsoft Defender for Cloud regulatory compliance, with Microsoft Sentinel'],r:'PCI compliance, integrity monitoring',n:'Continuous checks and alerts on unexpected changes.'},
+dr:{x:740,y:480,w:150,k:'db',aws:['Global Database','2nd region + backups','Aurora Global Database and AWS Backup'],az:['Geo-replica','2nd region + backups','Azure SQL active geo-replication and long-term backup retention'],r:'Data loss',n:'Copy in another region, plus snapshots.'},
+hook:{x:985,y:480,w:170,k:'svc',aws:['Lambda','webhook: HMAC check','AWS Lambda'],az:['Functions','webhook: HMAC check','Azure Functions'],r:'Data tampering: integrity',n:'Rejects webhooks whose signature or timestamp is wrong.'}},
+edges:{s1:{a:'user',b:'edge',t:'HTTPS',ly:-12},s2:{a:'edge',b:'lb'},s3:{a:'lb',b:'app'},s4:{a:'user',b:'psp',via:[[70,60]],ap:[70,142],bp:[900,60],t:'card number, straight to the PSP',lx:380,ly:-10},
+s6:{a:'app',b:'psp',t:'charge token',lx:-58,ly:4},s7:{a:'app',b:'db',t:'token',lx:30},s8:{a:'kms',b:'db',t:'keys',ly:-12},s9:{a:'db',b:'dr',t:'replicate',lx:40},s10:{a:'app',b:'fraud',t:'score',lx:-10,ly:-10},
+s11:{a:'psp',b:'hook',via:[[1085,60],[1085,480]],ap:[1070,60],bp:[1070,480]},s12:{a:'hook',b:'db',t:'update',lx:10,ly:12},s13:{a:'audit',b:'db',t:'monitor',lx:-20,ly:10}},
+steps:[{e:['s1','s2','s3'],t:'1. HTTPS all the way',d:'Alice opens checkout. The app talks HTTPS to {edge} and then {lb}. It pins the server\'s public key, so a fake certificate on public Wi-Fi is rejected. (Eavesdropping, man in the middle.)',p:'TLS'},
+{e:['s1'],t:'2. Floods stop at the edge',d:'If one IP starts sending hundreds of card attempts, rate-based rules on {edge} block it, and large floods are absorbed before they reach the shop. (DDoS.)',p:'429'},
+{e:['s4','-s4'],t:'3. The card goes to the PSP',d:'Alice types her card into the PSP\'s fields inside the app. The number goes straight to {psp}, which stores it in its vault and returns a token. (Card theft.)',p:'tok_…'},
+{e:['s7','s8'],t:'4. Store the token, encrypted',d:'{app} saves the token, the last four digits and the order in {db}, encrypted with keys held in {kms}. (Data tampering.)',p:'token'},
+{e:['s10'],t:'5. Check for fraud',d:'Before charging, {app} sends order, device and behavior signals to {fraud}. The PSP adds address verification and the CVV check. (Fraud.)',p:'score'},
+{e:['s6'],t:'6. Charge with the token',d:'{app} asks {psp} to charge the token. The card number is never part of the request.',p:'charge'},
+{e:['s11','s12'],t:'7. Verify the webhook',d:'{psp} confirms the payment by webhook. {hook} checks the HMAC signature and timestamp before updating the order. (Data tampering.)',p:'HMAC'},
+{e:['s9'],t:'8. Copies in another region',d:'{db} replicates to a second region, and snapshots are kept, so a regional outage or a dropped table doesn\'t lose payments. (Data loss.)',p:'copy'},
+{e:['s13'],t:'9. Compliance checks',d:'{audit} keeps checking the account against PCI DSS controls and flags unexpected changes. Card numbers stay with the PSP, so the shop\'s scope is small. (PCI compliance.)',p:'PCI DSS'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>At most once, at least once, exactly once</title>
+<meta name="description" content="Message delivery semantics from the post: where messages are lost or doubled, how exactly once is built, queues versus event streams, a delivery lab, and an AWS and Azure build.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="delivery-semantics">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>APIs and messaging</span><span>/</span><span>26</span></nav>
+<h1>At most once, at least once, exactly once</h1>
+<p class="lead">Modern systems are broken into small, independent building blocks, and message queues carry the communication between them. The original post explains the three delivery semantics a queue can offer: at most once, where messages may be lost but are never redelivered; at least once, where none is lost but some may arrive twice; and exactly once, the friendliest and the hardest. This page shows where messages get lost or duplicated, how each guarantee is built in practice, and answers the question the post ends with: how is a message queue different from an event streaming platform such as Kafka?</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Delivery lab</span><a class="chip" href="https://blog.bytebytego.com/p/at-most-once-at-least-once-exactly">Original post · Feb 24, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="three"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The three semantics</p>
+<h2 id="semantics" data-toc="Three guarantees">Three guarantees, as the post describes them</h2>
+<div class="cols3">
+<div class="card"><span class="label">May lose messages</span><h3 style="margin-top:0">At most once</h3><p>A message is delivered no more than once. It may be lost, and it is never redelivered. In the post's diagram, a message can be lost between the producer and the queue, and between the queue and the consumer.</p><p><b>Use cases:</b> monitoring metrics and similar data, where losing a small amount is acceptable.</p></div>
+<div class="card"><span class="label">May duplicate messages</span><h3 style="margin-top:0">At least once</h3><p>No message is lost, but the same message may be delivered more than once, on both hops.</p><p><b>Use cases:</b> wherever duplicates are not a big problem, or the consumer can remove them. The post's example: give each message a unique key, and reject a write when that key is already in the database.</p></div>
+<div class="card"><span class="label">Guaranteed once</span><h3 style="margin-top:0">Exactly once</h3><p>Each message takes effect once. It is the friendliest for users and the most difficult to build, with a high cost in performance and complexity.</p><p><b>Use cases:</b> payments, trading and accounting, especially when duplicates are not acceptable and the downstream service or third party doesn't support idempotency.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="where"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Where it goes wrong</p>
+<h2 id="failure-points" data-toc="Where messages are lost or doubled">Where messages are lost or doubled</h2>
+<p>Every hop has the same problem: the sender can't tell whether a request that timed out was received. If it doesn't retry, the message may be lost. If it does, the message may arrive twice. The choice of semantics is a choice of which mistake you prefer.</p>
+<p><b>Producer to queue.</b> The producer sends and waits for an acknowledgment. A timeout can mean the message never arrived, or that it arrived and the ack was lost. Retrying gives at least once; not retrying gives at most once.</p>
+<p><b>Queue to consumer.</b> The consumer must tell the queue it is done. If it acknowledges (or commits its offset) before processing and then crashes, the message is lost: at most once. If it processes first and crashes before acknowledging, the queue delivers the message again: at least once.</p>
+<p><b>Consumer to the outside world.</b> Even with a perfect queue, charging a card and then crashing before recording it means the next attempt charges again. "Exactly once" inside a queue doesn't extend to an external API on its own.</p>
+</div>
+<div>
+<h3 style="margin-top:0">The order of two lines decides it</h3>
+<pre class="code"><span class="c"># at most once: acknowledge, then process</span>
+msg = queue.receive()
+queue.ack(msg)          <span class="c"># crash after this line: lost</span>
+process(msg)
+
+<span class="c"># at least once: process, then acknowledge</span>
+msg = queue.receive()
+process(msg)            <span class="c"># crash here: delivered again</span>
+queue.ack(msg)
+
+<span class="c"># effectively once: at least once + idempotent work</span>
+msg = queue.receive()
+with db.transaction():
+    if db.insert_if_absent("processed", msg.id):
+        apply(msg)      <span class="c"># runs once per message id</span>
+queue.ack(msg)</pre>
+</div>
+</div></section>
+
+<section class="sec" id="exactly"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Exactly once in practice</p>
+<h2 id="how-exactly" data-toc="How exactly once is built">How exactly once is built</h2>
+<p class="lead">No network can deliver a message exactly once. What systems build is at-least-once delivery plus a way to make duplicates harmless, so the effect happens once.</p>
+<table class="stack">
+<thead><tr><th>Technique</th><th>How it works</th><th>Where you find it</th></tr></thead>
+<tbody>
+<tr><td><b>Unique key at the consumer</b></td><td>Store the message ID with the result in one transaction; a second insert with the same ID fails. The post's own example.</td><td>Any database with unique constraints or conditional writes</td></tr>
+<tr><td><b>Idempotency key on an API</b></td><td>The caller sends the same key on every retry; the server returns the first result instead of acting again.</td><td>Stripe, Adyen and most payment APIs</td></tr>
+<tr><td><b>Deduplication at the queue</b></td><td>The queue remembers message IDs for a window and drops repeats from the producer.</td><td>SQS FIFO (5 minutes), Azure Service Bus duplicate detection (configurable window)</td></tr>
+<tr><td><b>Idempotent producer</b></td><td>Each producer has an ID and numbers its messages; the broker drops a repeated sequence number.</td><td>Kafka (on by default since 3.0)</td></tr>
+<tr><td><b>Transactions</b></td><td>Consume, produce and commit offsets atomically; readers see only committed messages.</td><td>Kafka transactions with <code>isolation.level=read_committed</code></td></tr>
+</tbody>
+</table>
+<div class="callout warn"><span class="label">The windows are limited</span><p>Queue-level deduplication only covers its window. A producer that retries after 6 minutes against SQS FIFO creates a duplicate. Keep the consumer idempotent even when the queue promises exactly once.</p></div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Delivery lab">Delivery lab</h2>
+<p class="lead">Send 1,000 payment messages through a queue with an unreliable network and a consumer that sometimes crashes. Compare how many payments are lost and how many customers are charged twice under each semantic.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">1,000 payments · producer → queue → consumer</span><span id="m-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="m-sem"><span class="label">Semantic</span><button type="button" class="tb" data-s="most" aria-pressed="false">At most once</button><button type="button" class="tb" data-s="least" aria-pressed="true">At least once</button><button type="button" class="tb" data-s="exact" aria-pressed="false">At least once + unique key</button></div>
+<div class="cols">
+<div>
+<label class="rng" for="m-loss">Lost acks and timeouts <b id="m-lossv"></b><input type="range" id="m-loss" min="0" max="20" value="3"></label>
+</div>
+<div>
+<label class="rng" for="m-crash">Consumer crashes mid-message <b id="m-crashv"></b><input type="range" id="m-crash" min="0" max="20" value="2"></label>
+</div>
+</div>
+<div class="ctl"><button type="button" class="tb pri" id="m-run">Send 1,000 again</button></div>
+<div class="kv" id="m-kv"></div>
+<div class="bars" id="m-bars"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="mq-vs-stream"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The post's question</p>
+<h2 id="queue-vs-stream" data-toc="Message queue or event stream?">Message queue or event streaming platform?</h2>
+<p class="lead">The post ends by asking how message queues differ from event streaming platforms such as Kafka and Apache Pulsar. The short answer: a queue hands out work and forgets it; a stream keeps an ordered log that many readers can read and reread.</p>
+<table class="stack">
+<thead><tr><th></th><th>Message queue</th><th>Event streaming platform</th></tr></thead>
+<tbody>
+<tr><td><b>Examples</b></td><td>RabbitMQ, Amazon SQS, Azure Service Bus queues</td><td>Apache Kafka, Apache Pulsar, Amazon Kinesis, Azure Event Hubs</td></tr>
+<tr><td><b>After a message is processed</b></td><td>Deleted</td><td>Kept for a retention period (days, or forever)</td></tr>
+<tr><td><b>Readers</b></td><td>Competing consumers share the work; each message goes to one</td><td>Many consumer groups each read everything, at their own pace</td></tr>
+<tr><td><b>Position</b></td><td>The broker tracks each message's state</td><td>Each consumer tracks an offset in the log</td></tr>
+<tr><td><b>Replay</b></td><td>Not possible once deleted</td><td>Reset the offset and read again</td></tr>
+<tr><td><b>Ordering</b></td><td>Per queue, or per group with FIFO and sessions</td><td>Per partition</td></tr>
+<tr><td><b>Typical use</b></td><td>Task queues, commands, background jobs</td><td>Event sourcing, analytics pipelines, change data capture, feeding many services</td></tr>
+</tbody>
+</table>
+<p>The line has blurred: RabbitMQ has streams, Pulsar does both, and Kafka is adding queue-style consumer groups. The delivery semantics above apply to both kinds.</p>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">One checkout uses all three semantics. Metrics go at most once, click events at least once, and the payment exactly once in effect. Priya, a shopper, pays for an order while the network misbehaves. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Three keys, one order.</b> The order ID is the queue's deduplication ID, the payment provider's idempotency key, and the payments table's primary key. Any duplicate is caught at whichever layer it reaches first.</li>
+<li><b>Delete after the work.</b> The worker deletes the message only after the payment row is written. A crash before that leaves the message to be delivered again, and the idempotency key makes the retry safe.</li>
+<li><b>Metrics are allowed to drop.</b> Latency metrics go over UDP to a local agent. Losing one packet in a thousand doesn't change a percentile.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Say which mistake the business can live with, a lost message or a duplicate, then design for it.</p></div>
+<ol class="steps">
+<li><p>At most once: no retries, ack before processing; metrics and logs.</p></li>
+<li><p>At least once: retries, ack after processing; most systems.</p></li>
+<li><p>Exactly once: at least once plus idempotent processing.</p></li>
+<li><p>Idempotency: unique keys, conditional writes, idempotency keys on APIs.</p></li>
+<li><p>Queue features: SQS FIFO and Service Bus deduplication windows; Kafka idempotent producers and transactions.</p></li>
+<li><p>Queue versus stream: delete after use versus a retained, replayable log.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A consumer commits its Kafka offset, then crashes while writing to the database. Which semantic is that?</summary><div><p>At most once: the offset says the message is done, so it won't be delivered again, but its effect was never written.</p></div></details>
+<details class="qa"><summary>Why is at least once the default for most systems?</summary><div><p>Losing data is usually worse than processing it twice, and duplicates can be made harmless with a unique key, as the post suggests.</p></div></details>
+<details class="qa"><summary>Your queue offers exactly-once delivery. Do you still need an idempotency key when calling the payment provider?</summary><div><p>Yes. The worker can crash after the provider charges the card and before the message is deleted. The redelivered message would charge again unless the provider recognizes the same key.</p></div></details>
+<details class="qa"><summary>Which semantic fits CPU metrics sent every 10 seconds?</summary><div><p>At most once. A missing point is filled by the next one, and retries would only add load.</p></div></details>
+<details class="qa"><summary>How does a unique key give exactly-once effect?</summary><div><p>The consumer writes the message ID together with the result in one transaction. A redelivered message tries to insert the same ID, fails, and is skipped.</p></div></details>
+<details class="qa"><summary>Name one thing an event stream can do that a queue can't.</summary><div><p>Replay: a consumer can reset its offset and read old events again, and several independent consumer groups can each read the full log.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/at-most-once-at-least-once-exactly">“At most once, at least once, exactly once”</a> (Feb 24, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the lab drawn for this blog; the lab's failure model is simplified.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's three figures */
+{
+const N={},E={};
+[['p','Producer',130],['q','Message queue',480],['c','Consumer',790]].forEach(([k,t,x])=>[1,2,3].forEach(r=>{N[k+r]={x,y:r*160-80,w:k==='q'?210:170,k:k==='q'?'queue':k==='p'?'app':'svc',t,s:''}}));
+N.p1.s='fire and forget';N.c1.s='acks, then works';N.p2.s='retries on timeout';N.c2.s='works, then acks';N.p3.s='idempotent';N.c3.s='checks the key';
+N.db={x:790,y:440,w:170,h:40,t:'payments table',s:'unique order_id'};N.c3.y=360;
+Object.assign(E,{a1:{a:'p1',b:'q1',t:'may lose msg',ly:-12},a2:{a:'q1',b:'c1',t:'may lose msg',ly:-12},
+b1:{a:'p2',b:'q2',o:-9,t:'send',ly:-12},b1r:{a:'p2',b:'q2',o:9,t:'retry: duplicate',ly:16},b2:{a:'q2',b:'c2',o:-9,t:'deliver',ly:-12},b2r:{a:'q2',b:'c2',o:9,t:'redeliver: duplicate',lx:14,ly:16},
+c1:{a:'p3',b:'q3',t:'guaranteed once',ly:-12},c2:{a:'q3',b:'c3',t:'guaranteed once',ly:-12},c3:{a:'c3',b:'db',t:'insert if absent',lx:72}});
+Flow($('#f-main'),{w:1000,h:480,minw:760,label:'At most once, at least once and exactly once, as in the post\'s three figures',
+regions:[{x:20,y:20,w:960,h:120,t:'At most once'},{x:20,y:180,w:960,h:120,t:'At least once'},{x:20,y:330,w:960,h:140,t:'Exactly once',fill:1}],nodes:N,edges:E,
+steps:[{e:['a1'],t:'At most once: lost on the way in',d:'The producer sends once and doesn\'t retry. If the network drops the message, it is gone. The post\'s use case: monitoring metrics, where a little loss is fine.',p:'lost'},
+{e:['a2'],t:'At most once: lost on the way out',d:'The consumer acknowledges the message, then crashes before acting on it. The queue won\'t send it again.',p:'ack'},
+{e:['b1','b1r'],t:'At least once: a retry makes a duplicate',d:'The queue stored the message but the ack timed out, so the producer sends it again. Now the queue holds two copies.',p:'retry'},
+{e:['b2','b2r'],t:'At least once: a redelivery makes another',d:'The consumer does the work, then crashes before acknowledging. The queue delivers the message again. Nothing is lost; some things happen twice.',p:'again'},
+{e:['c1','c2'],t:'Exactly once: duplicates are absorbed',d:'The producer\'s retries carry the same ID, so the queue drops repeats. Delivery to the consumer is still at least once underneath.',p:'id 7781'},
+{e:['c3'],t:'Exactly once: the key decides',d:'The consumer inserts the order ID with the payment in one transaction. A second copy finds the ID already there and is skipped. Payments, trading and accounting need this.',p:'once'}],
+cap:'The post\'s three figures. Exactly once is at least once plus a way to ignore repeats.'});
+}
+
+/* delivery lab */
+{
+let sem='least',seed=11;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
+function run(){const L=+$('#m-loss').value/100,C=+$('#m-crash').value/100;$('#m-lossv').textContent=Math.round(L*100)+'%';$('#m-crashv').textContent=Math.round(C*100)+'%';
+  let once=0,lost=0,dup=0,extra=0,deliveries=0;
+  for(let i=0;i<1000;i++){let copies=0,tries=0;
+    while(tries<6){tries++;const r=rnd();
+      if(r<L/2){if(sem==='most')break;continue}          /* message lost before the queue */
+      copies++;if(r<L&&sem!=='most'){continue}            /* stored, but the ack was lost: the producer retries */
+      break}
+    if(sem==='exact'&&copies>1)copies=1;                  /* the queue drops repeats with the same ID */
+    let effects=0;const seen=new Set();
+    for(let c=0;c<copies;c++){let done=false,g=0;
+      while(!done&&g<6){g++;deliveries++;
+        if(rnd()<C){const after=rnd()<0.5;
+          if(sem==='most'){done=true;break}               /* acked before working: gone */
+          if(after){if(sem==='exact'){if(!seen.has(i)){seen.add(i);effects++}}else effects++}
+          continue}                                       /* not acked: delivered again */
+        if(sem==='exact'){if(!seen.has(i)){seen.add(i);effects++}}else effects++;done=true}}
+    if(effects===0)lost++;else if(effects===1)once++;else{dup++;extra+=effects-1}}
+  $('#m-kv').innerHTML=[[once,'Charged once'],[lost,'Never charged (lost)'],[dup,'Charged twice or more'],[deliveries.toLocaleString('en-US'),'Deliveries handled']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#m-bars').innerHTML=[['Charged once',once,'g'],['Lost',lost,''],['Double charges',dup,'']].map(([l,v,c])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${Math.max(.4,v/10)}%"></span></span><span class="v">${v}</span></div>`).join('');
+  const st=$('#m-st');if(lost){st.className='st bad';st.textContent=lost+' payments lost'}else if(dup){st.className='st bad';st.textContent=dup+' customers charged twice'}else{st.className='st ok';st.textContent='Every payment charged once'}}
+$('#m-sem').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(!b)return;sem=b.dataset.s;$$('#m-sem [data-s]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));seed=11;run()});
+['m-loss','m-crash'].forEach(i=>$('#'+i).addEventListener('input',()=>{seed=11;run()}));
+$('#m-run').addEventListener('click',()=>{seed=(Date.now()>>>0)||1;run()});run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:500,minw:900,label:{aws:'Checkout on AWS using all three delivery semantics',az:'Checkout on Azure using all three delivery semantics'},
+nodes:{priya:{x:70,y:220,k:'user',any:['Priya','shopper']},
+api:{x:280,y:220,w:180,k:'svc',aws:['Checkout API','Lambda','AWS Lambda (checkout)'],az:['Checkout API','Functions','Azure Functions (checkout)'],r:'Producer',n:'Uses the order ID as the message ID.'},
+q:{x:600,y:220,w:210,k:'queue',aws:['SQS FIFO','payments.fifo','Amazon SQS FIFO queue (payments.fifo)'],az:['Service Bus queue','duplicate detection on','Azure Service Bus queue with duplicate detection'],r:'Queue',n:'Drops repeats of the same ID within its window.'},
+wk:{x:850,y:220,w:170,k:'svc',aws:['Payment worker','Lambda','AWS Lambda (payment worker)'],az:['Payment worker','Functions','Azure Functions (payment worker)'],r:'Consumer',n:'Deletes the message only after the work is recorded.'},
+psp:{x:1020,y:100,w:150,k:'ext',any:['Payment provider','Idempotency-Key']},
+db:{x:1015,y:350,w:160,k:'db',aws:['DynamoDB','payments','Amazon DynamoDB (payments table)'],az:['Cosmos DB','payments','Azure Cosmos DB (payments container)'],r:'Idempotent store',n:'Conditional write: only if order_id is absent.'},
+met:{x:280,y:420,w:190,k:'svc',aws:['CloudWatch agent','StatsD over UDP','Amazon CloudWatch agent (StatsD)'],az:['Azure Monitor agent','UDP metrics','Azure Monitor (custom metrics)'],r:'At most once',n:'Latency metrics; drops are fine.'},
+ev:{x:600,y:420,w:210,k:'queue',aws:['Kinesis','click-events','Amazon Kinesis Data Streams'],az:['Event Hubs','click-events','Azure Event Hubs'],r:'At least once',n:'Retried on failure; the warehouse removes duplicates by event ID.'}},
+edges:{p1:{a:'priya',b:'api',t:'pay',ly:-12},s1:{a:'api',b:'q',o:-9,t:'id 7781',ly:-12},s2:{a:'api',b:'q',o:9,t:'retry, id 7781',ly:16},
+d1:{a:'q',b:'wk',t:'deliver',ly:-12},c1:{a:'wk',b:'psp',t:'charge',lx:-20,ly:-6},w1:{a:'wk',b:'db',t:'put if absent',lx:-30,ly:8},
+m1:{a:'api',b:'met',t:'UDP',lx:26},e1:{a:'api',b:'ev',t:'click events',ly:-10}},
+steps:[{e:['p1','s1'],t:'Send the payment message',d:'Priya pays for order 7781. The {api} sends a payment message to {q} with the order ID as its deduplication ID.',p:'id 7781'},
+{e:['s2'],t:'A timeout causes a retry',d:'The send times out, so the API retries with the same ID. The queue already has it and drops the copy: deduplication within the window.',p:'retry'},
+{e:['d1'],t:'Deliver to the worker',d:'The {wk} receives the message. While it works, the message is hidden from other consumers, not deleted.',p:'7781'},
+{e:['c1','-c1'],t:'Charge with an idempotency key',d:'The worker calls {psp} with Idempotency-Key: 7781. If this call is ever repeated, the provider returns the first result instead of charging again.',p:'charge'},
+{e:['w1'],t:'Record it once',d:'The worker writes the payment to {db} only if order_id 7781 isn\'t there yet. A second attempt fails the condition and is skipped.',p:'put'},
+{e:['d1','c1','w1'],t:'Crash before delete: delivered again',d:'Suppose the worker crashed after writing but before deleting the message. The queue delivers it again; the provider and the table both recognize 7781. One charge, one row.',p:'again'},
+{e:['m1'],t:'Metrics: at most once',d:'Checkout latency goes over UDP to {met}. A lost packet is not retried.',p:'UDP'},
+{e:['e1'],t:'Click events: at least once',d:'Clicks go to {ev} with retries. Duplicates are removed later by event ID.',p:'event'}],
+extra:[['Deduplication window','SQS FIFO: 5 minutes','Service Bus: set per queue (from 20 seconds to 7 days)','Outside the window, only the idempotent consumer protects you.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

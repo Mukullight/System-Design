@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optimistic locking</title>
+<meta name="description" content="Optimistic concurrency control with a version number: how the check works, why it beats a timestamp, and why it struggles under high contention.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.crowd{display:grid;grid-template-columns:repeat(auto-fill,minmax(22px,1fr));gap:4px;margin:12px 0 4px}
+.crowd span{height:22px;border:1px solid var(--rule-strong);background:#fff;transition:background .18s,border-color .18s}
+.crowd span.read{background:var(--tint);border-color:var(--blue)}
+.crowd span.lost{background:#FFE3E3;border-color:var(--red)}
+.crowd span.wait{background:#FFF4DC;border-color:var(--amber)}
+.crowd span.won{background:var(--green-deep);border-color:var(--green-deep)}
+.crowd span.sold{background:var(--soft);border-color:var(--rule);opacity:.55}
+.lg{display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-size:13px}
+.lg i{width:14px;height:14px;border:1px solid var(--rule-strong);display:inline-block}
+</style>
+</head>
+<body data-root="../" data-post="optimistic-locking">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>49</span></nav>
+<h1>Optimistic locking</h1>
+<p class="lead">Optimistic locking, also called optimistic concurrency control, lets many users try to update the same row at once without taking a lock. The original post explains how it works with a version number, why a version number beats a timestamp, and where it breaks down: when many clients reserve the same hotel room at the same moment, only one wins each round and everyone else has to retry. This page animates the post's success and conflict cases, shows the SQL, runs the hotel rush in a simulator next to pessimistic locking, and builds a booking service on AWS and Azure that uses the same idea.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Hotel rush simulator</span><a class="chip" href="https://blog.bytebytego.com/p/optimistic-locking">Original post · Mar 12, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="how"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>How it works</p>
+<h2 id="version" data-toc="Four steps with a version number">Four steps with a version number</h2>
+<p>There are two common ways to implement optimistic locking: a version number and a timestamp. The post uses a version number:</p>
+<ol>
+<li>A new column called <code>version</code> is added to the table.</li>
+<li>Before a user modifies a row, the application reads the row's version number.</li>
+<li>When the user updates the row, the application increases the version by 1 and writes it back.</li>
+<li>The database validates the write: the new version must exceed the current one by exactly 1. If it doesn't, the transaction aborts and the user starts again from step 2.</li>
+</ol>
+<p>In SQL the check is usually part of the <code>UPDATE</code> itself. The <code>WHERE</code> clause names the version that was read, so the update only applies if nobody has changed the row since. The number of rows updated tells the application whether it won.</p>
+<p>The post's diagram shows both outcomes. In the first, user 1 reads v1 and writes v2, then user 2 reads v2 and writes v3: no conflict. In the second, both users read v1. User 1 writes v2 first. User 2 also tries to write v2, finds the row is no longer at v1, and gets a conflict.</p>
+</div>
+<div>
+<pre class="code"><span class="c">-- step 1: add the column</span>
+ALTER TABLE room_inventory ADD COLUMN version INT NOT NULL DEFAULT 1;
+
+<span class="c">-- step 2: read the row and its version</span>
+SELECT available, version FROM room_inventory
+ WHERE hotel_id = 42 AND room_type = 'king' AND night = '2026-12-31';
+<span class="c">-- available = 3, version = 7</span>
+
+<span class="c">-- steps 3 and 4: write version + 1, only if it is still 7</span>
+UPDATE room_inventory
+   SET available = 2, version = 8
+ WHERE hotel_id = 42 AND room_type = 'king' AND night = '2026-12-31'
+   AND version = 7;
+<span class="c">-- 1 row updated: success</span>
+<span class="c">-- 0 rows updated: someone else wrote first; go back to step 2</span></pre>
+<div class="callout"><span class="label">Why not a timestamp?</span><p>The post prefers a version number because a server clock can be inaccurate over time. Clocks on different servers drift apart, NTP can step a clock backward, and two writes can land in the same millisecond. A counter that only the database increments has none of those problems.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="compare"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Optimistic or pessimistic</p>
+<h2 id="vs" data-toc="Against pessimistic locking">Against pessimistic locking</h2>
+<p class="lead">Optimistic locking is usually faster than pessimistic locking because it doesn't lock the database. It assumes conflicts are rare and pays only when one happens.</p>
+<table class="stack">
+<thead><tr><th></th><th>Optimistic</th><th>Pessimistic</th></tr></thead>
+<tbody>
+<tr><td><b>How</b></td><td>Read freely; check the version when writing</td><td><code>SELECT ... FOR UPDATE</code> locks the row until commit</td></tr>
+<tr><td><b>While a user thinks</b></td><td>Nothing is held</td><td>The lock is held and other writers wait</td></tr>
+<tr><td><b>On conflict</b></td><td>The later writer fails and retries</td><td>The later writer waits for the lock</td></tr>
+<tr><td><b>Risks</b></td><td>Retry storms under high contention</td><td>Deadlocks, long waits, locks left by slow clients</td></tr>
+<tr><td><b>Best when</b></td><td>Conflicts are rare: profiles, documents, carts, most edits</td><td>Conflicts are frequent and retries are expensive</td></tr>
+</tbody>
+</table>
+<div class="cols3" style="margin-top:28px">
+<div class="card"><span class="label">Frameworks</span><h3 style="margin-top:0">Built in</h3><p>JPA and Hibernate use a <code>@Version</code> field. Rails uses a <code>lock_version</code> column. Entity Framework uses concurrency tokens. All add the version check to the <code>UPDATE</code> for you and raise an error when no row matches.</p></div>
+<div class="card"><span class="label">Over HTTP</span><h3 style="margin-top:0">ETag and If-Match</h3><p>A REST API returns an <code>ETag</code> with a resource. The client sends it back in <code>If-Match</code> on <code>PUT</code>. If the resource changed, the server answers <code>412 Precondition Failed</code>. That is optimistic locking across the network.</p></div>
+<div class="card"><span class="label">In NoSQL</span><h3 style="margin-top:0">Conditional writes</h3><p>DynamoDB checks a condition expression on a version attribute. Cosmos DB compares an item's <code>_etag</code>. Kubernetes rejects an update whose <code>resourceVersion</code> is out of date.</p></div>
+</div>
+</div></section>
+
+<section class="sec" id="contention"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The weak spot</p>
+<h2 id="hotel" data-toc="High concurrency: the hotel room">High concurrency: the hotel room</h2>
+<p>The performance of optimistic locking drops sharply when concurrency is high. The post's example: many clients try to reserve a hotel room at the same time.</p>
+<p>Nothing limits how many clients can read the available room count, so all of them read the same count and the same version number. When they write back, only one succeeds. The rest get a version check failure and must retry. In the next round there is again one winner and many losers, and so on.</p>
+<p>The end result is correct: no room is sold twice. But with 100 clients, the last one to get a room tries 100 times, and the database handles 5,050 write attempts to sell 100 rooms. The post calls the experience very unpleasant, and that is before counting the load the retries add.</p>
+</div>
+<div class="prose">
+<h3 style="margin-top:0">What to do about it</h3>
+<ul>
+<li><b>Don't read then write when you can decrement.</b> For a counter, one statement does the check and the change: <code>UPDATE ... SET available = available - 1 WHERE ... AND available &gt; 0</code>. The database serializes these updates for a fraction of a millisecond each, and no one retries.</li>
+<li><b>Back off with jitter.</b> Retrying immediately puts every loser back into the next round together. Random delays spread them out.</li>
+<li><b>Queue hot items.</b> For a flash sale or a concert, put requests in a queue and let one worker per item apply them in order.</li>
+<li><b>Lock pessimistically for that row only.</b> When one row is known to be hot, waiting for a lock costs less than losing a race repeatedly.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="rush" data-toc="Hotel rush simulator">Hotel rush simulator</h2>
+<p class="lead">Many clients try to book the same room type for the same night at the same moment. Each square is a client. Watch who wins each round, then compare the post's optimistic approach with a lock and with a single atomic decrement. A read-then-write round trip takes 30 ms.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One row: hotel 42, king, Dec 31</span><span id="h-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="h-mode"><span class="label">Approach</span><button type="button" class="tb" data-m="opt" aria-pressed="true">Optimistic, version</button><button type="button" class="tb" data-m="pes" aria-pressed="false">Pessimistic, FOR UPDATE</button><button type="button" class="tb" data-m="atom" aria-pressed="false">Atomic decrement</button></div>
+<div class="cols">
+<div><label class="rng" for="h-n">Clients at once <b id="h-nv"></b><input type="range" id="h-n" min="2" max="120" value="40"></label></div>
+<div><label class="rng" for="h-r">Rooms available <b id="h-rv"></b><input type="range" id="h-r" min="1" max="60" value="25"></label></div>
+</div>
+<div class="ctl"><button type="button" class="tb pri" id="h-go">Start the rush</button><span class="muted" id="h-legend"></span></div>
+<div class="crowd" id="h-grid" aria-hidden="true"></div>
+<div class="kv" id="h-kv"></div>
+<div class="log" id="h-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A hotel booking service keeps one inventory item per hotel, room type and night, with a version attribute. Bookings use optimistic locking through the database's conditional writes. Hana and Jon both try to book the same king room for New Year's Eve within the same second. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The check and the reservation in one transaction.</b> The inventory update carries the version condition, and the new reservation record is written in the same transaction. If the version check fails, neither is written.</li>
+<li><b>Different names, same idea.</b> DynamoDB uses a condition on a version attribute you maintain. Cosmos DB gives every item an <code>_etag</code> that changes on each write; the SDK sends it as <code>If-Match</code>, and a stale one returns 412.</li>
+<li><b>Bounded retries.</b> The function retries a failed check up to three times with jittered backoff, then tells the user the room may be gone and to try again, rather than looping.</li>
+<li><b>Watch conflict rate.</b> DynamoDB reports <code>ConditionalCheckFailedRequests</code>; Cosmos DB reports requests by status code, including 412. A spike on one date is the post's hotel problem in production, and a signal to move that date to a queue.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Explain the mechanism, then say when you wouldn't use it.</p></div>
+<ol class="steps">
+<li><p>Version column; read it; write version + 1 with <code>WHERE version = read</code>.</p></li>
+<li><p>Zero rows updated means a conflict: re-read and retry.</p></li>
+<li><p>Prefer a version number to a timestamp: clocks drift.</p></li>
+<li><p>No locks held, so it is fast when conflicts are rare.</p></li>
+<li><p>Under high contention, retries pile up: one winner per round.</p></li>
+<li><p>Alternatives: atomic conditional update, pessimistic lock, a queue per hot item.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Two users read version 4 of a row. Both write. What happens?</summary><div><p>The first <code>UPDATE ... WHERE version = 4</code> sets version 5 and updates one row. The second finds no row with version 4, updates zero rows, and its application re-reads version 5 and retries.</p></div></details>
+<details class="qa"><summary>Why does the post prefer a version number to a timestamp?</summary><div><p>Server clocks can be inaccurate over time. Clocks drift, can jump backward, and can give two writes the same value, while a version counter changes only when the row does.</p></div></details>
+<details class="qa"><summary>Optimistic locking takes no locks. Why can it be slower than pessimistic locking?</summary><div><p>Under high contention most attempts fail and are retried, so the database does much more work and users wait through several rounds. A lock makes them wait once, in order, without wasted writes.</p></div></details>
+<details class="qa"><summary>100 clients race for 100 rooms, one winner per round. How many write attempts does the database see?</summary><div><p>100 + 99 + ... + 1 = 5,050.</p></div></details>
+<details class="qa"><summary>How is an HTTP If-Match header related to optimistic locking?</summary><div><p>The ETag plays the role of the version. The server applies a PUT only if the resource's current ETag matches; otherwise it returns 412 Precondition Failed and the client re-fetches.</p></div></details>
+<details class="qa"><summary>Booking needs to decrement a room count. What single statement avoids retries?</summary><div><p><code>UPDATE room_inventory SET available = available - 1 WHERE ... AND available &gt; 0</code>. It checks and changes in one step; one row updated means the room is yours.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/optimistic-locking">“Optimistic locking”</a> (Mar 12, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's no-conflict and conflict cases on one version line */
+Flow($('#f-main'),{w:1000,h:470,minw:760,label:'Optimistic locking with a version number: a sequence without conflict and one with a conflict',
+nodes:{v1:{x:500,y:70,w:96,h:44,t:'v1'},v2:{x:500,y:230,w:96,h:44,t:'v2'},v3:{x:500,y:390,w:96,h:44,t:'v3'},
+u1:{x:200,y:150,k:'user',t:'User 1'},u2:{x:800,y:290,k:'user',t:'User 2'}},
+edges:{c1:{a:'v1',b:'v2',solid:1},c2:{a:'v2',b:'v3',solid:1},
+r1:{a:'v1',b:'u1',t:'read v1',lx:-6,ly:-16},w1:{a:'u1',b:'v2',t:'write v2',lx:-14,ly:16},
+r3:{a:'v1',b:'u2',t:'read v1',lx:16,ly:-16},
+r2:{a:'v2',b:'u2',o:10,t:'read v2',lx:-6,ly:24},x:{a:'u2',b:'v2',o:10,t:'write v2: conflict',lx:-10,ly:-24},
+w2:{a:'u2',b:'v3',t:'write v3',lx:24,ly:14}},
+notes:[{x:500,y:450,t:'UPDATE ... SET version = n + 1 WHERE version = n',c:'m'}],
+steps:[{e:['r1'],t:'User 1 reads v1',d:'Before changing the row, the application reads it together with its version number: v1.',p:'v1'},
+{e:['w1'],t:'User 1 writes v2',d:'The update sets version 2 and only applies if the row is still at version 1. It is, so the write succeeds.',p:'v2'},
+{e:['r2'],t:'User 2 reads v2',d:'User 2 comes along later and reads the row at version 2.',p:'v2'},
+{e:['w2'],t:'User 2 writes v3: no conflict',d:'User 2\'s update expects version 2 and finds it. Version 3 is written. The reads and writes never overlapped, so there was no conflict.',p:'v3'},
+{e:['r1','r3'],n:['v1','u1','u2'],t:'Again, but both read v1',d:'Now the conflict case from the post. Both users read the row while it is at version 1. Nothing is locked, so both reads succeed.',p:'v1'},
+{e:['w1'],t:'User 1 writes v2 first',d:'User 1\'s update expects version 1, finds it, and writes version 2.',p:'v2'},
+{e:['x'],t:'User 2 also writes v2: conflict',d:'User 2\'s update also expects version 1, but the row is now at version 2. Zero rows match, the validation fails, and the transaction aborts.',p:'✗'},
+{e:['r2','w2'],t:'User 2 retries from step 2',d:'User 2 reads again, gets version 2 with user 1\'s change in it, applies the change on top, and writes version 3.',p:'v3'}],
+cap:'The post\'s two panels on one version line: without a conflict, and with one that ends in a retry.'});
+
+/* hotel rush */
+{
+const T=30,ATOM=0.2;let mode='opt',timer=null;
+const legend=[['read','read the row'],['lost','failed the version check'],['wait','waiting for the lock'],['won','booked'],['sold','sold out']];
+$('#h-legend').innerHTML=legend.map(([c,l])=>`<span class="lg"><i class="${c}" style="background:${c==='read'?'var(--tint)':c==='lost'?'#FFE3E3':c==='wait'?'#FFF4DC':c==='won'?'var(--green-deep)':'var(--soft)'}"></i>${l}</span>`).join('');
+const logEl=$('#h-log');let lines=[];const log=h=>{lines.push(h);if(lines.length>14)lines=lines.slice(0,4).concat(['<span class="d">…</span>'],lines.slice(-9));logEl.innerHTML=lines.join('\n');logEl.scrollTop=logEl.scrollHeight};
+function setup(){clearTimeout(timer);const n=+$('#h-n').value,r=+$('#h-r').value;$('#h-nv').textContent=n;$('#h-rv').textContent=r;
+  $('#h-grid').innerHTML='<span></span>'.repeat(n);$('#h-kv').innerHTML='';lines=[];logEl.innerHTML='<span class="d">Press Start the rush.</span>';const st=$('#h-st');st.className='st ok';st.textContent=`${n} clients, ${r} rooms`}
+const cells=()=>$$('#h-grid span');
+const kv=a=>$('#h-kv').innerHTML=a.map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+const ms=v=>v>=1000?(v/1000).toFixed(2)+' s':Math.round(v*10)/10+' ms';
+function start(){setup();const n=+$('#h-n').value;let rooms=+$('#h-r').value;const C=cells(),state=new Array(n).fill('');const paint=()=>C.forEach((c,i)=>c.className=state[i]);
+  let att=0,fail=0,booked=0,round=0,last=0;const st=$('#h-st');st.className='st wait';st.textContent='Running';
+  const done=(extra)=>{const sold=state.filter(s=>s==='sold').length;st.className='st '+(mode==='opt'&&fail>n?'bad':'ok');st.textContent=`${booked} booked, ${sold} sold out`;extra()};
+  if(mode==='opt'){
+    const tick=()=>{const pend=state.map((s,i)=>s===''||s==='lost'?i:-1).filter(i=>i>=0);
+      if(!pend.length){done(()=>kv([[booked,'Booked'],[att.toLocaleString('en-US'),'Write attempts'],[fail.toLocaleString('en-US'),'Failed version checks'],[ms(last*T),'Slowest booking'],[ms(round*T),'Last client answered']]));return}
+      round++;
+      if(rooms===0){pend.forEach(i=>state[i]='sold');paint();log(`<span class="b">round ${round}</span> ${pend.length} clients read available = 0 → <span class="d">sold out, no write</span>`);timer=setTimeout(tick,300);return}
+      pend.forEach(i=>state[i]='read');paint();
+      timer=setTimeout(()=>{const w=pend[Math.floor(Math.random()*pend.length)];att+=pend.length;fail+=pend.length-1;booked++;rooms--;last=round;
+        pend.forEach(i=>state[i]=i===w?'won':'lost');paint();
+        log(`<span class="b">round ${round}</span> ${pend.length} read available = ${rooms+1}, version ${round} → <span class="g">1 write succeeds</span>${pend.length>1?`, <span class="r">${pend.length-1} fail the check</span>`:''}`);
+        timer=setTimeout(tick,260)},200)};
+    tick()}
+  else if(mode==='pes'){const order=[...Array(n).keys()].sort(()=>Math.random()-.5);let k=0;const per=Math.max(1,Math.ceil(n/30));
+    order.forEach(i=>state[i]='wait');paint();log(`<span class="b">t = 0</span> ${n} clients run SELECT ... FOR UPDATE; one gets the lock, <span class="y">${n-1} wait</span>`);
+    const tick=()=>{for(let j=0;j<per&&k<n;j++,k++){const i=order[k];round++;if(rooms>0){rooms--;booked++;att++;last=round;state[i]='won'}else state[i]='sold'}
+      paint();if(k<n){if(k%Math.max(per,Math.ceil(n/6))<per)log(`<span class="b">t = ${ms(k*T)}</span> ${k} served one at a time, ${n-k} still waiting for the lock`);timer=setTimeout(tick,160)}
+      else{log(`<span class="b">t = ${ms(n*T)}</span> <span class="g">done</span>: each client held the lock for ${T} ms in turn`);done(()=>kv([[booked,'Booked'],[att,'Write attempts'],[0,'Failed version checks'],[ms(last*T),'Slowest booking'],[ms(n*T),'Last client answered']]))}};
+    timer=setTimeout(tick,300)}
+  else{state.fill('read');paint();log(`<span class="b">t = 0</span> ${n} clients send UPDATE ... SET available = available - 1 WHERE available &gt; 0`);
+    timer=setTimeout(()=>{const order=[...Array(n).keys()].sort(()=>Math.random()-.5);order.forEach((i,j)=>{if(rooms>0){rooms--;booked++;state[i]='won';last=j+1}else state[i]='sold'});att=n;paint();
+      log(`<span class="b">t = ${ms(T+n*ATOM)}</span> the database applies them one after another, ${ATOM} ms each: <span class="g">${booked} update 1 row</span>, <span class="d">${n-booked} update 0 rows (sold out)</span>`);
+      done(()=>kv([[booked,'Booked'],[att,'Write attempts'],[0,'Failed version checks'],[ms(T+last*ATOM),'Slowest booking'],[ms(T+n*ATOM),'Last client answered']]))},500)}}
+$('#h-mode').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$('#h-mode .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));mode=t.dataset.m;setup()});
+$('#h-n').addEventListener('input',setup);$('#h-r').addEventListener('input',setup);$('#h-go').addEventListener('click',start);
+setup();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1140,h:460,minw:900,label:{aws:'Hotel booking on AWS with DynamoDB conditional writes',az:'Hotel booking on Azure with Cosmos DB ETags'},
+nodes:{hana:{x:70,y:110,k:'user',any:['Hana','books first']},jon:{x:70,y:330,k:'user',any:['Jon','same second']},
+api:{x:290,y:225,w:170,k:'svc',aws:['API Gateway','POST /bookings','Amazon API Gateway'],az:['API Management','POST /bookings','Azure API Management'],r:'API',n:'Authenticates and forwards bookings.'},
+fn:{x:520,y:225,w:170,k:'svc',aws:['Booking function','Lambda','AWS Lambda'],az:['Booking function','Functions','Azure Functions'],r:'Booking logic',n:'Read, write with a version condition, retry up to three times.'},
+inv:{x:800,y:110,w:200,k:'db',aws:['Inventory','item + version','DynamoDB table RoomInventory'],az:['Inventory item','partition: hotel, night','Cosmos DB for NoSQL container Bookings'],r:'Inventory with a version',n:'One item per hotel, room type and night.'},
+res:{x:800,y:340,w:200,k:'db',aws:['Reservations','DynamoDB','DynamoDB table Reservations'],az:['Reservation item','same partition','reservation item in the same container and partition'],r:'Reservations',n:'Written in the same transaction as the inventory change.'},
+mon:{x:1040,y:110,w:150,k:'svc',aws:['CloudWatch','failed checks','Amazon CloudWatch'],az:['Azure Monitor','412 responses','Azure Monitor'],r:'Monitoring',n:'Alarms when conflicts spike on one night.'},
+mail:{x:1040,y:340,w:150,k:'svc',aws:['Confirmation','Streams + SES','DynamoDB Streams, AWS Lambda and Amazon SES'],az:['Confirmation','change feed','Cosmos DB change feed, Azure Functions and Azure Communication Services Email'],r:'Confirmation email',n:'Sent from the change stream, after the commit.'}},
+edges:{h1:{a:'hana',b:'api',t:'book king, Dec 31',lx:10,ly:-20},j1:{a:'jon',b:'api',t:'book king, Dec 31',lx:10,ly:20},a1:{a:'api',b:'fn'},
+f1:{a:'fn',b:'inv',t:{aws:'read · conditional update',az:'read · replace If-Match'},lx:-34,ly:-18},f2:{a:'fn',b:'res',t:{aws:'put reservation',az:'create reservation'},lx:-30,ly:16},
+m1:{a:'inv',b:'mon',t:'metrics',ly:-12},m2:{a:'res',b:'mail',t:'new item',ly:-12}},
+steps:[{e:['h1','a1','f1','-f1'],t:'Hana checks the room',d:'Hana asks for a king room on Dec 31. The {fn} reads the inventory item: 3 available, version 7.',p:'3 · v7'},
+{e:['j1','a1','f1','-f1'],t:'Jon reads the same item',d:'A moment later Jon reads the same item and also sees 3 available, version 7. Nothing is locked, so both reads succeed at once.',p:'3 · v7'},
+{e:['f1','f2'],t:'Hana books first',d:{aws:'The function calls TransactWriteItems: update the inventory to 2 available and version 8 on the condition that version is still 7, and put Hana\'s reservation. Both writes succeed together.',az:'The function runs a transactional batch in the hotel-night partition: replace the inventory item with If-Match set to the ETag it read, and create Hana\'s reservation item. Both succeed together, and the item gets a new ETag.'},p:'v8'},
+{e:['f1','-f1'],t:'Jon\'s write fails the check',d:{aws:'Jon\'s transaction carries the condition version = 7, but the item is at 8. DynamoDB cancels it with ConditionalCheckFailed, and nothing is written.',az:'Jon\'s batch carries the old ETag. Cosmos DB answers 412 Precondition Failed, and the batch writes nothing.'},p:'conflict'},
+{e:['f1','-f1','f1','f2'],t:'Jon\'s booking retries',d:'After a short random delay the function reads again (2 available, version 8) and writes with version 8 as the condition. This time it succeeds: 1 room left, version 9.',p:'v9'},
+{e:['m2'],t:'Confirmations go out',d:'Each new reservation appears in the change stream, and {mail} sends Hana and Jon their confirmations.',p:'email'},
+{e:['m1'],t:'Watch the conflict rate',d:'{mon} counts failed version checks. A spike on one night means many people are racing for the same rooms: the case the post warns about.',p:'conflicts'}],
+extra:[['Hot nights','SQS FIFO queue per hotel and night','Service Bus queue with sessions per hotel and night','If conflicts stay high, bookings for that night are applied one at a time.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

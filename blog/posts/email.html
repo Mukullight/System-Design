@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How email gets from Alice to Bob</title>
+<meta name="description" content="SMTP between servers, MX records, IMAP and POP to read mail, and the SPF, DKIM and DMARC checks that stop spoofing, with a live SMTP conversation and an authentication checker.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="email">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Networking and web</span><span>/</span><span>23</span></nav>
+<h1>How email gets from Alice to Bob</h1>
+<p class="lead">The post explains what happens when Alice, who uses Outlook, sends an email to Bob, who uses Gmail. It takes four steps and, as the post says, it is a highly simplified design. This page goes through the four steps, then fills in what they leave out: the SMTP conversation between servers, how the receiver checks the sender, and what a mail provider runs behind the MX record.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">SMTP and authentication simulators</span><a class="chip" href="https://blog.bytebytego.com/p/design-gmail">Original post · Jan 21, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="protocols"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The protocols</p>
+<h2 id="smtp-imap-pop" data-toc="SMTP, IMAP and POP">SMTP, IMAP and POP</h2>
+<p class="lead">The post's four steps:</p>
+<ol class="steps">
+<li><p>Alice logs in to her Outlook client, writes the email and presses Send. The client sends it to the Outlook mail server over SMTP.</p></li>
+<li><p>The Outlook mail server asks DNS (not shown in the post's diagram) for the address of the recipient's SMTP server, here Gmail's. It transfers the email to the Gmail mail server, again over SMTP.</p></li>
+<li><p>The Gmail server stores the email and makes it available to Bob.</p></li>
+<li><p>When Bob logs in, the Gmail client fetches new email through an IMAP or POP server.</p></li>
+</ol>
+<p>So SMTP pushes mail from client to server and from server to server, and IMAP or POP pulls it to the reader. The details of each:</p>
+<table class="stack"><thead><tr><th>Protocol</th><th>Job</th><th>Ports</th><th>Notes</th></tr></thead><tbody>
+<tr><td><b>SMTP submission</b></td><td>Client → its own provider</td><td>587 (STARTTLS), 465 (TLS)</td><td>Requires login; the provider then relays</td></tr>
+<tr><td><b>SMTP relay</b></td><td>Server → server</td><td>25</td><td>Found through MX records; opportunistic STARTTLS</td></tr>
+<tr><td><b>IMAP</b></td><td>Read mail kept on the server</td><td>993 (TLS)</td><td>Folders, flags and read state sync across devices; IDLE for push</td></tr>
+<tr><td><b>POP3</b></td><td>Download and (usually) delete</td><td>995 (TLS)</td><td>Simple, single device, mostly legacy</td></tr>
+<tr><td><b>HTTPS APIs</b></td><td>Webmail and mobile apps</td><td>443</td><td>Gmail's and Outlook's own apps mostly use proprietary APIs</td></tr>
+</tbody></table>
+</div></section>
+
+<section class="sec soft" id="smtp"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="smtp-conversation" data-toc="An SMTP conversation">An SMTP conversation</h2>
+<p class="lead">SMTP is a text conversation: three-digit reply codes and short commands. Step through it. Codes starting with 2 mean OK, 3 means "go on", 4 means "temporary failure, try later", 5 means "permanent failure, give up".</p>
+<div class="sim">
+<div class="sim-h"><span class="label">outlook.com relay → gmail.com MX, port 25</span><span id="s-st" class="st wait">Connecting</span></div>
+<div class="sim-b">
+<div class="ctl"><button class="tb pri" id="s-next" type="button">Next line</button><button class="tb" id="s-all" type="button">Show all</button><button class="tb" id="s-rst" type="button">Restart</button><span class="gap"></span><label class="chk"><input type="checkbox" id="s-fail"> Recipient mailbox full</label></div>
+<div class="cols">
+<div class="log" id="s-log" style="min-height:300px;max-height:420px"></div>
+<div id="s-why" class="callout" style="margin-top:10px"><span class="label">What's happening</span><p>The sending server opens a TCP connection and waits for the receiver to greet it.</p></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="auth"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="spf-dkim-dmarc" data-toc="SPF, DKIM and DMARC">SPF, DKIM and DMARC</h2>
+<p class="lead">SMTP lets anyone write any address in <code>From:</code>. Three DNS-published checks fix that. Set up a message and see what the receiving server decides.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Message claiming From: billing@example.com</span><span id="a-st" class="st ok">Inbox</span></div>
+<div class="sim-b">
+<div class="cols3">
+<label class="rng" for="a-ip">Sent from IP<select id="a-ip"><option value="ok">203.0.113.5 (example.com's mail server)</option><option value="esp">198.51.100.9 (their newsletter provider)</option><option value="bad">192.0.2.66 (unknown host)</option></select></label>
+<label class="rng" for="a-dkim">DKIM signature<select id="a-dkim"><option value="ok">Valid, d=example.com</option><option value="other">Valid, d=newsletter-esp.example</option><option value="broken">Body changed after signing</option><option value="none">Missing</option></select></label>
+<label class="rng" for="a-pol">DMARC policy<select id="a-pol"><option value="reject">p=reject</option><option value="quarantine">p=quarantine</option><option value="none">p=none (monitor only)</option></select></label>
+</div>
+<div class="ctl"><label class="chk"><input type="checkbox" id="a-esp"> SPF record includes the newsletter provider</label></div>
+<div class="cols">
+<div class="log" id="a-log"></div>
+<pre class="code" id="a-dns" style="margin:10px 0 0"></pre>
+</div>
+</div>
+</div>
+<div class="cols3">
+<div class="card"><span class="label">SPF</span><h4>Which IPs may send</h4><p>A TXT record lists the servers allowed to send for the domain. Checked against the envelope sender (MAIL FROM), not the visible From.</p></div>
+<div class="card"><span class="label">DKIM</span><h4>A signature on the message</h4><p>The sender signs headers and body with a private key; the public key is in DNS. Survives forwarding, breaks if the content changes.</p></div>
+<div class="card"><span class="label">DMARC</span><h4>Tie it to the visible From</h4><p>Passes if SPF or DKIM passes <b>and</b> its domain aligns with the From: domain. The policy says what to do on failure, and where to send reports.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="server"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Inside a mail provider</p>
+<h2 id="mail-at-scale" data-toc="A mail system at scale">A mail system at scale</h2>
+<ul>
+<li><b>Inbound MTAs</b> behind the MX hosts: accept SMTP, run authentication and spam filtering, then queue.</li>
+<li><b>Outbound queue:</b> messages wait for delivery with retries and backoff. A 4xx reply means try again, for up to several days; a 5xx means bounce.</li>
+<li><b>Storage:</b> message metadata (sender, subject, folder, flags, thread) in a database; bodies and attachments in blob storage; a search index over both.</li>
+<li><b>Sync servers:</b> IMAP, and the provider's own APIs, with change notifications so phones update instantly.</li>
+<li><b>Reputation:</b> IP and domain reputation decide deliverability. New IPs are "warmed up" with gradually more traffic.</li>
+</ul>
+</div>
+<div>
+<span class="label">What a message looks like (MIME)</span>
+<pre class="code">From: Alice &lt;alice@outlook.com&gt;
+To: Bob &lt;bob@gmail.com&gt;
+Subject: Lunch?
+Date: Mon, 16 Dec 2024 12:01:00 +0000
+Message-ID: &lt;a1b2c3@outlook.com&gt;
+DKIM-Signature: v=1; a=rsa-sha256; d=outlook.com; …
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=<span class="s">"x9"</span>
+
+--x9
+Content-Type: text/plain; charset=utf-8
+
+Thursday at 1?
+--x9
+Content-Type: application/pdf; name=<span class="s">"menu.pdf"</span>
+Content-Transfer-Encoding: base64   <span class="c"># +33% size</span>
+
+JVBERi0xLjQK…
+--x9--</pre>
+</div>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Running the Gmail side yourself: a mail service for a company domain, <code>example.com</code>, built from cloud services. Alice at outlook.com writes to <code>bob@example.com</code>, and Bob replies. The two clouds differ most on receiving mail.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Receiving on Azure.</b> Azure has no managed service that accepts inbound SMTP for a custom domain. The options are mail servers on VMs (Postfix with rspamd), a third-party inbound service such as SendGrid Inbound Parse, or Exchange Online. AWS has SES email receiving in several regions.</li>
+<li><b>Sending on Azure.</b> Azure blocks outbound port 25 from VMs on most subscription types, so send through Azure Communication Services Email (REST or SMTP), not from your own VMs.</li>
+<li><b>DNS records.</b> MX for receiving; SPF (TXT), DKIM (CNAME or TXT from the sending service) and DMARC (TXT) so Outlook trusts Bob's replies.</li>
+<li><b>IMAP.</b> This build serves Bob through its own API and push channel, like the Gmail and Outlook apps do. Adding IMAP means running an IMAP server (Dovecot) on top of the same storage.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Start with the four steps, then the storage and search problem, which is where the scale is.</p></div>
+<ol class="steps">
+<li><p>Submission (587, auth) → outbound queue → MX lookup → relay (25).</p></li>
+<li><p>Inbound: SPF, DKIM, DMARC, spam scoring, then store.</p></li>
+<li><p>Metadata DB + blob store + search index; shard by user.</p></li>
+<li><p>Sync via IMAP or APIs with push notifications.</p></li>
+<li><p>Retries for 4xx, bounces for 5xx; idempotent by Message-ID.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>How does Outlook's server know where to send mail for gmail.com?</summary><div><p>It looks up the MX records for gmail.com in DNS, picks the lowest-preference host that answers, and connects to it on port 25.</p></div></details>
+<details class="qa"><summary>The receiver replies <code>452 mailbox full</code>. What does the sender do?</summary><div><p>4xx is temporary, so it keeps the message queued and retries with backoff, typically for up to a few days, before bouncing it.</p></div></details>
+<details class="qa"><summary>A mailing list forwards your message and DMARC fails. Why?</summary><div><p>The list's server isn't in your SPF record, and if it adds a footer or changes the subject, your DKIM signature breaks too. ARC headers and lists rewriting the From address are the usual fixes.</p></div></details>
+<details class="qa"><summary>IMAP or POP3 for someone who reads mail on a phone and a laptop?</summary><div><p>IMAP: mail stays on the server, and read state and folders sync. POP3 downloads to one device and usually deletes the server copy.</p></div></details>
+<details class="qa"><summary>Why does a 10 MB attachment become about 13.5 MB on the wire?</summary><div><p>SMTP was designed for 7-bit text, so binary attachments are base64-encoded, which uses 4 characters for every 3 bytes: about a third larger.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/design-gmail">“Design Gmail”</a> (Jan 21, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:470,minw:840,label:'Email from Alice on Outlook to Bob on Gmail',
+regions:[{x:320,y:16,w:200,h:430,t:'outlook.com'},{x:560,y:16,w:430,h:430,t:'gmail.com',fill:1}],
+nodes:{alice:{x:50,y:210,k:'user',t:'Alice'},ac:{x:200,y:225,w:140,k:'app',t:'Outlook client'},dns:{x:420,y:80,w:150,t:'DNS',s:'MX gmail.com'},os:{x:420,y:225,w:160,k:'svc',t:'Mail server',s:'SMTP · queue'},
+gs:{x:660,y:225,w:160,k:'svc',t:'MX server',s:'SMTP :25'},chk:{x:660,y:80,w:170,t:'Auth + spam checks',s:'SPF · DKIM · DMARC'},st:{x:660,y:380,w:160,k:'db',t:'Mailbox storage'},
+imap:{x:880,y:380,w:150,t:'IMAP / API',s:'sync'},bc:{x:880,y:225,w:150,k:'app',t:'Gmail app'},bob:{x:880,y:70,k:'user',t:'Bob'}},
+edges:{e1:{a:'alice',b:'ac',t:'compose'},e2:{a:'ac',b:'os',t:'SMTP :587',ly:-12},e3:{a:'os',b:'dns',o:-10,t:'MX?',lx:-20},e3r:{a:'dns',b:'os',o:-10},e4:{a:'os',b:'gs',t:'SMTP :25',ly:-12},
+e5:{a:'gs',b:'chk',both:1,t:'verify',lx:30},e6:{a:'gs',b:'st',t:'deliver',lx:-34},e7:{a:'bc',b:'imap',t:'IMAP IDLE',lx:-40},e8:{a:'imap',b:'st',t:'read',ly:-12},e9:{a:'bc',b:'bob',t:'reads',lx:-28}},
+steps:[{e:['e1','e2'],t:'1. Alice presses Send',d:'Alice logs in to Outlook, writes the email and presses Send. The client submits it to the Outlook mail server over SMTP (port 587, logged in and encrypted).',p:'mail'},
+{e:['e3','e3r'],t:'2. Find Gmail\'s SMTP server',d:'Outlook\'s server looks up the <b>MX</b> records for gmail.com in DNS and gets a list of mail exchangers by priority.',p:'MX?'},
+{e:['e4'],t:'2. Transfer over SMTP',d:'It connects to Gmail\'s MX on port 25, upgrades to TLS with STARTTLS, and transfers the message. If Gmail is unreachable, the message waits in the queue and is retried.',p:'SMTP'},
+{e:['e5'],t:'Is it really from outlook.com?',d:'Gmail checks SPF (is this IP allowed?), DKIM (is the signature valid?) and DMARC (do they align with the From address?), then scores it for spam.',p:'check'},
+{e:['e6'],t:'3. Gmail stores it',d:'The Gmail server stores the email and makes it available to Bob. Metadata goes to a database, the body and attachments to blob storage, and the text to a search index.',p:'store'},
+{e:['e7','e8'],t:'4. Bob\'s client fetches it',d:'When Bob logs in, his Gmail client fetches new email through the IMAP or POP server. Apps that stay connected (IMAP IDLE, or a push API) see it within seconds.',p:'sync'},
+{e:['e9'],t:'Bob reads it',d:'Read state syncs back to the server, so his laptop shows it as read too.',p:'✓'}],
+cap:'The post\'s four steps: two SMTP hops, one DNS lookup, and IMAP or POP at the end.'});
+
+/* SMTP conversation */
+const BASE=[['s','220 mx.gmail.com ESMTP ready','The receiver greets the sender. 220 = service ready.'],
+['c','EHLO relay.outlook.com','The sender introduces itself and asks which extensions the server supports.'],
+['s','250-mx.gmail.com at your service\n250-SIZE 157286400\n250-8BITMIME\n250-STARTTLS\n250 SMTPUTF8','Multi-line 250 reply listing extensions, including STARTTLS and the size limit.'],
+['c','STARTTLS','Upgrade this plain TCP connection to TLS before sending anything private.'],
+['s','220 2.0.0 Ready to start TLS','After the TLS handshake, the client says EHLO again inside the encrypted channel.'],
+['c','MAIL FROM:&lt;alice@outlook.com&gt;','The envelope sender, where bounces go. SPF checks this domain.'],
+['s','250 2.1.0 OK',''],
+['c','RCPT TO:&lt;bob@gmail.com&gt;','The envelope recipient. It can differ from the To: header (think Bcc).'],
+['RCPT','',''],
+['c','DATA','Ready to send headers and body.'],
+['s','354 Go ahead, end with &lt;CRLF&gt;.&lt;CRLF&gt;','354 = start sending.'],
+['c','From: Alice &lt;alice@outlook.com&gt;\nTo: Bob &lt;bob@gmail.com&gt;\nSubject: Lunch?\nDKIM-Signature: v=1; d=outlook.com; …\n\nThursday at 1?\n.','The message itself. A line with a single dot ends it.'],
+['s','250 2.0.0 OK 1734350460 queued as 9f3a','Accepted. From now on Gmail is responsible for delivering it.'],
+['c','QUIT','Done.'],['s','221 2.0.0 closing connection','']];
+let si=0,lines=[];
+function script(){const f=$('#s-fail').checked;return BASE.flatMap(l=>l[0]!=='RCPT'?[l]:f?[['s','452 4.2.2 The recipient\'s mailbox is full, try again later','4xx = temporary. The sender keeps the message queued and retries later.'],['c','QUIT','Nothing to deliver on this attempt.'],['s','221 2.0.0 closing connection','The message stays in Outlook\'s queue; retries back off over hours.'],['END']]:[['s','250 2.1.5 OK','The mailbox exists and can receive.']])}
+function show(n){const L=script();const end=L.findIndex(l=>l[0]==='END');const stop=end>=0?end:L.length;si=Math.min(n,stop);
+  $('#s-log').innerHTML=L.slice(0,si).map(([w,t])=>`<span class="${w==='c'?'b':(/^[45]/.test(t)?'r':'g')}">${w==='c'?'C:':'S:'}</span> ${t.split('\n').join('\n   ')}`).join('\n');$('#s-log').scrollTop=1e6;
+  const cur=L[si-1];const why=cur&&cur[2]?cur[2]:(si===0?'The sending server opens a TCP connection and waits for the receiver to greet it.':'');if(why)$('#s-why p').innerHTML=why;
+  const st=$('#s-st'),done=si>=stop;st.className='st '+(done?(end>=0?'bad':'ok'):'wait');st.textContent=done?(end>=0?'Deferred (4xx)':'Delivered to queue'):`Line ${si} of ${stop}`;$('#s-next').disabled=done}
+$('#s-next').addEventListener('click',()=>show(si+1));$('#s-all').addEventListener('click',()=>show(99));$('#s-rst').addEventListener('click',()=>show(0));$('#s-fail').addEventListener('change',()=>show(0));show(0);
+
+/* SPF DKIM DMARC */
+function auth(){const ip=$('#a-ip').value,dk=$('#a-dkim').value,pol=$('#a-pol').value,inc=$('#a-esp').checked;
+  const spf=ip==='ok'||(ip==='esp'&&inc);const spfAligned=spf; // envelope = example.com
+  const dkimPass=dk==='ok'||dk==='other',dkimAligned=dk==='ok';
+  const dm=(spf&&spfAligned)||(dkimPass&&dkimAligned);
+  const L=[];L.push(`<span class="${spf?'g':'r'}">SPF ${spf?'pass':'fail'}</span>  ${ip==='ok'?'203.0.113.5':ip==='esp'?'198.51.100.9':'192.0.2.66'} ${spf?'is':'is not'} listed for example.com`);
+  L.push(`<span class="${dkimPass?'g':'r'}">DKIM ${dk==='none'?'none':dkimPass?'pass':'fail'}</span>  ${dk==='ok'?'d=example.com, signature verifies':dk==='other'?'d=newsletter-esp.example verifies, but that\'s not example.com':dk==='broken'?'body hash mismatch: content changed in transit':'no DKIM-Signature header'}`);
+  L.push(`<span class="${dm?'g':'r'}">DMARC ${dm?'pass':'fail'}</span>  ${dm?'an aligned SPF or DKIM pass for example.com':'no aligned pass for the From: domain'}`);
+  let out=dm?['ok','Inbox']:pol==='reject'?['bad','Rejected (550)']:pol==='quarantine'?['wait','Spam folder']:['wait','Inbox, reported to owner'];
+  L.push(`<span class="${out[0]==='ok'?'g':out[0]==='bad'?'r':'y'}">→ ${out[1]}</span>${!dm?`  policy p=${pol}`:''}`);
+  $('#a-log').innerHTML=L.join('\n');const s=$('#a-st');s.className='st '+out[0];s.textContent=out[1];
+  $('#a-dns').innerHTML=`<span class="c">; published by example.com</span>\nexample.com.  TXT  <span class="s">"v=spf1 ip4:203.0.113.5${inc?' include:_spf.newsletter-esp.example':''} -all"</span>\nsel1._domainkey.example.com.  TXT  <span class="s">"v=DKIM1; k=rsa; p=MIIBIjAN…"</span>\n_dmarc.example.com.  TXT  <span class="s">"v=DMARC1; p=${pol}; rua=mailto:dmarc@example.com"</span>`}
+['a-ip','a-dkim','a-pol','a-esp'].forEach(i=>$('#'+i).addEventListener('input',auth));auth();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'A mail service on AWS',az:'A mail service on Azure'},
+regions:[{x:380,y:30,w:700,h:510,t:'Mail service for example.com'}],
+nodes:{alice:{x:60,y:110,k:'user',any:['Alice','outlook.com']},
+osrv:{x:240,y:110,w:160,k:'ext',any:['Outlook server','SMTP','Outlook mail server']},
+dns:{x:240,y:280,w:160,k:'svc',aws:['Route 53','MX · SPF · DKIM','Amazon Route 53'],az:['Azure DNS','MX · SPF · DKIM','Azure DNS'],r:'DNS records',n:'MX points to the inbound endpoint.'},
+mx:{x:500,y:110,w:180,k:'svc',aws:['SES inbound','receipt rules','Amazon SES email receiving'],az:['Postfix VMs','behind a load balancer','Postfix and rspamd on Azure VMs behind Azure Load Balancer'],r:'Inbound SMTP (MX)',n:'Accepts mail on port 25 and runs the checks.'},
+raw:{x:500,y:280,w:180,k:'db',aws:['S3','raw messages','Amazon S3'],az:['Blob Storage','raw messages','Azure Blob Storage'],r:'Message bodies',n:'The full .eml with attachments.'},
+proc:{x:740,y:110,w:160,k:'svc',aws:['Lambda','parse · file','AWS Lambda'],az:['Functions','parse · file','Azure Functions'],r:'Processing',n:'Parses, files, indexes.'},
+meta:{x:960,y:110,w:160,k:'db',aws:['DynamoDB','mailbox metadata','Amazon DynamoDB'],az:['Cosmos DB','mailbox metadata','Azure Cosmos DB'],r:'Metadata',n:'Folder, flags, thread; partitioned by user.'},
+search:{x:960,y:280,w:160,k:'db',aws:['OpenSearch','full-text index','Amazon OpenSearch Service'],az:['AI Search','full-text index','Azure AI Search'],r:'Search index',n:'Subject and body text.'},
+api:{x:740,y:440,w:180,k:'svc',aws:['API Gateway','REST · WebSocket','Amazon API Gateway REST and WebSocket APIs'],az:['APIM + Web PubSub','REST · push','Azure API Management and Azure Web PubSub'],r:'Client API and push',n:'Plays the IMAP server\'s role for the app.'},
+bob:{x:980,y:440,k:'user',any:['Bob','mail app']},
+out:{x:500,y:440,w:180,k:'svc',aws:['SES outbound','DKIM signing','Amazon SES (sending)'],az:['ACS Email','DKIM signing','Azure Communication Services Email'],r:'Outbound SMTP',n:'Signs and delivers replies.'}},
+edges:{e1:{a:'alice',b:'osrv',t:'send',ly:-12},e2:{a:'osrv',b:'dns',t:'MX?',lx:26},e3:{a:'osrv',b:'mx',t:'SMTP :25',ly:-12},e4:{a:'mx',b:'raw',t:'store',lx:30},e5:{a:'mx',b:'proc',t:'verdicts',ly:-12},
+e6:{a:'proc',b:'meta',ly:-12},e7:{a:'proc',b:'search',t:'text',lx:-26,ly:4},e8:{a:'proc',b:'api',t:'notify',lx:30},e9:{a:'api',b:'bob',o:-8,t:'push',ly:-12},e10:{a:'bob',b:'api',o:-8,t:'reply',ly:14},e11:{a:'api',b:'out',t:'send',ly:-12},e12:{a:'out',b:'osrv',t:'SMTP · DKIM',lx:64,ly:72}},
+steps:[{e:['e1'],t:'1. Alice sends',d:'Alice writes to <code>bob@example.com</code> in Outlook and presses Send. Her client hands it to the Outlook mail server over SMTP.',p:'mail'},
+{e:['e2'],t:'2. Find the MX',d:'The Outlook server asks DNS for the MX record of example.com. {dns} answers with the address of {mx}.',p:'MX?'},
+{e:['e3'],t:'2. Transfer over SMTP',d:'The Outlook server connects on port 25, starts TLS and transfers the message to {mx}.',p:'SMTP'},
+{e:['e4','e5'],t:'Checks and storage',d:{aws:'SES checks SPF, DKIM and DMARC and scans for spam and viruses. A receipt rule writes the raw message to {raw} and calls {proc} with the verdicts.',az:'rspamd checks SPF, DKIM and DMARC and scores spam. Postfix writes the raw message to {raw} and calls {proc}.'},p:'pass'},
+{e:['e6','e7'],t:'3. Stored and available to Bob',d:'{proc} parses the message, writes folder, thread and flags to {meta}, and the text to {search}.',p:'inbox'},
+{e:['e8','e9'],t:'4. Bob\'s app gets it',d:'{proc} tells {api}, which pushes a "new mail" event to Bob\'s app. The app then fetches the message, the job IMAP does in the post.',p:'new mail'},
+{e:['e10','e11','e12'],t:'Bob replies',d:'Bob\'s reply goes through {api} to {out}, which signs it with DKIM and delivers it to the Outlook server over SMTP.',p:'reply'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

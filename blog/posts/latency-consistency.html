@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Latency and consistency tradeoffs for data replication</title>
+<meta name="description" content="When to call a replicated write saved: after all copies, a majority, or the primary alone, and what each costs in latency and consistency.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="latency-consistency">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>48</span></nav>
+<h1>Latency and consistency tradeoffs for data replication</h1>
+<p class="lead">When data is replicated, there is a fundamental tradeoff between latency and consistency, and the original post says it matters in real systems as much as in interviews. Its figure shows one write going to a primary data node and two secondaries, and three points at which the system could call the write successful: after all three nodes store it, after the primary and one secondary do, or after the primary alone does. Each step earlier is faster and less consistent. This page animates the three options, measures their latency with a simulator, maps them onto databases you already use, and builds an orders service on AWS and Azure that uses two of them at once.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Replication timeline lab</span><a class="chip" href="https://blog.bytebytego.com/p/latency-and-consistency-tradeoffs">Original post · Mar 11, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="setup"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The figure</p>
+<h2 id="three-options" data-toc="The three options">Three places to say "saved"</h2>
+<p>The figure is numbered 9.11 and comes from the object storage chapter of the System Design Interview book, where a data routing service writes objects to a primary data node that copies them to two secondaries. (The blog's <a href="object-storage.html">object storage post</a> covers that design.) The figure draws the same write three times, with a blue bar for how long the API service waits:</p>
+<ol>
+<li><b>First option.</b> Data is considered saved after all three nodes store it. Best consistency, highest latency.</li>
+<li><b>Second option.</b> Saved after the primary and one of the secondaries store it. Medium consistency, medium latency.</li>
+<li><b>Third option.</b> Saved after the primary persists it. Worst consistency, lowest latency.</li>
+</ol>
+<p>The figure notes that options 2 and 3 are both forms of eventual consistency: the remaining copies catch up after the client has been told the write succeeded.</p>
+<p>The replication work is the same in all three. Every option still sends the data to both secondaries. What changes is only <i>when the client is told</i>, and so what the client may find if it reads too soon or if a node fails right after the reply.</p>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Option</th><th>Copies at reply</th><th>Client waits for</th><th>Survives losing</th></tr></thead>
+<tbody>
+<tr><td><b>1. All three</b></td><td>3</td><td>The slowest secondary</td><td>Any two nodes</td></tr>
+<tr><td><b>2. Primary + one</b></td><td>2 or more</td><td>The faster secondary</td><td>Any one node</td></tr>
+<tr><td><b>3. Primary only</b></td><td>1</td><td>The primary's own disk</td><td>Nothing until replication finishes</td></tr>
+</tbody>
+</table>
+<div class="callout warn"><span class="label">Durability is part of the tradeoff</span><p>With option 3, a write the client was told succeeded can disappear: if the primary's disk fails before the copies are made, no node has the data. Options 1 and 2 trade latency for that guarantee too, not only for fresher reads.</p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="why"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Latency</p>
+<h2 id="tail" data-toc="Why waiting for all is slow">Why waiting for every copy is slow</h2>
+<p>Option 1 waits for the slower of two secondaries. Option 2 waits for the faster. The difference is small on an average write and large on a bad one, because latency has a long tail: a garbage collection pause, a busy disk, or a retransmitted packet can make one node take tens of milliseconds now and then.</p>
+<p>Suppose each secondary is slow on 1% of writes, independently. Option 1 is slow whenever <i>either</i> one is slow: about 2% of writes. Option 2 is slow only when <i>both</i> are slow at once: 0.01%, one write in ten thousand. Waiting for the first of two acknowledgements hides almost all of one node's hiccups.</p>
+<p>Distance matters even more. A secondary in another availability zone adds about a millisecond of round trip; one on another continent adds 70 to 150. Under option 1 that secondary sets the latency of every write. Systems therefore often use option 1 or 2 within a region and option 3 across regions, which is what the build below does.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Consistency</p>
+<h2 id="reads" data-toc="What a reader sees">What a reader sees</h2>
+<p>Consistency here is about reads after a write. If every read goes to the primary, all three options return the new data at once. The difference shows up when reads go to secondaries, or when the primary fails and a secondary takes over:</p>
+<ul>
+<li><b>Option 1:</b> any node returns the new value once the client has its reply.</li>
+<li><b>Option 2:</b> one secondary may still be behind. A read from it returns old data for a moment.</li>
+<li><b>Option 3:</b> both secondaries may be behind, and a failover can promote a node that never got the write.</li>
+</ul>
+<p>Leaderless stores state the same idea as a rule. With N copies, a write that waits for W acknowledgements and a read that asks R nodes are guaranteed to overlap when R + W &gt; N. With N = 3, option 1 is W = 3, which lets R = 1; option 2 is W = 2, which needs R = 2 for a read to be sure of the latest value.</p>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="timeline" data-toc="Replication timeline lab">Replication timeline lab</h2>
+<p class="lead">The timeline redraws the figure for one write with your settings; the blue bar is the API service's wait. Then run 2,000 writes with random jitter and occasional slow nodes, and compare the median and 99th percentile of each option. Try moving one secondary to another region.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One primary, two secondaries</span><span id="t-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="t-opt"><span class="label">Option</span><button type="button" class="tb" data-o="1" aria-pressed="false">1 · all three</button><button type="button" class="tb" data-o="2" aria-pressed="true">2 · primary + one</button><button type="button" class="tb" data-o="3" aria-pressed="false">3 · primary only</button></div>
+<div class="cols3">
+<div><label class="rng" for="t-r1">Round trip to secondary 1 <b id="t-r1v"></b><input type="range" id="t-r1" min="0" max="40" value="4"></label></div>
+<div><label class="rng" for="t-r2">Round trip to secondary 2 <b id="t-r2v"></b><input type="range" id="t-r2" min="0" max="40" value="6"></label></div>
+<div><label class="rng" for="t-hic">Slow-node hiccups <b id="t-hicv"></b><input type="range" id="t-hic" min="0" max="10" value="2"></label></div>
+</div>
+<div id="t-svg" style="overflow-x:auto"></div>
+<div class="ctl"><button type="button" class="tb pri" id="t-run">Run 2,000 writes</button></div>
+<div class="kv" id="t-kv"></div>
+<div class="bars" id="t-bars"></div>
+<p class="muted" id="t-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="real"><div class="in">
+<p class="eyebrow"><span class="tri"></span>In real systems</p>
+<h2 id="settings" data-toc="The same choice in real databases">The same choice in real databases</h2>
+<p class="lead">Most replicated databases expose this choice as a setting, sometimes per transaction or per request.</p>
+<table class="stack">
+<thead><tr><th>System</th><th>Setting</th><th>Option 1</th><th>Option 2</th><th>Option 3</th></tr></thead>
+<tbody>
+<tr><td><b>PostgreSQL</b></td><td><code>synchronous_standby_names</code>, <code>synchronous_commit</code></td><td><code>FIRST 2 (s1, s2)</code></td><td><code>ANY 1 (s1, s2)</code></td><td>No synchronous standbys (asynchronous)</td></tr>
+<tr><td><b>MySQL</b></td><td>Semi-synchronous replication</td><td>Wait for 2 replicas</td><td>Wait for 1 replica (the default count)</td><td>Asynchronous replication (the default)</td></tr>
+<tr><td><b>Kafka</b></td><td>Producer <code>acks</code>, <code>min.insync.replicas</code></td><td><code>acks=all</code> with all replicas in sync</td><td><code>acks=all</code>, <code>min.insync.replicas=2</code></td><td><code>acks=1</code></td></tr>
+<tr><td><b>MongoDB</b></td><td>Write concern <code>w</code></td><td><code>w: 3</code></td><td><code>w: "majority"</code></td><td><code>w: 1</code></td></tr>
+<tr><td><b>Cassandra</b></td><td>Consistency level (leaderless)</td><td><code>ALL</code></td><td><code>QUORUM</code></td><td><code>ONE</code></td></tr>
+<tr><td><b>Amazon Aurora</b></td><td>Fixed by design</td><td colspan="2">Commits when 4 of 6 storage copies in 3 zones confirm</td><td>Replicas in other regions (Global Database)</td></tr>
+</tbody>
+</table>
+<p class="muted">With Kafka's <code>acks=all</code>, the leader waits for every replica currently in sync. <code>min.insync.replicas</code> sets how small that set may shrink before writes are refused, which is why it sits between options 1 and 2.</p>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">An orders service runs in one primary region and keeps a copy in a second region for readers there and for disaster recovery. Inside the region, a commit waits for copies in other zones. Across regions it doesn't. Grace places an order in Chicago; Lars, a colleague in Dublin, opens the same order a moment later. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Two options in one system.</b> In-region writes wait for other zones, so losing a zone loses no committed order. Cross-region copies use option 3, so a Chicago customer never waits on an Atlantic round trip. The price is a recovery point objective (RPO) of about a second for a whole-region disaster.</li>
+<li><b>The clouds choose differently inside the region.</b> Aurora commits when 4 of its 6 storage copies confirm, which is closest to option 2. Azure Database for PostgreSQL with zone-redundant high availability commits only after the standby in another zone has the change, which is option 1 for a pair of servers.</li>
+<li><b>Read your own writes.</b> Replicas lag a little even within a region. The API sends a user's reads to the writer for a few seconds after that user writes, and to replicas otherwise.</li>
+<li><b>Planned versus unplanned.</b> A planned switch of regions waits for the copy to catch up and loses nothing. An unplanned failover promotes the copy as it is, and the last moments of writes may be lost.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">When you add replicas, say when a write counts as saved and what that costs.</p></div>
+<ol class="steps">
+<li><p>Name the three options: all copies, primary plus some, primary only.</p></li>
+<li><p>Latency: option 1 waits for the slowest copy, so its tail latency is the worst.</p></li>
+<li><p>Consistency: options 2 and 3 are eventual; reads from replicas may be stale.</p></li>
+<li><p>Durability: option 3 can lose acknowledged writes if the primary fails.</p></li>
+<li><p>Quorums: R + W &gt; N makes reads see the latest write.</p></li>
+<li><p>Common shape: synchronous within a region, asynchronous across regions.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Option 2 replicates to both secondaries, just like option 1. Why is it faster?</summary><div><p>It replies after the first secondary acknowledges instead of the second. The work is the same; the client stops waiting earlier, and in particular stops waiting for the slower of the two.</p></div></details>
+<details class="qa"><summary>Each secondary stalls on 1% of writes. Roughly what share of writes stall under options 1 and 2?</summary><div><p>Option 1 stalls if either stalls: about 2%. Option 2 stalls only if both stall at once: about 0.01%.</p></div></details>
+<details class="qa"><summary>Under option 3, the primary crashes 5 ms after replying to a client. What can happen to that write?</summary><div><p>If neither secondary had received it, it is lost: a secondary is promoted without it, though the client was told it succeeded.</p></div></details>
+<details class="qa"><summary>With three replicas and writes at W = 2, how many nodes must a read ask to be sure of seeing the latest write?</summary><div><p>Two, so that R + W = 4 &gt; 3 and the read set overlaps the write set in at least one node.</p></div></details>
+<details class="qa"><summary>Why not use option 1 with a secondary in another continent?</summary><div><p>Every write would wait for an intercontinental round trip of 70 to 150 ms, and any slowness on that link would stall every write. Cross-region copies are usually asynchronous.</p></div></details>
+<details class="qa"><summary>All reads go to the primary. Does the choice of option still matter?</summary><div><p>For reads, not while the primary is healthy. It matters for durability and for failover: the option decides whether a promoted secondary has every write the clients were told about.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/latency-and-consistency-tradeoffs">“Latency and consistency tradeoffs for data replication”</a> (Mar 11, 2022) by Alex Xu, ByteByteGo newsletter. The post’s figure is Figure 9.11 of System Design Interview Volume 2. Diagrams, examples and the simulator drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: one write, three moments to reply */
+Flow($('#f-main'),{w:1140,h:470,minw:860,label:'A write to a primary data node and two secondaries, and the three points at which it can be called saved',
+nodes:{client:{x:70,y:230,k:'user',t:'Client'},
+route:{x:290,y:230,w:170,t:'Data routing',s:'API service waits'},
+primary:{x:550,y:230,w:170,k:'db',t:'Primary',s:'data node'},
+s1:{x:850,y:100,w:170,k:'db',t:'Secondary 1',s:'data node'},
+s2:{x:850,y:360,w:170,k:'db',t:'Secondary 2',s:'data node'},
+reader:{x:1070,y:340,k:'user',t:'Reader',s:'routed to 2'}},
+edges:{c1:{a:'client',b:'route',o:8,t:'PUT',ly:16},c2:{a:'route',b:'client',o:8,t:'success',ly:-16},
+w1:{a:'route',b:'primary',o:8,t:'write',ly:16},w2:{a:'primary',b:'route',o:8,t:'saved',ly:-16},
+p1:{a:'primary',b:'s1',o:8,t:'replicate',lx:22,ly:20},a1:{a:'s1',b:'primary',o:8,t:'ack',lx:-16,ly:-18},
+p2:{a:'primary',b:'s2',o:8,t:'replicate',lx:-22,ly:20},a2:{a:'s2',b:'primary',o:8,t:'ack',lx:16,ly:-18},
+rd:{a:'reader',b:'s2',t:'GET',ly:-12}},
+steps:[{e:['c1','w1'],t:'A write arrives',d:'A client uploads data. The data routing service sends it to the primary data node, and the API service starts waiting: the blue bar in the post\'s figure.',p:'PUT'},
+{e:['p1','p2'],t:'The primary persists and replicates',d:'The primary writes the data to its own disk and sends it to both secondaries. This part is the same in all three options.',p:'copy'},
+{e:['a1'],t:'Secondary 1 acknowledges',d:'Secondary 1 stores the data and tells the primary. Two copies exist.',p:'ack'},
+{e:['a2'],t:'Secondary 2 acknowledges',d:'Secondary 2 is a little slower. Now all three nodes store the data.',p:'ack'},
+{e:['w2','c2'],t:'Option 1: success after all three',d:'Only now is the write reported as saved. Any node can serve the new data: the best consistency and the highest latency.',p:'200'},
+{e:['c1','w1','p1','p2','a1','w2','c2'],t:'Option 2: success after primary + one',d:'The same write again, but the primary reports success as soon as the first secondary acknowledges. Medium consistency, medium latency.',p:'200'},
+{e:['rd','-rd','a2'],t:'Option 2: a read can be stale',d:'Until secondary 2 catches up, a reader routed to it gets the old data. That window is what eventual consistency means.',p:'old'},
+{e:['c1','w1','w2','c2'],t:'Option 3: success after the primary persists',d:'The primary reports success as soon as its own disk has the data. The lowest latency and the worst consistency.',p:'200'},
+{e:['p1','p2','a1','a2'],t:'Option 3: the copies finish later',d:'Replication carries on in the background. Had the primary failed before this, a write the client was told about would be gone.',p:'copy'}],
+cap:'Redrawn from the post\'s figure: the same write three times, replying after three, two, or one stored copy.'});
+
+/* replication timeline lab */
+{
+const R=[0.2,0.3,0.5,0.7,1,1.5,2,3,5,7,10,15,20,30,50,70,90,110,130,150],HOP=0.3,DISK=0.5;
+let opt=2,seed=11,base=11;
+const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
+const where=ms=>ms<0.5?'same zone':ms<=3?'another zone':ms<=30?'nearby region':'another continent';
+const f=ms=>ms<10?ms.toFixed(1):Math.round(ms).toString();
+const pct=(a,p)=>a[Math.min(a.length-1,Math.floor(p*a.length))];
+function svg(r1,r2){
+  const t0=HOP/2,dp=t0+DISK,rc=[t0+r1/2,t0+r2/2],ps=rc.map(x=>x+DISK),ak=[t0+r1+DISK,t0+r2+DISK];
+  const commit=opt===1?Math.max(dp,...ak):opt===2?Math.max(dp,Math.min(...ak)):dp,reply=commit+HOP/2;
+  const T=Math.max(reply,...ak)*1.1,x0=200,x1=880,X=t=>x0+t/T*(x1-x0),Y=[40,95,150,205];
+  const L=['Data routing service','Primary data node','Secondary node 1','Secondary node 2'];
+  let s=`<svg viewBox="0 0 900 250" style="min-width:640px;width:100%;font:12px var(--fm)" role="img" aria-label="Timeline of one write under option ${opt}"><defs><marker id="tl-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#0F0F0F"/></marker></defs>`;
+  L.forEach((l,i)=>{s+=`<text x="${x0-12}" y="${Y[i]+4}" text-anchor="end" fill="#0F0F0F">${l}</text><line x1="${x0}" y1="${Y[i]}" x2="${x1+10}" y2="${Y[i]}" stroke="#0F0F0F" stroke-width="1" marker-end="url(#tl-a)"/>`});
+  s+=`<line x1="${X(reply)}" y1="22" x2="${X(reply)}" y2="222" stroke="#1018EB" stroke-dasharray="3 4"/><rect x="${X(0)}" y="${Y[0]-3}" width="${X(reply)-X(0)}" height="6" fill="#1018EB"/>`;
+  const ar=(ta,ya,tb,yb)=>`<line x1="${X(ta)}" y1="${ya}" x2="${X(tb)}" y2="${yb}" stroke="#0F0F0F" marker-end="url(#tl-a)"/>`;
+  const dot=(t,y,c)=>`<circle cx="${X(t)}" cy="${y}" r="4.5" fill="${c||'#fff'}" stroke="#0F0F0F"/>`;
+  s+=ar(0,Y[0],t0,Y[1])+ar(t0,Y[1],rc[0],Y[2])+ar(t0,Y[1],rc[1],Y[3])+ar(ps[0],Y[2],ak[0],Y[1])+ar(ps[1],Y[3],ak[1],Y[1])+ar(commit,Y[1],reply,Y[0]);
+  s+=dot(0,Y[0])+dot(t0,Y[1])+dot(dp,Y[1],'#E9FFEA')+dot(rc[0],Y[2])+dot(ps[0],Y[2],'#E9FFEA')+dot(rc[1],Y[3])+dot(ps[1],Y[3],'#E9FFEA')+dot(ak[0],Y[1])+dot(ak[1],Y[1])+dot(reply,Y[0],'#1018EB');
+  s+=`<text x="${X(reply)+6}" y="16" fill="#1018EB">reply at ${f(reply)} ms</text><text x="${x0}" y="240" fill="#6b6b6b">0 ms</text><text x="${x1}" y="240" text-anchor="end" fill="#6b6b6b">${f(T)} ms</text></svg>`;
+  $('#t-svg').innerHTML=s}
+function sim(r1,r2,h){seed=base;const W=[[],[],[]];let gap=0;
+  for(let n=0;n<2000;n++){const dp=DISK*(0.6+rnd()),a=[r1,r2].map(r=>r*(0.9+0.3*rnd())+DISK*(0.6+rnd())+(rnd()<h?30+30*rnd():0)),mn=Math.min(...a);
+    W[0].push(HOP+Math.max(dp,...a));W[1].push(HOP+Math.max(dp,mn));W[2].push(HOP+dp);gap+=Math.max(0,mn-dp)}
+  W.forEach(w=>w.sort((x,y)=>x-y));return{W,gap:gap/2000}}
+function run(){const r1=R[+$('#t-r1').value],r2=R[+$('#t-r2').value],h=+$('#t-hic').value/100;
+  $('#t-r1v').textContent=`${r1} ms (${where(r1)})`;$('#t-r2v').textContent=`${r2} ms (${where(r2)})`;$('#t-hicv').textContent=h?`${h*100}% of writes per secondary, 30–60 ms`:'none';
+  svg(r1,r2);const {W,gap}=sim(r1,r2,h),q=W.map(w=>[pct(w,.5),pct(w,.99)]),o=opt-1;
+  $('#t-kv').innerHTML=[[f(q[o][0])+' ms','Median wait'],[f(q[o][1])+' ms','99th percentile'],[['3','2 or more','1'][o],'Copies at reply'],[opt===3?f(gap):'0','Writes on one node only, at 1,000/s']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const mx=Math.max(...q.map(x=>x[1]))*1.05;
+  $('#t-bars').innerHTML=q.map((x,i)=>`<div class="row"><span>Option ${i+1} p99</span><span class="tr"><span class="fill ${i===o?'':'s'}" style="width:${Math.max(.6,x[1]/mx*100)}%"></span></span><span class="v">${f(x[0])} / ${f(x[1])} ms</span></div>`).join('');
+  const st=$('#t-st');st.className='st '+(opt===3?'wait':'ok');st.textContent=opt===3?'Fast, one copy at reply':opt===2?'Two copies at reply':'Three copies at reply';
+  const ratio=q[0][1]/q[1][1];
+  $('#t-note').textContent=(ratio>1.5?`Option 1's 99th percentile is ${ratio.toFixed(1)} times option 2's: it waits for whichever secondary is slow at that moment. `:'With both secondaries close and steady, options 1 and 2 are almost the same. ')+`Bars show the 99th percentile; the numbers are median / 99th percentile.`+(opt===3?` On average a write spends ${f(gap)} ms on the primary alone after the client is told it is saved.`:'')}
+$('#t-opt').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$('#t-opt .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));opt=+t.dataset.o;run()});
+['#t-r1','#t-r2','#t-hic'].forEach(s=>$(s).addEventListener('input',run));
+$('#t-run').addEventListener('click',()=>{base=(base*48271)%2147483647||7;run()});
+run();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1200,h:480,minw:940,label:{aws:'Orders service on AWS: Aurora within a region, Aurora Global Database across regions',az:'Orders service on Azure: PostgreSQL with zone-redundant HA and a cross-region read replica'},
+regions:[{x:200,y:60,w:520,h:390,t:{aws:'us-east-1',az:'East US'}},{x:790,y:60,w:250,h:390,t:{aws:'eu-west-1',az:'West Europe'},fill:1}],
+nodes:{grace:{x:80,y:170,k:'user',any:['Grace','Chicago']},
+api:{x:320,y:170,w:160,k:'svc',aws:['Orders API','ECS','Amazon ECS in us-east-1'],az:['Orders API','App Service','Azure App Service in East US'],r:'API, primary region',n:'Sends a user\'s reads to the writer for a few seconds after that user writes.'},
+writer:{x:580,y:170,w:180,k:'db',aws:['Aurora writer','zone a','Aurora PostgreSQL writer instance'],az:['Primary server','zone 1','Azure Database for PostgreSQL flexible server'],r:'Primary',n:'Takes every write.'},
+zone:{x:580,y:370,w:190,aws:['Storage volume','6 copies, 3 zones','Aurora cluster storage volume'],az:['Standby server','zone 2, synchronous','zone-redundant HA standby'],r:'Copies in other zones',n:'Aurora: 4 of 6 must confirm. Azure: the standby must confirm.'},
+reader:{x:320,y:370,w:160,k:'db',aws:['Aurora Replica','zone b','Aurora Replica'],az:['Read replica','East US','in-region read replica'],r:'Replica for reads',n:'Asynchronous; serves most reads.'},
+geo:{x:915,y:170,w:180,k:'db',aws:['Secondary cluster','read-only','Aurora Global Database secondary cluster'],az:['Geo replica','read-only','cross-region read replica'],r:'Other region',n:'Asynchronous: option 3 of the post.'},
+geoapi:{x:915,y:370,w:160,k:'svc',aws:['Orders API','ECS','Amazon ECS in eu-west-1'],az:['Orders API','App Service','Azure App Service in West Europe']},
+lars:{x:1130,y:370,k:'user',any:['Lars','Dublin']},
+mon:{x:1128,y:170,w:136,k:'svc',aws:['CloudWatch','replication lag','Amazon CloudWatch'],az:['Azure Monitor','replication lag','Azure Monitor'],r:'Monitoring',n:'Lag is the data an unplanned regional failover would lose.'}},
+edges:{g1:{a:'grace',b:'api',t:'POST /orders',ly:-14},
+w1:{a:'api',b:'writer',o:8,t:'INSERT',ly:16},w2:{a:'writer',b:'api',o:8,t:'committed',ly:-16},
+z1:{a:'writer',b:'zone',o:8,t:{aws:'log records',az:'WAL, sync'},lx:-50},z2:{a:'zone',b:'writer',o:8,t:{aws:'4 of 6 ok',az:'ack'},lx:46},
+r1:{a:'writer',b:'reader',t:'async',lx:-16,ly:-16},q1:{a:'api',b:'reader',t:'SELECT',lx:-36},
+x1:{a:'writer',b:'geo',t:'async',ly:-14},
+l1:{a:'lars',b:'geoapi',t:'GET',ly:-12},l2:{a:'geoapi',b:'geo',t:'SELECT',lx:36},
+m1:{a:'geo',b:'mon',t:'lag',ly:-12}},
+steps:[{e:['g1','w1'],t:'Grace places an order',d:'Grace\'s order reaches the {api}, which inserts it through the {writer}.',p:'order'},
+{e:['z1','z2'],t:'Commit inside the region',d:{aws:'The writer sends log records to six storage copies, two in each of three zones, and commits when four confirm. That is close to option 2 of the post: not every copy, but enough that losing a whole zone loses nothing.',az:'The primary sends its write-ahead log to the standby server in zone 2 and commits only when the standby has it. With two servers, that is option 1 of the post: every copy before the reply.'},p:'commit'},
+{e:['w2','-g1'],t:'Grace sees "order placed"',d:'The reply comes back in a few milliseconds, because the zones are close to each other.',p:'201'},
+{e:['r1'],t:'The in-region replica catches up',d:'The {reader} applies the change asynchronously, usually within milliseconds.',p:'apply'},
+{e:['g1','w1','w2','-g1'],t:'Grace opens "my orders"',d:'Grace wrote a moment ago, so for a few seconds the API sends her reads to the writer instead of the replica. Without that rule she could look at her orders and not find the new one.',p:'mine'},
+{e:['q1','-q1'],t:'Everyone else reads the replica',d:'Other customers\' reads go to the {reader}. A few milliseconds of lag is harmless for them.',p:'read'},
+{e:['x1'],t:'Copy to the other region',d:{aws:'Aurora Global Database copies the changes to eu-west-1 asynchronously, typically in under a second. That is option 3: Grace did not wait for it.',az:'The cross-region read replica in West Europe receives the changes asynchronously. That is option 3: Grace did not wait for it.'},p:'async'},
+{e:['l1','l2','-l2','-l1'],t:'Lars reads in Dublin',d:'Lars opens the order from Dublin and is served from the local copy without crossing the Atlantic. Had he looked within the lag window, he would not have seen it yet.',p:'GET'},
+{e:['m1'],t:'Watch the lag',d:'{mon} alarms if cross-region lag passes a few seconds, because that lag is how much data an unplanned regional failover would lose.',p:'lag'}],
+extra:[['Regional failover','Global Database switchover (planned) or failover (unplanned)','Promote the geo replica','A planned switch waits for the copy to catch up; an unplanned one does not.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The read-replica pattern</title>
+<meta name="description" content="Scale reads with replicas, then deal with replication lag: read-your-writes, monotonic reads, LSN-aware routing and failover, with a simulator that measures stale reads per routing policy.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="read-replicas">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Databases</span><span>/</span><span>47</span></nav>
+<h1>The read-replica pattern</h1>
+<p class="lead">In the read-replica pattern, commands that change data (insert, update, delete) go to a primary database, and reads go to replicas that copy it. The first original post follows Alice as she places an order on amazon.com and then reads it back, and names the main problem: replication lag. The second post moves the read/write routing out of application code and into database middleware. This page covers both.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Replication-lag simulator</span><a class="chip" href="https://blog.bytebytego.com/p/read-replica-pattern">Original post · Feb 2, 2022</a> <a class="chip" href="https://blog.bytebytego.com/p/how-to-implement-read-replica-pattern">Original post · Feb 3, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="how"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>How it works</p>
+<h2 id="replication" data-toc="How replication works">How replication works</h2>
+<p>The post's diagram has one Order Service, one primary and two replicas:</p>
+<ol class="steps">
+<li><p>Alice places an order on amazon.com, and the request goes to the Order Service.</p></li>
+<li><p>The Order Service creates the order in the primary database. The data is replicated to the two replicas.</p></li>
+<li><p>Alice views the order details. The read is served by a replica.</p></li>
+<li><p>Alice views her recent order history. That read is served by a replica too.</p></li>
+</ol>
+<p>Underneath, every change on the primary is recorded in a log: the binlog in MySQL, the write-ahead log (WAL) in PostgreSQL. Replicas connect, stream that log, and replay it in order. Each position in the log has a number (a GTID or LSN), so you can always ask "how far has this replica got?"</p>
+<p>Something has to split the traffic: <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code> and transactions go to the primary, and <code>SELECT</code>s go to replicas. In the first post that logic lives in the application code. The second post puts it in database middleware, covered <a href="#middleware">further down</a>.</p>
+</div>
+<div>
+<table class="stack"><thead><tr><th>Mode</th><th>Primary commits when…</th><th>Trade-off</th></tr></thead><tbody>
+<tr><td><b>Asynchronous</b></td><td>Its own log is on disk</td><td>Fast; replicas lag; a failover can lose recent writes</td></tr>
+<tr><td><b>Semi-synchronous</b></td><td>At least one replica received the log</td><td>A little slower; no loss if one replica survives</td></tr>
+<tr><td><b>Synchronous</b></td><td>Replicas have applied it</td><td>No stale reads on those replicas; write latency and availability suffer</td></tr>
+</tbody></table>
+<div class="stats">
+<div class="stat"><b>~ms–s</b><span>Typical async lag</span></div>
+<div class="stat"><b>Minutes</b><span>Lag under a long transaction or bulk load</span></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lag"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lag-sim" data-toc="Replication-lag simulator">Replication-lag simulator</h2>
+<p class="lead">The post's problem is replication lag. Under network delay or server overload, replicas can be seconds or even minutes behind, so if Alice checks her order right after placing it, the replica may not have it yet. The post calls the missing guarantee read-after-write consistency. Most reads are ordinary browsing, but some come right after the user's own write, and those must show it. Replicas lag by a random amount around their average. Pick a routing policy and see how many follow-up reads are stale, how much load lands on the primary, and how long reads wait. 4,000 simulated reads per run.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Read-your-writes under lag</span><span id="s-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" id="s-pol"><button class="tb" data-p="rand" aria-pressed="true" type="button">Any replica</button><button class="tb" data-p="sticky" aria-pressed="false" type="button">Primary after a write</button><button class="tb" data-p="lsn" aria-pressed="false" type="button">LSN-aware replica</button><button class="tb" data-p="pri" aria-pressed="false" type="button">Always primary</button></div>
+<div class="cols3">
+<label class="rng" for="s-l1">Replica 1 average lag <b id="s-l1v"></b><input type="range" id="s-l1" min="0" max="5000" step="50" value="200"></label>
+<label class="rng" for="s-l2">Replica 2 average lag <b id="s-l2v"></b><input type="range" id="s-l2" min="0" max="5000" step="50" value="1500"></label>
+<label class="rng" for="s-d">User reads again after about <b id="s-dv"></b><input type="range" id="s-d" min="50" max="5000" step="50" value="600"></label>
+<label class="rng" for="s-w">Reads that follow the user's own write <b id="s-wv"></b><input type="range" id="s-w" min="5" max="100" step="5" value="20"></label>
+<label class="rng" for="s-win">Primary window after a write <b id="s-winv"></b><input type="range" id="s-win" min="0" max="10000" step="250" value="2000"></label>
+</div>
+<div class="bars" id="s-bars"></div>
+<div class="kv" id="s-kv"></div>
+<div class="log" id="s-log" style="max-height:130px"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="fixes"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Consistency guarantees</p>
+<h2 id="guarantees" data-toc="Read-after-write and other guarantees">Read-after-write and other guarantees</h2>
+<h3 style="margin-top:0">The post's three fixes</h3>
+<ol class="steps">
+<li><p>Send latency-sensitive reads to the primary database.</p></li>
+<li><p>Send reads that immediately follow a write to the primary database.</p></li>
+<li><p>Ask the database whether the replica has caught up; a relational database can usually tell you. If it has, read from the replica. If not, fail the read or read from the primary.</p></li>
+</ol>
+<p>The code further down does fix 3 with PostgreSQL log positions. Read-after-write is the first of three guarantees users notice:</p>
+<div class="cols3">
+<div class="card"><span class="label">Read after write</span><h4>See what you just did</h4><p>After I post a comment, I see it. Fix: read from the primary for a short window after a write, or wait for a replica that has reached my write's LSN.</p></div>
+<div class="card"><span class="label">Monotonic reads</span><h4>Time doesn't go backwards</h4><p>A refresh shouldn't hide a comment I just saw because it hit a more-lagged replica. Fix: pin each session to one replica (hash of user id).</p></div>
+<div class="card"><span class="label">Consistent prefix</span><h4>Cause before effect</h4><p>Never see an answer before its question. Within one replica, log order guarantees this; across shards it needs care.</p></div>
+</div>
+<div class="cols">
+<div>
+<h3>LSN-aware routing in code</h3>
+<pre class="code"><span class="c"># after a write, remember where the primary's log was</span>
+lsn = db.primary.execute(<span class="s">"INSERT … RETURNING pg_current_wal_lsn()"</span>)
+session[<span class="s">"min_lsn"</span>] = lsn
+
+<span class="c"># on a read, pick a replica that has replayed past it</span>
+<span class="k">def</span> pick_replica(min_lsn):
+    <span class="k">for</span> r <span class="k">in</span> replicas_by_lag():
+        <span class="k">if</span> r.replay_lsn() &gt;= min_lsn:
+            <span class="k">return</span> r
+    <span class="k">return</span> primary      <span class="c"># nobody has caught up yet</span></pre>
+</div>
+<div>
+<h3>Watching lag</h3>
+<pre class="term"><span class="pr">postgres=#</span> SELECT client_addr, state, replay_lag
+           FROM pg_stat_replication;
+ client_addr |   state   |   replay_lag
+-------------+-----------+-----------------
+ 10.0.1.21   | streaming | 00:00:00.183
+ 10.0.1.22   | streaming | <span class="hot">00:00:04.902</span>
+
+<span class="pr">mysql&gt;</span> SHOW REPLICA STATUS\G   <span class="dim"># Seconds_Behind_Source</span></pre>
+<div class="callout warn"><span class="label">Take lagging replicas out</span><p>If a replica falls more than a few seconds behind, stop routing reads to it until it catches up. Alert on lag, not just on replica health.</p></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="middleware"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Implementation</p>
+<h2 id="middleware-h" data-toc="Routing in middleware">Routing in middleware</h2>
+<p class="lead">The second post compares two places to put the read/write split: in the application code, as in the first post, or in database middleware. It focuses on the middleware.</p>
+<div class="cols">
+<div class="prose">
+<p>The Order Service stops talking to the databases. It sends every query to the middleware, a proxy that sits between the application and the database servers and speaks the standard MySQL network protocol. The middleware sends writes to the primary and reads to the replicas, and its routing rules can be set per user, per schema, per statement and so on.</p>
+<ol class="steps">
+<li><p>Alice places an order on Amazon, and the request goes to the Order Service.</p></li>
+<li><p>The Order Service sends its queries to the database middleware, not to a database.</p></li>
+<li><p>The middleware routes the write to the primary, which replicates it to the two replicas.</p></li>
+<li><p>Alice views the order details. The read goes through the middleware to a replica.</p></li>
+<li><p>Alice views her recent order history, again through the middleware.</p></li>
+</ol>
+<p>The post gives Shopify as a real-world example of this approach.</p>
+</div>
+<div>
+<table class="stack"><thead><tr><th></th><th>Database middleware</th></tr></thead><tbody>
+<tr><td><b>Pro</b></td><td>Simpler application code. The app doesn't need to know the database topology or manage access to each server.</td></tr>
+<tr><td><b>Pro</b></td><td>Better compatibility. Anything that speaks the MySQL protocol can connect, which makes migration easier.</td></tr>
+<tr><td><b>Con</b></td><td>More complexity. The middleware is a complex system, and every query passes through it, so it needs a high-availability setup or it becomes a single point of failure.</td></tr>
+<tr><td><b>Con</b></td><td>Extra network latency from one more hop, so the layer has to be fast.</td></tr>
+</tbody></table>
+<h3>Rules by statement, in ProxySQL</h3>
+<pre class="code"><span class="c">-- hostgroup 10 = primary, 20 = replicas</span>
+<span class="k">INSERT INTO</span> mysql_query_rules
+  (rule_id, active, match_digest, destination_hostgroup, apply)
+<span class="k">VALUES</span> (1, 1, <span class="s">'^SELECT.*FOR UPDATE'</span>, 10, 1),
+       (2, 1, <span class="s">'^SELECT'</span>,            20, 1);
+<span class="k">LOAD</span> MYSQL QUERY RULES <span class="k">TO</span> RUNTIME;</pre>
+<p>Statements that match no rule, such as writes, go to the user's default hostgroup, the primary.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="failover"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Failover</p>
+<h2 id="promotion" data-toc="Failover and promotion">Failover and promotion</h2>
+<ol>
+<li>Detect it: health checks fail for N seconds.</li>
+<li>Fence it: make sure the old primary can't accept writes (avoid split brain).</li>
+<li>Promote the most up-to-date replica.</li>
+<li>Repoint the other replicas and the proxy.</li>
+</ol>
+<p>With async replication, writes the old primary acknowledged but never shipped are lost. Semi-sync, or a consensus-based system, closes that gap. Managed services such as Amazon RDS or Aurora automate these steps.</p>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Limits</p>
+<h3 style="margin-top:0">When replicas stop helping</h3>
+<ul>
+<li><b>Write-heavy load:</b> every replica replays every write, so replicas don't add write capacity. Shard instead.</li>
+<li><b>Replay is often single-threaded:</b> a primary writing on 32 cores can outrun a replica applying changes on one. Parallel apply helps.</li>
+<li><b>Hot reads of the same rows:</b> a cache (Redis) in front is cheaper than more replicas.</li>
+<li><b>Large datasets:</b> each replica holds a full copy of the data.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">The build follows the second post: an Order Service that only knows the middleware's address, ProxySQL as the middleware, and a MySQL primary with two read replicas. Alice places order 7781 and then reads it back twice, as in the post's diagram.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Two kinds of replica.</b> Aurora replicas share the cluster's storage volume, so they don't replay a binlog, and their lag is usually under 100 ms. Azure Database for MySQL read replicas use ordinary asynchronous binlog replication, so lag depends on write volume and can reach minutes during a long transaction or bulk load.</li>
+<li><b>Keep the middleware up.</b> The post's main con. Run at least two ProxySQL instances in different zones behind the load balancer, and keep their rules in version control.</li>
+<li><b>Failover.</b> Aurora promotes a replica to writer by itself, and ProxySQL follows the change. Azure read replicas don't fail over on their own: high availability on the flexible server comes from a separate standby that serves no reads. You can promote a read replica, but that is a separate step.</li>
+<li><b>No proxy at all.</b> The first post's approach still works: the app keeps two connection pools and picks one per query. Aurora's reader endpoint spreads connections across replicas, but by connection, not by query.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Draw the post's diagram, then bring up replication lag before you are asked about it.</p></div>
+<ol class="steps">
+<li><p>Primary for writes, replicas for reads.</p></li>
+<li><p>Routing in app code, or in middleware: simpler apps, but one more hop that has to be highly available.</p></li>
+<li><p>Async replication means lag, so stale reads are possible.</p></li>
+<li><p>Read-your-writes: primary window or LSN-aware routing.</p></li>
+<li><p>Monotonic reads: pin sessions to a replica.</p></li>
+<li><p>Failover: fence, promote, repoint; risk of losing async writes.</p></li>
+<li><p>Replicas scale reads, not writes.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>A user updates their profile, refreshes, and sees the old name. Why?</summary><div><p>The refresh read went to a replica that hadn't replayed the update yet. That's a read-your-writes violation caused by replication lag.</p></div></details>
+<details class="qa"><summary>Why not route every read to the primary to be safe?</summary><div><p>Then replicas do nothing and the primary carries all the load, which is the problem replicas were meant to solve. Only reads that must see a recent write need the primary.</p></div></details>
+<details class="qa"><summary>Does adding a fourth replica increase write throughput?</summary><div><p>No. Every replica applies every write, and the primary still handles them all. It adds read capacity, and a little load on the primary to stream the log.</p></div></details>
+<details class="qa"><summary>Two refreshes show a comment, then hide it. Which guarantee broke?</summary><div><p>Monotonic reads: the second read hit a more-lagged replica. Pinning the session to one replica fixes it.</p></div></details>
+<details class="qa"><summary>Async replication, primary crashes, replica promoted. What can be lost?</summary><div><p>Any transactions the primary committed and acknowledged but hadn't yet shipped to the replica. Semi-synchronous replication prevents that, at some write-latency cost.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/read-replica-pattern">“Read replica pattern”</a> (Feb 2, 2022) and <a href="https://blog.bytebytego.com/p/how-to-implement-read-replica-pattern">“How to implement read replica pattern”</a> (Feb 3, 2022) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1100,h:500,minw:880,label:'Read replicas with a lagging replica',
+regions:[{x:650,y:24,w:440,h:456,t:'Database cluster',fill:1}],
+nodes:{user:{x:60,y:250,k:'user',t:'Alice'},app:{x:280,y:250,w:150,k:'svc',t:'Order service'},px:{x:530,y:250,w:160,k:'dark',t:'DB proxy',s:'read/write split'},
+pri:{x:1000,y:250,w:150,k:'db',t:'Primary',s:'LSN 1043'},r1:{x:790,y:110,w:150,k:'db',t:'Replica 1',s:'LSN 1043 · 0.2 s'},r2:{x:790,y:390,w:150,k:'db',t:'Replica 2',s:'LSN 1039 · 2 s'}},
+edges:{e1:{a:'user',b:'app',o:-10,t:'place order',ly:-12},e2:{a:'app',b:'px',o:-10,t:'write',ly:-12},e3:{a:'px',b:'pri',o:-8,t:'INSERT',lx:-10,ly:-12},rep1:{a:'pri',b:'r1',t:'WAL',lx:26,ly:-6},rep2:{a:'pri',b:'r2',t:'WAL · lagging',lx:52,ly:8},
+g1:{a:'user',b:'app',o:10,t:'view order',ly:14},g2:{a:'app',b:'px',o:10,t:'read',ly:14},g3:{a:'px',b:'r2',t:'SELECT',lx:-30,ly:12},f1:{a:'px',b:'pri',o:8,t:'read primary',lx:10,ly:14},f2:{a:'px',b:'r1',t:'LSN ≥ 1043',lx:-34,ly:-12}},
+steps:[{e:['e1','e2','e3'],t:'Alice places an order',d:'The Order Service sends the INSERT through the proxy, which sees a write and sends it to the primary. The commit lands at log position 1043.',p:'INSERT'},
+{e:['rep1','rep2'],t:'Replicas stream the log',d:'Asynchronously. Replica 1 is 0.2 s behind; replica 2, busy with a report query, is 2 s behind.',p:'WAL'},
+{e:['g1','g2','g3'],t:'Alice views the order details',d:'Half a second later, a read. The proxy load-balances it to replica 2.',p:'SELECT'},
+{e:['-g3','-g2','-g1'],n:['r2','px','app','user'],t:'404: order not found',d:'Replica 2 is still at LSN 1039. The order exists, but not there yet. Alice thinks the purchase failed. This is the replication lag the post warns about.',p:'empty!'},
+{e:['f1'],t:'Fix: read the primary after a write',d:'The post\'s second fix. For a few seconds after a user writes, send their reads to the primary. Simple; puts some read load on the primary.',p:'SELECT'},
+{e:['f2'],t:'Fix: check the replica has caught up',d:'The post\'s third fix. The service remembers LSN 1043 from the write. The proxy picks a replica that has replayed at least that far: replica 1.',p:'≥1043'}],
+cap:'Replication lag turns "scale reads cheaply" into a consistency problem; routing fixes it.'});
+
+/* lag simulator */
+let pol='rand';const g=id=>$('#'+id);
+$('#s-pol').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(!b)return;pol=b.dataset.p;$$('[data-p]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));run()});
+const ex=m=>-Math.log(1-Math.random())*m;
+function run(){const l1=+g('s-l1').value,l2=+g('s-l2').value,dm=+g('s-d').value,wf=+g('s-w').value/100,win=+g('s-win').value;
+  g('s-l1v').textContent=l1+' ms';g('s-l2v').textContent=l2+' ms';g('s-dv').textContent=dm+' ms';g('s-wv').textContent=Math.round(wf*100)+'%';g('s-winv').textContent=(win/1000).toFixed(win%1000?2:0)+' s';
+  const N=4000;let own=0,stale=0,prim=0,wait=0,r1n=0,r2n=0;const ex3=[];
+  for(let i=0;i<N;i++){const mine=Math.random()<wf,d=mine?ex(dm):Infinity,lag=[ex(l1),ex(l2)],rk=Math.random()<.5?0:1;let where,fresh=true,w=0;
+    if(pol==='pri')where='P';
+    else if(pol==='sticky'){if(mine&&d<win)where='P';else{where='R'+(rk+1);fresh=lag[rk]<=d}}
+    else if(pol==='lsn'){if(!mine)where='R'+(rk+1);else{const ok=[0,1].filter(k=>lag[k]<=d);if(ok.length)where='R'+(ok[Math.floor(Math.random()*ok.length)]+1);else{const k=lag[0]<lag[1]?0:1;w=lag[k]-d;if(w>300){where='P';w=0}else where='R'+(k+1)}}}
+    else{where='R'+(rk+1);fresh=lag[rk]<=d}
+    if(mine){own++;if(!fresh)stale++}if(where==='P')prim++;if(where==='R1')r1n++;if(where==='R2')r2n++;wait+=w;
+    if(mine&&ex3.length<4)ex3.push(`follow-up read after ${Math.round(d)} ms → ${where==='P'?'primary':'replica '+where[1]}${where!=='P'?` (lag ${Math.round(lag[+where[1]-1])} ms)`:''} ${fresh?'<span class="g">fresh</span>':'<span class="r">STALE</span>'}${w?` <span class="y">waited ${Math.round(w)} ms</span>`:''}`)}
+  const pc=(v,n)=>(n?v/n*100:0).toFixed(1)+'%';
+  g('s-bars').innerHTML=[['Primary',prim,N,''],['Replica 1',r1n,N,'g'],['Replica 2',r2n,N,'s'],['Stale follow-ups',stale,own,'r']].map(([l,v,n,c])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${c}" style="width:${n?v/n*100:0}%"></span></span><span class="v">${pc(v,n)}</span></div>`).join('');
+  g('s-kv').innerHTML=[[pc(stale,own),'Follow-up reads that were stale'],[pc(prim,N),'All reads served by the primary'],[(wait/N).toFixed(1)+' ms','Average extra wait per read']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  g('s-log').innerHTML=ex3.join('\n');const s=g('s-st'),r=own?stale/own:0;s.className='st '+(r>.05?'bad':stale?'wait':'ok');s.textContent=stale?`${pc(stale,own)} of follow-up reads were stale`:'No stale reads'}
+['s-l1','s-l2','s-d','s-w','s-win'].forEach(i=>g(i).addEventListener('input',run));run();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:520,minw:900,label:{aws:'Read replicas on Aurora MySQL with ProxySQL as middleware',az:'Read replicas on Azure Database for MySQL with ProxySQL as middleware'},
+regions:[{x:792,y:30,w:270,h:450,t:{aws:'Aurora MySQL cluster',az:'MySQL flexible servers'},fill:1}],
+nodes:{alice:{x:60,y:270,k:'user',any:['Alice','phone']},
+lb:{x:195,y:270,w:140,k:'svc',aws:['ALB','HTTPS','Application Load Balancer'],az:['App Gateway','HTTPS','Azure Application Gateway'],r:'Load balancer',n:'Takes Alice\'s requests.'},
+svc:{x:360,y:270,w:160,k:'svc',aws:['ECS Fargate','Order Service','Amazon ECS on AWS Fargate'],az:['Container Apps','Order Service','Azure Container Apps'],r:'Order Service',n:'Knows one database address: the middleware.'},
+mw:{x:615,y:270,w:170,h:66,k:'dark',aws:['ProxySQL on ECS','2 tasks · NLB','ProxySQL on Amazon ECS behind an internal Network Load Balancer'],az:['ProxySQL','Container Apps · 2','ProxySQL on Azure Container Apps (TCP ingress, two replicas)'],r:'Database middleware',n:'Speaks the MySQL protocol; routes by statement and checks lag.'},
+pri:{x:910,y:270,w:170,k:'db',aws:['Aurora writer','primary','Amazon Aurora MySQL writer instance'],az:['MySQL flexible','source server','Azure Database for MySQL flexible server'],r:'Primary database',n:'Takes every write.'},
+r1:{x:910,y:110,w:170,k:'db',aws:['Aurora replica 1','reader','Amazon Aurora Replicas (two)'],az:['Read replica 1','binlog replica','Azure Database for MySQL read replicas (two)'],r:'Read replicas',n:'Serve reads; lag behind the primary.'},
+r2:{x:910,y:420,w:170,k:'db',aws:['Aurora replica 2','reader'],az:['Read replica 2','binlog replica']},
+mon:{x:615,y:90,w:170,k:'svc',aws:['CloudWatch','AuroraReplicaLag','Amazon CloudWatch alarm on AuroraReplicaLag'],az:['Azure Monitor','replication lag','Azure Monitor alert on replication lag'],r:'Lag monitoring',n:'Alerts when a replica stays behind.'}},
+edges:{a1:{a:'alice',b:'lb'},a2:{a:'lb',b:'svc'},q1:{a:'svc',b:'mw',o:-10,t:'INSERT',ly:-12},q2:{a:'svc',b:'mw',o:10,t:'SELECT',ly:14},
+w1:{a:'mw',b:'pri',o:-10,t:'write',ly:-12},pe:{a:'mw',b:'pri',o:10,t:'tagged read',lx:-6,ly:14},rp1:{a:'pri',b:'r1',t:'replicate',lx:44},rp2:{a:'pri',b:'r2',t:'replicate',lx:44},
+x1:{a:'mw',b:'r1',t:'read',lx:-14,ly:-10},x2:{a:'mw',b:'r2',t:'read',lx:-14,ly:12},m1:{a:'r1',b:'mon',t:'lag',ly:-12}},
+steps:[{e:['a1','a2'],t:'1. Alice places an order',d:'At 10:00:00 Alice taps "Place order". The request reaches {svc}, the Order Service.',p:'order'},
+{e:['q1','w1'],t:'2. The write goes to the primary',d:'The Order Service sends <code>INSERT INTO orders …</code> to {mw}, the only database address it knows. No query rule matches a write, so it goes to the default hostgroup: {pri}.',p:'INSERT'},
+{e:['rp1','rp2'],t:'Replication',d:{aws:'The writer sends its changes to both replicas. They share the cluster\'s storage, so they only need to update their caches; lag is usually under 100 ms.',az:'Each read replica receives the binlog and replays it, asynchronously. Lag depends on write volume, and a long transaction can push it to minutes.'},p:'log'},
+{e:['q2','pe'],t:'3. View order details',d:'The confirmation page reads order 7781 back right away. The Order Service adds the comment <code>/* route=primary */</code> to that query, and a ProxySQL rule on the comment sends it to {pri}. This is the post\'s second fix: reads right after a write go to the primary.',p:'SELECT'},
+{e:['q2','x2'],t:'4. View order history',d:{aws:'An hour later Alice opens her order history. That read goes to a replica. ProxySQL watches each Aurora replica\'s lag and stops using one that is behind by more than its max_lag_ms, the post\'s third fix.',az:'An hour later Alice opens her order history. That read goes to a replica. ProxySQL checks each replica\'s lag and stops using one that is behind by more than its max_replication_lag, the post\'s third fix.'},p:'SELECT'},
+{e:['x1','m1'],t:'Watch the lag',d:'Reads are spread over both replicas. {mon} tracks each replica\'s lag and alerts if one stays behind, before users start noticing missing orders.',p:'lag'}],
+extra:[['Lag limit in the middleware','ProxySQL mysql_aws_aurora_hostgroups, max_lag_ms','ProxySQL mysql_servers, max_replication_lag (seconds)','Replicas past the limit stop getting reads until they catch up.'],
+['Managed proxy','RDS Proxy, with a separate read-only endpoint','None for MySQL flexible server; ProxySQL is the usual choice','RDS Proxy pools connections but does not split reads from writes by statement.'],
+['Routing in the app instead','Writer and reader endpoints, or the AWS Advanced JDBC Wrapper\'s read/write splitting plugin','Connect to the source and to each replica','The first post\'s approach.']]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

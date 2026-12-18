@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design patterns cheat sheet</title>
+<meta name="description" content="The 23 classic design patterns grouped, each with where it shows up in system design, a lab where State, Observer, Command and Memento run one order, file descriptors with a lab, ACH direct deposit, and a payroll run on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#o-svg{width:100%;height:auto;display:block;margin:14px 0 4px}
+.o-log{font:12.5px/1.6 var(--fm);margin:10px 0 0;padding-left:1.4em;min-height:9em}
+.o-log b{display:inline-block;min-width:6.5em;font-weight:600}
+.o-log .o-state{color:var(--blue)}.o-log .o-observer{color:var(--green-deep)}.o-log .o-command{color:var(--ink)}.o-log .o-memento{color:#9b5a00}
+.tb.o-no{opacity:.55}
+.d-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;margin-top:12px}
+.d-grid h3{font-size:14px;margin:0 0 6px}
+.d-grid td{font-family:var(--fm);font-size:12.5px}
+.d-grid tr.d-sel td{background:var(--tint)}
+.fl-t.r{fill:var(--red)}
+#p-tab td:nth-child(2){font-family:var(--fm);text-align:center}
+</style>
+</head>
+<body data-root="../" data-post="design-patterns">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Interview prep</span><span>/</span><span>73</span></nav>
+<h1>Design patterns cheat sheet</h1>
+<p class="lead">The post's headline is a cheat sheet of the 23 classic design patterns: five that create objects, seven that compose them, eleven that share out behavior. This page groups them, says what each is for in a sentence and where you meet it in system design, and runs four of them together in one lab. The same issue also explains file descriptors and how a salary reaches your bank account over ACH; both are here, with a lab and an AWS and Azure payroll build.</p>
+<div class="meta"><span class="chip">18 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Patterns lab</span><span class="chip">File descriptor lab</span><a class="chip" href="https://blog.bytebytego.com/p/ep17-design-patterns-cheat-sheet">Original post · Jul 30, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="patterns"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The cheat sheet</p>
+<h2 id="patterns-h" data-toc="All 23 patterns">All 23 patterns, and where they show up</h2>
+<p class="lead">The sheet in the post marks each pattern C, S or B for creational, structural and behavioral, and draws its class diagram. The one-line descriptions below are ours; the last column is where the same idea turns up at the scale of a system.</p>
+<table class="stack" id="p-tab">
+<thead><tr><th>Pattern</th><th>Type</th><th>What it does</th><th>In system design</th></tr></thead>
+<tbody>
+<tr><td>Abstract Factory</td><td>C</td><td>Creates families of related objects without naming their concrete classes.</td><td>A cloud SDK that hands back the AWS or Azure flavor of every client.</td></tr>
+<tr><td>Builder</td><td>C</td><td>Assembles a complex object step by step, so one process can produce different results.</td><td>Query builders; request builders for APIs with many options.</td></tr>
+<tr><td>Factory Method</td><td>C</td><td>Lets subclasses decide which class to instantiate.</td><td>A plugin loader that picks a storage driver by name.</td></tr>
+<tr><td>Prototype</td><td>C</td><td>Makes new objects by copying an existing one.</td><td>Launching servers from a machine image or a launch template.</td></tr>
+<tr><td>Singleton</td><td>C</td><td>Guarantees one instance with a global access point.</td><td>One connection pool per process; but it is global state, so use it sparingly.</td></tr>
+<tr><td>Adapter</td><td>S</td><td>Converts one interface into the one a client expects.</td><td>One payment interface over several payment providers.</td></tr>
+<tr><td>Bridge</td><td>S</td><td>Separates an abstraction from its implementation so both can vary.</td><td>A database API with separate drivers for each database.</td></tr>
+<tr><td>Composite</td><td>S</td><td>Treats a tree of objects and a single object the same way.</td><td>File systems; UI component trees; nested permission groups.</td></tr>
+<tr><td>Decorator</td><td>S</td><td>Adds behavior to an object by wrapping it, without changing its class.</td><td>Middleware that adds retries, logging or caching around a client.</td></tr>
+<tr><td>Facade</td><td>S</td><td>Gives one simple interface to a complicated subsystem.</td><td>An API gateway or a backend-for-frontend in front of many services.</td></tr>
+<tr><td>Flyweight</td><td>S</td><td>Shares the common part of many small objects to save memory.</td><td>String interning; map tiles shared by every client.</td></tr>
+<tr><td>Proxy</td><td>S</td><td>Stands in for another object to control access to it.</td><td>Reverse proxies, CDNs, lazy-loading clients.</td></tr>
+<tr><td>Chain of Responsibility</td><td>B</td><td>Passes a request along a chain of handlers until one deals with it.</td><td>HTTP middleware chains; support ticket escalation.</td></tr>
+<tr><td>Command</td><td>B</td><td>Turns a request into an object, so it can be queued, logged or undone.</td><td>Jobs on a message queue; an audit log of actions.</td></tr>
+<tr><td>Interpreter</td><td>B</td><td>Represents a small language's grammar and evaluates sentences in it.</td><td>Rule engines; filter and query languages.</td></tr>
+<tr><td>Iterator</td><td>B</td><td>Walks through a collection without exposing how it is stored.</td><td>Cursor-based pagination in an API.</td></tr>
+<tr><td>Mediator</td><td>B</td><td>Puts the interactions between objects in one place, so they don't refer to each other.</td><td>An orchestrator that coordinates services in a saga.</td></tr>
+<tr><td>Memento</td><td>B</td><td>Captures an object's state so it can be restored later, without exposing its insides.</td><td>Snapshots; checkpoints in stream processing.</td></tr>
+<tr><td>Observer</td><td>B</td><td>Notifies all dependents automatically when an object changes.</td><td>Publish-subscribe; webhooks; event buses.</td></tr>
+<tr><td>State</td><td>B</td><td>Changes an object's behavior when its internal state changes, as if it changed class.</td><td>Order and payment status machines.</td></tr>
+<tr><td>Strategy</td><td>B</td><td>Makes a family of algorithms interchangeable.</td><td>Pluggable load-balancing or rate-limiting algorithms.</td></tr>
+<tr><td>Template Method</td><td>B</td><td>Fixes an algorithm's skeleton and lets subclasses fill in steps.</td><td>Framework lifecycle hooks; a base job class with fixed setup and teardown.</td></tr>
+<tr><td>Visitor</td><td>B</td><td>Adds an operation over a set of classes without changing them.</td><td>Passes over a syntax tree in a compiler or a linter.</td></tr>
+</tbody>
+</table>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="lab-h" data-toc="Patterns lab">Patterns lab: an order that uses four of them</h2>
+<p class="lead">One online order. <b>State</b> decides which actions are allowed in each status. <b>Observer</b> tells the subscribed services about every change. Each action is a <b>Command</b> object kept in a history, and each command saves a <b>Memento</b> of the order first, so it can be undone.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Order 1042</span><span id="o-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Actions"><button type="button" class="tb pri" data-oa="pay">Pay</button><button type="button" class="tb pri" data-oa="ship">Ship</button><button type="button" class="tb pri" data-oa="deliver">Deliver</button><button type="button" class="tb pri" data-oa="cancel">Cancel</button><button type="button" class="tb" id="o-undo">Undo</button><button type="button" class="tb" id="o-reset">Reset</button></div>
+<div class="ctl" role="group" aria-label="Observers"><span class="muted">Subscribed</span><label class="chk"><input type="checkbox" data-ob="Email" checked> Email</label><label class="chk"><input type="checkbox" data-ob="Inventory" checked> Inventory</label><label class="chk"><input type="checkbox" data-ob="Analytics"> Analytics</label></div>
+<svg id="o-svg" viewBox="0 0 1000 170" role="img" aria-label="The order's status machine, with the current status highlighted"></svg>
+<div class="kv" id="o-kv"></div>
+<ol class="o-log" id="o-log"></ol>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="fd"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="fd-h" data-toc="What is a file descriptor?">What is a file descriptor?</h2>
+<div class="cols">
+<div class="prose">
+<p>A file descriptor represents an open file. It is a number the operating system gives a process when it opens a file, and the program passes it to every read and write. Each process keeps its own file descriptor table. Taking process 1234 as the example:</p>
+<ul>
+<li><b>User space.</b> Process 1234 opens <code>fileA.txt</code> and gets fd1, which is 3. It passes 3 to other functions to write to the file.</li>
+<li><b>Kernel space.</b> The process table has an entry per process, and each holds a file descriptor table indexed by descriptor. Descriptors 0, 1 and 2 are reserved for stdin, stdout and stderr. Each descriptor points to an entry in the <b>open file table</b>, shared by all processes, which holds the status flags, the current offset and a reference count. Several descriptors can point to one entry; 0, 1 and 2 often do.</li>
+<li><b>The vnode table.</b> Different open file entries can be the same file, so the static information is stored once more, in a vnode table: file type, function pointers, a reference count and the inode.</li>
+<li><b>Filesystem.</b> The inode holds the file's real information, such as permissions, owners and timestamps, and points to its data blocks.</li>
+</ul>
+<p class="muted">"Vnode" is the BSD and Solaris name. Linux calls the open file table entry a <code>struct file</code> and keeps an in-memory inode where the post draws the vnode; the layering is the same.</p>
+</div>
+<figure id="f-fd"></figure>
+</div>
+<div class="sim" style="margin-top:24px">
+<div class="sim-h"><span class="label">Two processes, three tables</span><span id="d-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Process"><span class="muted">Run as</span><button type="button" class="tb" data-dp="1234" aria-pressed="true">process 1234</button><button type="button" class="tb" data-dp="4321" aria-pressed="false">process 4321</button></div>
+<div class="ctl"><button type="button" class="tb pri" id="d-open">open("fileA.txt")</button><button type="button" class="tb pri" id="d-root">open("root")</button><button type="button" class="tb pri" id="d-dup">dup(last fd)</button><button type="button" class="tb pri" id="d-write">write 100 bytes</button><button type="button" class="tb pri" id="d-fork">fork()</button><button type="button" class="tb pri" id="d-close">close(last fd)</button><button type="button" class="tb" id="d-reset">Reset</button></div>
+<div class="d-grid" id="d-grid"></div>
+<p id="d-txt"></p>
+</div>
+</div>
+<div class="callout" style="margin-top:18px"><p><b>Over to you: what is deleted when you close a file?</b> The descriptor's slot in the process's table, always. The open file table entry only when its reference count drops to zero, since a dup() or a fork() may still share it. The vnode, or in-memory inode, only when no open file entry points to it any more. The inode on disk stays: it goes only when the file has also been deleted from every directory.</p></div>
+</div></section>
+
+<section class="sec soft" id="ach"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="ach-h" data-toc="Direct deposit over ACH">How your salary arrives: direct deposit over ACH</h2>
+<p class="lead">In the US, tech companies usually run payroll through the Automated Clearing House (ACH). ACH handles retail payments and is part of the American retail payment systems. It processes transactions in batches, not in real time.</p>
+<figure id="f-ach"></figure>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<ol start="0">
+<li><b>Set up.</b> Only banks may start ACH transactions directly, so the originator, the company, opens an account at a commercial bank, its ODFI (originating depository financial institution). The receiver, the employee, authorizes the originator for certain kinds of transactions.</li>
+<li><b>Originate.</b> The company starts the salary payments and sends them to a third-party processor; the post's example is Gusto. The processor handles ACH services such as generating the files.</li>
+<li><b>Upload.</b> The processor generates the ACH files for the company and uploads them to an SFTP server set up by the ODFI, by the ODFI's cut-off time, 7 p.m. in the example.</li>
+<li><b>To the operator.</b> After business hours the ODFI forwards the files to an ACH operator for clearing and settlement. There are two: the Federal Reserve's FedACH, and EPN, the Electronic Payments Network, which is run by a private company.</li>
+<li><b>To the receiver's bank.</b> The files are processed around midnight and made available to the RDFI, the receiving depository financial institution.</li>
+<li><b>Paid.</b> When the RDFI opens at 6 a.m. the next day, it applies the instructions to the receiver's account: the employee receives the $100.</li>
+</ol>
+</div>
+<div class="prose">
+<p>ACH is a next-day settlement system: transactions sent by 7 p.m. arrive the next morning. Since 2018 you can choose Same Day ACH, so funds move on the same business day.</p>
+<h3>Over to you: ACH or wire?</h3>
+<p>A wire in the US goes over Fedwire or CHIPS, the large-value systems: each payment is sent individually and is final within minutes, for a fee per wire. ACH batches many payments, costs far less per payment, and is slower, and an ACH payment can be returned for a few days, for example when the account doesn't exist. That suits payroll and bills; wires suit large, urgent payments such as a house closing. The <a href="learn-payments.html#systems">payment systems map</a> puts both in context.</p>
+<p>Outside the US, payroll usually goes over the local equivalent: Bacs or Faster Payments in the UK, SEPA credit transfers in the euro area.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="more"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="more-h" data-toc="Diagram tools and scan to pay">Diagram tools, and scan to pay</h2>
+<div class="cols">
+<div class="card"><h3>6 ways to turn code into architecture diagrams</h3><p>Diagrams, Mermaid, ASCII editors, PlantUML, Markmap and Go diagrams. Compared, with a flowchart lab and a mind map lab, in <a href="diagram-as-code.html">Diagram as code: six tools</a>.</p></div>
+<div class="card"><h3>Scan to pay in 2 minutes</h3><p>The issue linked a video on paying by QR code. The twelve steps, with the static QR code question answered, are in <a href="card-swipe.html#qr">What happens when you swipe a credit card?</a></p></div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build: a payroll run over ACH</h2>
+<p class="lead">Malia's team runs payroll for small companies: the third-party processor in the post's diagram. Each pay day it turns approved pay runs into ACH files, gets them to the bank before the cut-off, and deals with the payments that come back.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The ACH file is plain text.</b> A NACHA file is lines of 94 characters: a file header, a batch header per company, one entry per employee with routing number, account and amount, and control records with counts and totals the bank checks.</li>
+<li><b>The deadline is the design.</b> The job starts at 5 p.m. so there are two hours to retry before the bank's 7 p.m. cut-off, and it alarms if the bank hasn't acknowledged the file by 6:30.</li>
+<li><b>Returns come later.</b> A payment to a closed or mistyped account comes back in a returns file with a reason code, such as R03 for no account. The ledger has to treat a payment as pending until that window passes.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Using patterns in a design discussion.</p></div>
+<ol class="steps">
+<li><p>Name a pattern only when it explains a choice: "the payment providers sit behind an adapter".</p></li>
+<li><p>Know the system-scale versions: publish-subscribe for Observer, a gateway for Facade, a saga orchestrator for Mediator.</p></li>
+<li><p>Model statuses as a state machine, with the allowed transitions written down.</p></li>
+<li><p>Make actions commands when they must be queued, retried, audited or undone.</p></li>
+<li><p>Be wary of Singleton: it is global state, and hard to test and to scale out.</p></li>
+<li><p>For batch payment systems such as ACH, design around cut-off times and late returns.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Which pattern is publish-subscribe at the scale of one program?</summary><div><p>Observer: a subject notifies every registered observer when it changes.</p></div></details>
+<details class="qa"><summary>Decorator or Proxy: which one adds retries around a client?</summary><div><p>Decorator: it wraps the client and adds behavior. A proxy stands in to control access, such as caching or checking permissions, though the line between them is thin.</p></div></details>
+<details class="qa"><summary>How does Command make undo possible?</summary><div><p>Each action is an object kept in a history. To undo, take the last command and reverse it, often by restoring a memento it saved before running.</p></div></details>
+<details class="qa"><summary>Why are file descriptors 0, 1 and 2 never returned by open() in a normal program?</summary><div><p>They are already taken by stdin, stdout and stderr, and open() returns the lowest free number.</p></div></details>
+<details class="qa"><summary>After fork(), the child writes to an inherited descriptor. Does the parent's offset move?</summary><div><p>Yes. Both descriptors point to the same open file table entry, and the offset lives there.</p></div></details>
+<details class="qa"><summary>Why does a salary sent by ACH arrive the next morning?</summary><div><p>ACH works in batches: files are uploaded by the bank's cut-off, processed by the operator around midnight, and applied by the receiver's bank when it opens.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/ep17-design-patterns-cheat-sheet">“EP17: Design patterns cheat sheet. Also...”</a> (Jul 30, 2022), ByteByteGo newsletter, with the items on the design patterns cheat sheet, six diagram-as-code tools, file descriptors, scan to pay, and direct payments over ACH. The cheat sheet in the post is Jason S. McDonald's (2007), after Gamma, Helm, Johnson and Vlissides, <i>Design Patterns: Elements of Reusable Object-Oriented Software</i> (1995); the one-line descriptions here are our own. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+
+/* hero: the three families */
+{
+const L=(x,y,ls,a)=>ls.map((t,i)=>({x,y:y+(i-(ls.length-1)/2)*17+4,t,c:'m',a}));
+Flow($('#f-main'),{w:1120,h:520,minw:900,label:'The 23 design patterns in three families: creational patterns create objects, structural patterns compose them, and behavioral patterns divide up responsibilities and communication',
+nodes:{dp:{x:560,y:260,w:180,h:64,k:'dark',t:'Design\npatterns'},cr:{x:260,y:110,w:170,t:'Creational',s:'5 patterns'},st:{x:260,y:410,w:170,t:'Structural',s:'7 patterns'},be:{x:830,y:260,w:170,t:'Behavioral',s:'11 patterns'}},
+edges:{e1:{a:'dp',b:'cr',t:'create',lx:-10,ly:-10},e2:{a:'dp',b:'st',t:'compose',lx:-10,ly:10},e3:{a:'dp',b:'be',t:'communicate',ly:-12}},
+notes:[...L(160,110,['Abstract Factory','Builder','Factory Method','Prototype','Singleton'],'end'),...L(160,410,['Adapter','Bridge','Composite','Decorator','Facade','Flyweight','Proxy'],'end'),
+...L(930,260,['Chain of Responsibility','Command','Interpreter','Iterator','Mediator','Memento','Observer','State','Strategy','Template Method','Visitor'],'start')],
+steps:[{e:['e1'],n:['cr'],t:'Creational: making objects',d:'Five patterns hide how objects are created: a factory or abstract factory picks the class, a builder assembles an object in steps, a prototype is copied, a singleton exists once.',p:'new'},
+{e:['e2'],n:['st'],t:'Structural: putting objects together',d:'Seven patterns compose objects into larger structures: an adapter converts an interface, a facade simplifies one, a decorator or proxy wraps an object, a composite builds trees, a bridge splits interface from implementation, a flyweight shares state.',p:'wrap'},
+{e:['e3'],n:['be'],t:'Behavioral: who does what',d:'Eleven patterns divide up responsibilities and communication: an observer is notified of changes, a strategy is swapped in, a command is queued or undone, a state object changes behavior, a chain passes a request along. <a href="#lab">Four of them run in the lab below.</a>',p:'notify'}]});
+}
+
+/* patterns lab */
+{
+const S={created:{pay:'paid',cancel:'canceled'},paid:{ship:'shipped',cancel:'canceled'},shipped:{deliver:'delivered'},delivered:{},canceled:{}};
+const WHY={created:{ship:'nothing to ship until it is paid',deliver:'it hasn\'t been shipped'},paid:{pay:'it is already paid',deliver:'it hasn\'t been shipped'},shipped:{pay:'it is already paid',ship:'it is already shipped',cancel:'it has already left the warehouse'},delivered:{},canceled:{}};
+const REACT={Email:(f,t)=>'sends "Your order is '+t+'"',Inventory:(f,t)=>t==='paid'?'reserves the item':t==='shipped'?'takes the item off the shelf':t==='canceled'&&f==='paid'?'puts the reserved item back':'nothing to do',Analytics:(f,t)=>'records '+f+' → '+t};
+let st,hist,log,notes;
+const subs=()=>$$('[data-ob]').filter(c=>c.checked).map(c=>c.dataset.ob);
+function reset(){st='created';hist=[];log=[];notes=0;draw()}
+function notify(f,t,undo){subs().forEach(o=>{notes++;log.push(['Observer',o+(undo?' hears the undo and ':' ')+REACT[o](f,t)])});if(!subs().length)log.push(['Observer','no one is subscribed'])}
+function act(a){const nx=S[st][a];
+  if(!nx){log.push(['State','The '+st+' state refuses "'+a+'": '+(WHY[st][a]||'the order is closed')+'.']);draw();return}
+  const cmd={name:a,memento:{status:st}};hist.push(cmd);log.push(['Command','"'+a+'" runs and goes into the history ('+hist.length+').']);log.push(['Memento','The command saved status "'+st+'" before running.']);
+  log.push(['State','The '+st+' state allows it: '+st+' → '+nx+'.']);const f=st;st=nx;notify(f,nx);draw()}
+function undo(){const c=hist.pop();if(!c){log.push(['Command','Nothing to undo.']);draw();return}const f=st;st=c.memento.status;log.push(['Memento','Undo "'+c.name+'": restore status "'+st+'" from the memento.']);notify(f,st,true);draw()}
+function draw(){
+  const P={created:[110,60],paid:[350,60],shipped:[590,60],delivered:[830,60],canceled:[350,145]};
+  let s='<defs><marker id="o-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--blue)"/></marker></defs>';
+  const ar=(a,b,lab,lx,ly)=>{const [x1,y1]=P[a],[x2,y2]=P[b];const hz=y1===y2;const p1=hz?[x1+75,y1]:[x1+(x2>x1?40:0),y1+20],p2=hz?[x2-77,y2]:[x2+(x2<x1?40:x1===x2?0:-60),y2-20];
+    s+='<line x1="'+p1[0]+'" y1="'+p1[1]+'" x2="'+p2[0]+'" y2="'+p2[1]+'" stroke="var(--blue)" stroke-width="1.4" marker-end="url(#o-ar)"/>'+T((p1[0]+p2[0])/2+(lx||0),(p1[1]+p2[1])/2+(ly||-6),lab,'font:11px var(--fm);fill:var(--blue)','middle')};
+  ar('created','paid','pay');ar('paid','shipped','ship');ar('shipped','delivered','deliver');ar('created','canceled','cancel',-30,4);ar('paid','canceled','cancel',24,0);
+  Object.entries(P).forEach(([k,[x,y]])=>{const on=k===st;s+='<rect x="'+(x-75)+'" y="'+(y-20)+'" width="150" height="40" fill="'+(on?'var(--green)':'#fff')+'" stroke="'+(on?'var(--ink)':'rgba(15,15,15,.38)')+'" stroke-width="'+(on?1.6:1.2)+'"/>'+T(x,y+4,k,'font:600 12px var(--fm);fill:var(--ink)','middle')});
+  $('#o-svg').innerHTML=s;
+  $$('[data-oa]').forEach(b=>b.classList.toggle('o-no',!S[st][b.dataset.oa]));
+  $('#o-kv').innerHTML='<div><b>'+st+'</b><span>status</span></div><div><b>'+hist.length+'</b><span>commands in history</span></div><div><b>'+notes+'</b><span>notifications sent</span></div><div><b>'+subs().length+'</b><span>observers subscribed</span></div>';
+  $('#o-log').innerHTML=log.length?log.slice(-10).map(([p,t])=>'<li><b class="o-'+p.toLowerCase()+'">'+p+'</b> '+esc(t)+'</li>').join(''):'<li>Press an action. Try "Ship" first, then "Pay".</li>';
+  const stt=$('#o-st');const last=log[log.length-1];stt.className='st '+(last&&last[0]==='State'&&/refuses/.test(last[1])?'wait':'ok');stt.textContent=st;
+}
+$$('[data-oa]').forEach(b=>b.addEventListener('click',()=>act(b.dataset.oa)));
+$('#o-undo').addEventListener('click',undo);$('#o-reset').addEventListener('click',reset);
+$$('[data-ob]').forEach(c=>c.addEventListener('input',()=>{log.push(['Observer',c.dataset.ob+(c.checked?' subscribes.':' unsubscribes.')]);draw()}));
+reset();
+}
+
+/* file descriptor layers */
+Flow($('#f-fd'),{w:520,h:610,minw:420,label:'The layers behind a file descriptor: process 1234 holds descriptor 3, which points into its file descriptor table, then to an open file table entry with flags and offset, then to a vnode table entry, then to the inode and data blocks on disk',
+regions:[{x:10,y:10,w:500,h:95,t:'User space'},{x:10,y:115,w:500,h:340,t:'Kernel space'},{x:10,y:465,w:500,h:135,t:'Filesystem'}],
+nodes:{p:{x:290,y:62,w:250,h:52,k:'app',t:'process 1234',s:'fd1 = open("fileA.txt") = 3'},
+fdt:{x:290,y:172,w:250,h:52,t:'file descriptor table',s:'0 · 1 · 2 · 3 →'},oft:{x:290,y:282,w:250,h:52,k:'svc',t:'open file table entry',s:'flags w · offset 301 · refs 1'},
+vn:{x:290,y:392,w:250,h:52,t:'vnode table entry',s:'regular file · inode · refs'},ino:{x:290,y:540,w:250,k:'db',t:'inode 1',s:'mode, owner, times, blocks'}},
+edges:{l1:{a:'p',b:'fdt',t:'fd 3',lx:30},l2:{a:'fdt',b:'oft',t:'file pointer',lx:46},l3:{a:'oft',b:'vn',t:'vnode pointer',lx:50},l4:{a:'vn',b:'ino',t:'inode',lx:30}},
+steps:[{e:['l1'],n:['p','fdt'],t:'User space',d:'Process 1234 opens fileA.txt and gets descriptor 3. The process table entry for pid 1234 holds its file descriptor table; 0, 1 and 2 are stdin, stdout and stderr.',p:'3'},
+{e:['l2'],n:['oft'],t:'Open file table',d:'Slot 3 points to an entry in the system-wide open file table: the status flags, the current offset and a reference count.',p:'w'},
+{e:['l3'],n:['vn'],t:'Vnode table',d:'Several open file entries can be the same file, so the static data sits once in a vnode: file type, function pointers, a reference count and the inode.',p:'vnode'},
+{e:['l4'],n:['ino'],t:'Inode',d:'The inode on disk holds permissions, owners and timestamps, and points to the file\'s data blocks.',p:'inode'}]});
+
+/* file descriptor lab */
+{
+let P,E,V,sel,nextE,nextPid,log;
+function reset(){P={};E={};V={};nextE=1;nextPid=5000;log=[];
+  V.terminal={type:'terminal',inode:'tty',ref:0};
+  [1234,4321].forEach(pid=>{const id='e'+nextE++;E[id]={file:'terminal',flags:'rw',off:0,ref:3};V.terminal.ref++;P[pid]={fds:{0:id,1:id,2:id}}});
+  sel=1234;draw()}
+const low=pid=>{let f=0;while(P[pid].fds[f]!==undefined)f++;return f};
+const lastFd=pid=>{const k=Object.keys(P[pid].fds).map(Number).filter(f=>f>2);return k.length?Math.max(...k):null};
+function open(path){const fd=low(sel),id='e'+nextE++,dir=path==='root';E[id]={file:path,flags:dir?'r':'w',off:0,ref:1};
+  if(!V[path])V[path]={type:dir?'directory':'regular file',inode:dir?'inode 2':'inode 1',ref:0};V[path].ref++;P[sel].fds[fd]=id;
+  log.push('Process '+sel+' opens '+path+' and gets fd '+fd+': a new open file entry '+id+' (refs 1), and the vnode for '+path+' now has '+V[path].ref+' reference'+(V[path].ref>1?'s':'')+'.')}
+function dup(){const f=lastFd(sel);if(f===null){log.push('Process '+sel+' has no file open past stdin, stdout and stderr.');return}const fd=low(sel),id=P[sel].fds[f];P[sel].fds[fd]=id;E[id].ref++;
+  log.push('dup('+f+') gives fd '+fd+', pointing at the same entry '+id+', which now has '+E[id].ref+' references. No new entry, no new vnode reference.')}
+function write(){const f=lastFd(sel);if(f===null){log.push('Nothing to write to.');return}const e=E[P[sel].fds[f]];if(e.flags!=='w'){log.push('write('+f+') fails: '+e.file+' was opened read-only.');return}e.off+=100;
+  log.push('write('+f+', 100 bytes) moves the offset in entry '+P[sel].fds[f]+' to '+e.off+'. Every descriptor sharing that entry sees the new offset.')}
+function fork(){const pid=nextPid++;P[pid]={fds:{...P[sel].fds}};Object.values(P[pid].fds).forEach(id=>E[id].ref++);
+  log.push('fork() in '+sel+' makes process '+pid+' with a copy of the descriptor table. Each copied descriptor adds a reference to the same entries; nothing new is opened.')}
+function close(){const f=lastFd(sel);if(f===null){log.push('Process '+sel+' has nothing to close past stdin, stdout and stderr.');return}const id=P[sel].fds[f];delete P[sel].fds[f];const e=E[id];e.ref--;
+  let t='close('+f+') removes slot '+f+' from process '+sel+'\'s table. Entry '+id+' drops to '+e.ref+' reference'+(e.ref===1?'':'s');
+  if(e.ref===0){delete E[id];const v=V[e.file];v.ref--;t+=', so it is deleted, and the vnode for '+e.file+' drops to '+v.ref;if(v.ref===0){delete V[e.file];t+=' and is freed too. The inode on disk stays'}else t+=', so it stays'}
+  else t+=', so it stays: another descriptor still uses it';log.push(t+'.')}
+function draw(){
+  const ctl=$('#d-who');if(ctl)ctl.remove();
+  const grp=document.createElement('div');grp.className='ctl';grp.id='d-who';grp.setAttribute('role','group');grp.setAttribute('aria-label','Process');
+  grp.innerHTML='<span class="muted">Run as</span>'+Object.keys(P).map(pid=>'<button type="button" class="tb" data-dp="'+pid+'" aria-pressed="'+(+pid===sel)+'">process '+pid+'</button>').join('');
+  const old=$('[data-dp]');const host=old?old.closest('.ctl'):null;if(host)host.replaceWith(grp);else $('#d-open').closest('.ctl').before(grp);
+  $$('[data-dp]').forEach(b=>b.addEventListener('click',()=>{sel=+b.dataset.dp;draw()}));
+  const pt=Object.entries(P).map(([pid,p])=>'<tr'+(+pid===sel?' class="d-sel"':'')+'><td>'+pid+'</td><td>'+Object.entries(p.fds).sort((a,b)=>a[0]-b[0]).map(([f,id])=>f+'→'+id).join(' ')+'</td></tr>').join('');
+  const et=Object.entries(E).map(([id,e])=>'<tr><td>'+id+'</td><td>'+esc(e.file)+'</td><td>'+e.flags+'</td><td>'+e.off+'</td><td>'+e.ref+'</td></tr>').join('');
+  const vt=Object.entries(V).map(([k,v])=>'<tr><td>'+esc(k)+'</td><td>'+v.type+'</td><td>'+v.inode+'</td><td>'+v.ref+'</td></tr>').join('');
+  $('#d-grid').innerHTML='<div><h3>Process table</h3><table class="stack"><thead><tr><th>pid</th><th>fd → entry</th></tr></thead><tbody>'+pt+'</tbody></table></div><div><h3>Open file table</h3><table class="stack"><thead><tr><th>entry</th><th>file</th><th>flags</th><th>offset</th><th>refs</th></tr></thead><tbody>'+et+'</tbody></table></div><div><h3>Vnode table</h3><table class="stack"><thead><tr><th>file</th><th>type</th><th>inode</th><th>refs</th></tr></thead><tbody>'+vt+'</tbody></table></div>';
+  $('#d-txt').textContent=log.length?log[log.length-1]:'Both processes start with stdin, stdout and stderr: three descriptors on one terminal entry each. Open a file to begin.';
+  const st=$('#d-st');st.className='st ok';st.textContent=Object.keys(P).length+' processes · '+Object.keys(E).length+' open entries';
+}
+const go=f=>()=>{f();draw()};
+$('#d-open').addEventListener('click',go(()=>open('fileA.txt')));$('#d-root').addEventListener('click',go(()=>open('root')));$('#d-dup').addEventListener('click',go(dup));
+$('#d-write').addEventListener('click',go(write));$('#d-fork').addEventListener('click',go(fork));$('#d-close').addEventListener('click',go(close));$('#d-reset').addEventListener('click',reset);
+reset();
+}
+
+/* ACH direct deposit */
+Flow($('#f-ach'),{w:1080,h:540,minw:880,label:'ACH direct deposit: the receiver authorizes the originator, the company originates the salary payment through a third-party processor, which uploads an ACH file to the ODFI by 7 p.m.; the ODFI sends it to the ACH operator overnight, the operator makes it available to the RDFI around midnight, and the receiver is paid at 6 a.m.',
+nodes:{orig:{x:190,y:90,w:200,h:56,t:'Originator',s:'a company pays its employees'},proc:{x:190,y:230,w:200,h:52,t:'Third-party processor',s:'e.g. Gusto'},
+odfi:{x:190,y:370,w:200,h:56,k:'svc',t:'ODFI',s:'the company\'s bank · SFTP'},op:{x:540,y:475,w:240,h:60,k:'dark',t:'ACH operator\nFedACH or EPN'},
+rdfi:{x:890,y:370,w:200,h:56,k:'svc',t:'RDFI',s:'the employee\'s bank'},recv:{x:890,y:100,k:'user',t:'Receiver',s:'the employee'}},
+edges:{z0:{a:'recv',b:'orig',ap:[866,96],bp:[292,82],c:40,t:'0 · authorize',ly:-4},a1:{a:'orig',b:'proc',t:'1 · originate',lx:56},a2:{a:'proc',b:'odfi',t:'2 · ACH file to SFTP',lx:84},
+a3:{a:'odfi',b:'op',t:'3 · overnight',lx:-10,ly:-12},a4:{a:'op',b:'rdfi',t:'4 · around midnight',lx:16,ly:-12},a5:{a:'rdfi',b:'recv',ap:[890,340],bp:[890,170],t:'5 · applied at 6 a.m.',lx:76}},
+notes:[{x:310,y:120,t:'−$100',c:'r',a:'start'},{x:960,y:130,t:'+$100',c:'b',a:'start'},{x:190,y:420,t:'by 7 p.m., day 1',c:'b'},{x:890,y:420,t:'6 a.m., day 2',c:'b'}],
+steps:[{e:['z0'],n:['orig','recv'],t:'0 · Set up',d:'The company opens an account at a commercial bank, its ODFI, because only banks may start ACH transactions. The employee authorizes the company for direct deposit.',p:'OK'},
+{e:['a1'],n:['proc'],t:'1 · Originate',d:'The company starts the salary payments and hands them to a third-party processor, which handles ACH services such as generating the files.',p:'payroll'},
+{e:['a2'],n:['odfi'],t:'2 · Upload by the cut-off',d:'The processor generates the ACH file for the company and uploads it to the ODFI\'s SFTP server by the bank\'s cut-off, 7 p.m. in the example.',p:'file'},
+{e:['a3'],n:['op'],t:'3 · To the operator',d:'After business hours the ODFI forwards the file to an ACH operator for clearing and settlement: the Federal Reserve\'s FedACH, or EPN, run by a private company.',p:'file'},
+{e:['a4'],n:['rdfi'],t:'4 · To the receiving bank',d:'The files are processed around midnight and made available to the RDFI, the employee\'s bank.',p:'file'},
+{e:['a5'],n:['recv'],t:'5 · Paid',d:'When the RDFI opens at 6 a.m. it applies the file to the employee\'s account: +$100. Sent by 7 p.m., arrived the next morning.',p:'$100'}]});
+
+/* AWS and Azure */
+Cloud($('#cl-main'),{w:1160,h:520,minw:940,label:{aws:'Payroll over ACH on AWS: a payroll app on ECS Fargate posts to an Aurora PostgreSQL ledger, an EventBridge Scheduler and Lambda job builds and PGP-encrypts the NACHA file with a key from Secrets Manager, an AWS Transfer Family SFTP connector uploads it to the bank and retrieves returns, and a Lambda function reconciles returns',az:'Payroll over ACH on Azure: a payroll app on Container Apps posts to an Azure SQL Database ledger, a timer-triggered Azure Function builds and PGP-encrypts the NACHA file with a key from Key Vault, a Logic App with the SFTP-SSH connector uploads it to the bank and picks up returns, and a Function reconciles them'},
+nodes:{adm:{x:70,y:250,k:'user',any:['Customer admin','','the customer\'s payroll admin']},
+app:{x:290,y:260,w:170,h:56,k:'svc',aws:['Payroll app','ECS on Fargate','the payroll app on ECS Fargate'],az:['Payroll app','Container Apps','the payroll app on Azure Container Apps'],r:'Payroll app'},
+led:{x:290,y:430,w:170,k:'db',aws:['Ledger','Aurora PostgreSQL','the ledger in Aurora PostgreSQL'],az:['Ledger','Azure SQL Database','the ledger in Azure SQL Database'],r:'Ledger'},
+gen:{x:545,y:260,w:170,h:56,k:'dark',aws:['ACH builder','Scheduler · Lambda','the ACH builder, a Lambda function started by EventBridge Scheduler'],az:['ACH builder','timer Function','the ACH builder, a timer-triggered Azure Function'],r:'File builder',n:'Starts at 5 p.m.; NACHA format, 94-character lines.'},
+key:{x:545,y:100,w:180,aws:['Bank PGP key','Secrets Manager','AWS Secrets Manager'],az:['Bank PGP key','Key Vault','Azure Key Vault'],r:'Keys'},
+sftp:{x:835,y:260,w:180,h:56,aws:['SFTP connector','AWS Transfer Family','an AWS Transfer Family SFTP connector'],az:['SFTP connector','Logic Apps SFTP-SSH','a Logic App with the SFTP-SSH connector'],r:'Bank transfer'},
+bank:{x:1085,y:260,w:130,h:56,k:'ext',any:['Bank SFTP','the ODFI','the bank\'s SFTP server']},
+rec:{x:835,y:430,w:180,aws:['Returns','Lambda','the returns handler, a Lambda function'],az:['Returns','Azure Functions','the returns handler, an Azure Function'],r:'Returns'}},
+edges:{e1:{a:'adm',b:'app',t:'approve',ly:-12},e2:{a:'app',b:'led',t:'post',lx:24},e3:{a:'led',b:'gen',t:'pay run',lx:20,ly:10},e4:{a:'key',b:'gen',t:'public key',lx:44},e5:{a:'gen',b:'sftp',t:'encrypted file',ly:-12},
+e6:{a:'sftp',b:'bank',o:-12,t:'upload',ly:-12},e7:{a:'bank',b:'sftp',o:-12,t:'ack, returns',ly:16},e8:{a:'sftp',b:'rec',t:'returns file',lx:46},e9:{a:'rec',b:'led',t:'mark failed',ly:-12}},
+steps:[{e:['e1','e2'],n:['app','led'],t:'Approve the pay run',d:'The admin approves Friday\'s pay run in {app}. {led} records what each employee is owed and what the company has to fund.',p:'run'},
+{e:['e3','e4','e5'],n:['gen','key'],t:'Build the file at 5 p.m.',d:'{gen} turns the pay run into a NACHA file: a batch for the company and one entry per employee with routing number, account and amount, plus control totals. It encrypts the file with the bank\'s public PGP key from {key}.',p:'NACHA'},
+{e:['e6'],n:['sftp','bank'],t:'Upload before 7 p.m.',d:'{sftp} uploads the file to {bank} with two hours to spare before the cut-off; a failed upload is retried, and an alarm fires if it hasn\'t gone by 6:30.',p:'file'},
+{e:['e7'],n:['sftp'],t:'Overnight',d:'The bank acknowledges the file and sends it on to the ACH operator. Around midnight it reaches the employees\' banks, and at 6 a.m. the pay is in their accounts.',p:'ack'},
+{e:['e7','e8','e9'],n:['rec','led'],t:'Returns',d:'The next day a returns file arrives: one entry came back with R03, no account found. {rec} marks that payment failed in {led}, and the admin is asked to fix the employee\'s account number.',p:'R03'}],
+extra:[['Same Day ACH','Same builder, earlier schedule','Same builder, earlier schedule','Meet the bank\'s same-day cut-off instead of 7 p.m.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A low-latency stock exchange</title>
+<meta name="description" content="Order manager, sequencer, matching engine and market data on one server, talking through memory-mapped files. Includes a working order book and a latency budget simulator.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+</head>
+<body data-root="../" data-post="stock-exchange">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Commerce and trading</span><span>/</span><span>11</span></nav>
+<h1>A low-latency stock exchange</h1>
+<p class="lead">How does a modern stock exchange get its latency down to microseconds? One of the two original posts answers with a single principle: do less on the critical path. The other explains the order book, the data structure that matches buy and sell orders. This page covers both, with a matcher you can run and a walk through one order from the broker to the execution report.</p>
+<div class="meta"><span class="chip">20 min read</span><span class="chip">2 walkthroughs</span><span class="chip">Order book and latency simulators</span><a class="chip" href="https://blog.bytebytego.com/p/match-buy-and-sell-stock-orders">Original post · Dec 7, 2021</a> <a class="chip" href="https://blog.bytebytego.com/p/low-latency-stock-exchange">Original post · Dec 10, 2021</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="reqs"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The principle</p>
+<h2 id="requirements" data-toc="Do less on the critical path">Do less on the critical path</h2>
+<p>The post boils low latency down to four things:</p>
+<ul>
+<li><b>Fewer tasks</b> on the critical path.</li>
+<li><b>Less time</b> on each task.</li>
+<li><b>Fewer network hops.</b></li>
+<li><b>Less disk use.</b></li>
+</ul>
+<p>For a stock exchange, the critical path starts when an order comes into the order manager. The order goes through the mandatory risk checks, gets matched, and the execution is sent back. The path ends when the execution comes out of the order manager. Every other task is taken off this path.</p>
+</div>
+<div class="callout"><span class="label">The design in the post</span>
+<ol class="steps">
+<li><p>All components run on one large physical server. No containers.</p></li>
+<li><p>Components talk through shared memory used as an event bus. No hard disk.</p></li>
+<li><p>The order manager and matching engine are single-threaded on the critical path, and each is pinned to its own CPU. No context switches, no locks.</p></li>
+<li><p>Each runs an application loop that executes its tasks one by one, in order.</p></li>
+<li><p>Everything else (reporter, logging, aggregated risk check, position keeper, market data publisher) listens on the event bus and reacts.</p></li>
+</ol></div>
+</div></section>
+
+<section class="sec soft" id="flows"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Three flows</p>
+<h2 id="three-flows" data-toc="Trading, data and reporting flows">Trading, data and reporting flows</h2>
+<p class="lead">In the post's diagram, only the order manager and the matching engine are marked as the critical path. The other components sit on the same server and read the same shared memory, but they work off that path. A full exchange design groups the work into three flows.</p>
+<div class="cols3">
+<div class="card"><span class="label">Critical path</span><h4>Trading flow</h4><p>The order comes in through the gateway, the order manager runs the risk checks, the matching engine matches, and the execution goes back out. Every microsecond counts, so it runs on one server.</p></div>
+<div class="card"><span class="label">Fast, not critical</span><h4>Market data flow</h4><p>Executions become order-book snapshots and candlesticks, published to brokers. Speed matters, but it's off the order path.</p></div>
+<div class="card"><span class="label">Durable</span><h4>Reporting flow</h4><p>The reporter collects orders and executions into a database for compliance, settlement and statements. Correctness beats latency.</p></div>
+</div>
+<h3>Order types you must support</h3>
+<table class="stack"><thead><tr><th>Type</th><th>Meaning</th><th>Rests on the book?</th></tr></thead><tbody>
+<tr><td><b>Limit</b></td><td>Buy at this price or better</td><td>Yes, the unfilled part</td></tr>
+<tr><td><b>Market</b></td><td>Buy now at whatever the book offers</td><td>No, leftover is canceled</td></tr>
+<tr><td><b>IOC</b> (immediate or cancel)</td><td>Fill what you can now, cancel the rest</td><td>No</td></tr>
+<tr><td><b>FOK</b> (fill or kill)</td><td>All of it immediately, or nothing</td><td>No</td></tr>
+<tr><td><b>Stop</b></td><td>Becomes a market order once the price crosses a trigger</td><td>Held separately until triggered</td></tr>
+</tbody></table>
+</div></section>
+
+<section class="sec" id="book"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="order-book" data-toc="Order book">Order book</h2>
+<p class="lead">Exchanges match orders with an order book: a buy book and a sell book. Each book is a list of price levels, and each level is a queue of orders in the order they arrived. The post's example is a market order to buy 2,700 shares. It takes every sell order at 100.10 and the first one at 100.11, so the best ask moves from 100.10 to 100.11. That's how a run of buying pushes the price up in a bullish market. The matcher below starts with a book like that: press Send order to run the example, then try limit orders.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">ACME · order book</span><span class="label" id="ob-h"></span></div>
+<div class="sim-b">
+<div class="ctl">
+<select id="ob-side" aria-label="Side"><option value="buy">Buy</option><option value="sell">Sell</option></select>
+<select id="ob-type" aria-label="Order type"><option value="limit">Limit</option><option value="market" selected>Market</option></select>
+<input type="number" id="ob-px" value="100.10" step="0.01" min="1" aria-label="Price" style="width:110px" disabled>
+<input type="number" id="ob-q" value="2700" step="100" min="1" aria-label="Quantity" style="width:100px">
+<button class="tb pri" id="ob-go" type="button">Send order</button><button class="tb" id="ob-rnd" type="button">Random order</button><button class="tb" id="ob-rst" type="button">Reset</button></div>
+<div class="cols">
+<div><span class="label">Asks (sellers) · best at the bottom</span><div class="bars" id="ob-asks"></div><p class="label" id="ob-spr" style="margin:10px 0;color:var(--blue)"></p><span class="label">Bids (buyers) · best at the top</span><div class="bars" id="ob-bids"></div></div>
+<div><span class="label">Executions</span><div class="log" id="ob-log" style="min-height:260px"></div></div>
+</div>
+</div>
+</div>
+<div class="cols">
+<div class="prose"><h3>Data structure</h3><p>The post lists what the structure has to do fast: look up the volume at a price level or between two levels, look up the best bid and ask, and add, cancel, execute and update orders. Ideally each of these is O(1).</p><p>Each side of the book is a sorted map of price levels; each level is a FIFO queue of orders. Best price is the map's first key. An extra hash map from order id to its node makes cancel O(1). In production these are pre-allocated arrays rather than heap objects, so there's no garbage collection on the hot path. Price levels can also sit in an array indexed by price tick, which makes finding a level O(1).</p></div>
+<pre class="code"><span class="k">class</span> PriceLevel:  price; orders: deque   <span class="c"># FIFO = time priority</span>
+<span class="k">class</span> Book:
+  bids: SortedMap[price → PriceLevel]  <span class="c"># highest first</span>
+  asks: SortedMap[price → PriceLevel]  <span class="c"># lowest first</span>
+  index: dict[order_id → node]          <span class="c"># O(1) cancel</span>
+
+<span class="k">def</span> match(o):
+  opp = asks <span class="k">if</span> o.buy <span class="k">else</span> bids
+  <span class="k">while</span> o.qty <span class="k">and</span> opp <span class="k">and</span> crosses(o, opp.best()):
+      rest = opp.best().orders[0]
+      n = min(o.qty, rest.qty)
+      emit Fill(o, rest, price=rest.price, qty=n)
+      o.qty -= n; rest.qty -= n
+      <span class="k">if</span> rest.qty == 0: pop(rest)
+  <span class="k">if</span> o.qty <span class="k">and</span> o.type == LIMIT: rest_on_book(o)</pre>
+</div>
+</div></section>
+
+<section class="sec soft" id="inside"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Walkthrough 2</p>
+<h2 id="mmap" data-toc="Application loops and mmap">Application loops and mmap</h2>
+<div class="cols">
+<div class="prose">
+<p>Each component runs as an <b>application loop</b>: a single thread pinned to its own CPU core that spins, polling for work. There's no sleeping, no context switch, and no lock, because one thread owns each piece of state.</p>
+<p>Components talk through a <b>memory-mapped file</b> (mmap) in <code>/dev/shm</code>, which works as an append-only event log in RAM. This is the shared-memory event bus from the post. Writing an event is a memory store; reading it is a memory load. That costs well under a microsecond, against tens or hundreds for a network hop.</p>
+</div>
+<div class="callout"><span class="label">Event sourcing makes it recoverable</span><p>Every state change is an event in the log, stamped with a sequence number. The matching engine is <b>deterministic</b>: replay the same events and you get the same book. A hot standby replays the log continuously and can take over in milliseconds.</p></div>
+</div>
+<figure id="f-loop"></figure>
+</div></section>
+
+<section class="sec" id="latency"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="budget" data-toc="Latency budget">Latency budget</h2>
+<p class="lead">Start from a typical microservice design and apply the low-latency techniques one at a time. The numbers are rough orders of magnitude, enough to show which change matters.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Order round trip</span><span class="label" id="lt-h"></span></div>
+<div class="sim-b">
+<div class="ctl" id="lt-t"></div>
+<div class="bars" id="lt-bars"></div>
+<div class="kv" id="lt-kv"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="marketdata"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Market data</p>
+<h2 id="market-data" data-toc="Market data and fairness">Market data and fairness</h2>
+<p>The market data publisher reads executions and book changes from the log and builds:</p>
+<ul>
+<li><b>L1:</b> best bid and ask, last trade.</li>
+<li><b>L2:</b> aggregated quantity at each price level.</li>
+<li><b>L3:</b> every individual order.</li>
+<li><b>Candlesticks:</b> open, high, low, close and volume per interval.</li>
+</ul>
+<p>Fairness matters: if one subscriber gets data first, it can trade ahead of others. Exchanges use <b>multicast</b> so every subscriber receives the same packet at the same time, and offer <b>colocation</b> with equal-length cables in the data center.</p>
+</div>
+<div>
+<p class="eyebrow"><span class="tri"></span>Fault tolerance</p>
+<h3 style="margin-top:0">Surviving a crash</h3>
+<ol class="steps">
+<li><p><b>Primary and hot standby</b> both consume the sequenced event log; only the primary publishes.</p></li>
+<li><p><b>Heartbeats</b> detect a dead primary in milliseconds.</p></li>
+<li><p><b>Leader election</b> (Raft across a small cluster) picks the new primary so two never act at once.</p></li>
+<li><p><b>Replay</b> from the last snapshot plus the log rebuilds exact state, thanks to determinism.</p></li>
+<li><p><b>RPO near zero:</b> an event counts once it's replicated to a quorum.</p></li>
+</ol>
+</div>
+</div></section>
+
+<section class="sec " id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Public clouds aren't where most exchanges run their matching engines, but the post's design can be built there, and Nasdaq already runs some of its markets on AWS Outposts in its own data center. The example is the post's order: a broker sends a market buy for 2,700 shares of ACME.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>One network hop on the path.</b> The gateway and the exchange server sit in the same cluster placement group (AWS) or proximity placement group (Azure), so the hop between them stays in the tens of microseconds. Inside the server there are no hops at all.</li>
+<li><b>No containers, no shared hosts.</b> The post runs everything on one physical server. On AWS that is a bare-metal instance; on Azure, a VM on a dedicated host with accelerated networking. Cores for the two loops are isolated from the operating system's scheduler.</li>
+<li><b>Market data fairness.</b> AWS Transit Gateway supports multicast, so every subscriber gets the same packet. Azure virtual networks don't support multicast, so the publisher sends one unicast copy per subscriber in a fixed rotation, or the exchange uses an overlay appliance.</li>
+<li><b>Kafka only for reporting.</b> MSK or Event Hubs carries events to the reporting database. It's too slow for the critical path, which is the point of the post.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Name the critical path first, then explain why it runs on one server.</p></div>
+<ol class="steps">
+<li><p>Do less on the critical path: fewer tasks, less time on each, fewer network hops, less disk.</p></li>
+<li><p>The critical path: order manager, risk checks, matching, execution back out.</p></li>
+<li><p>One large server, no containers, shared memory (mmap) as the event bus, no disk.</p></li>
+<li><p>Order manager and matching engine single-threaded, each pinned to a CPU core.</p></li>
+<li><p>Order book: buy and sell books, price levels, a FIFO queue per level, O(1) operations.</p></li>
+<li><p>Everything else reads the bus off the path; a hot standby replays it for failover.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why put the whole critical path on one server, when most systems scale out?</summary><div><p>Every network hop adds tens to hundreds of microseconds and jitter. The workload per symbol is sequential anyway (one book, one order at a time), so more machines don't add throughput to the hot path, only latency.</p></div></details>
+<details class="qa"><summary>What does the sequencer add?</summary><div><p>A single, gap-free order for all incoming events. That makes processing deterministic and replayable, lets consumers detect missing messages, and settles fairness questions about which order arrived first.</p></div></details>
+<details class="qa"><summary>A buy limit at 100.10 for 600 meets asks of 300 @ 100.05 and 500 @ 100.10. What happens?</summary><div><p>It fills 300 at 100.05, then 300 at 100.10 (the resting order's price, not the incoming one). 200 remain on the ask side at 100.10. The buyer gets price improvement on the first fill.</p></div></details>
+<details class="qa"><summary>Why are application loops single-threaded?</summary><div><p>One owner per piece of state means no locks and no cache-line contention. Pinning the thread to a core avoids context switches and keeps caches warm.</p></div></details>
+<details class="qa"><summary>Why not use Kafka between the order manager and the matching engine?</summary><div><p>It's durable and scalable, but a network round trip plus disk-backed writes costs milliseconds. An mmap ring on the same host costs well under a microsecond. Kafka is a fine choice for the reporting flow.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/match-buy-and-sell-stock-orders">“Match buy and sell stock orders”</a> (Dec 7, 2021) and <a href="https://blog.bytebytego.com/p/low-latency-stock-exchange">“Low latency stock exchange”</a> (Dec 10, 2021) by Alex Xu, ByteByteGo newsletter. Diagrams, examples and simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+Flow($('#f-main'),{w:1000,h:570,minw:840,label:'Stock exchange trading, market data and reporting flows',
+regions:[{x:430,y:30,w:560,h:440,t:'Exchange server · critical path',fill:1}],
+nodes:{client:{x:46,y:200,k:'user',t:'Trader'},broker:{x:170,y:200,w:120,t:'Broker'},gw:{x:330,y:200,w:130,k:'svc',t:'Client gateway',s:'FIX · auth · limits'},
+om:{x:530,y:200,w:130,t:'Order manager'},risk:{x:530,y:90,w:130,t:'Risk check'},pos:{x:530,y:330,w:130,t:'Position keeper',s:'funds · holdings'},
+seq:{x:700,y:200,w:120,k:'svc',t:'Sequencer'},me:{x:885,y:200,w:150,k:'dark',t:'Matching engine',s:'order book'},
+mdp:{x:885,y:360,w:150,t:'Market data',s:'publisher'},rep:{x:700,y:360,w:120,t:'Reporter'},db:{x:700,y:520,w:130,h:56,k:'db',t:'Reporting DB'},feed:{x:885,y:520,w:150,h:46,k:'ext',t:'Data feed'}},
+edges:{t1:{a:'client',b:'broker',t:'buy 100'},t2:{a:'broker',b:'gw',o:-8,t:'FIX',ly:-12},t3:{a:'gw',b:'om',o:-8,t:'new order',ly:-12},t4:{a:'om',b:'risk',both:1,t:'rules',lx:28},t5:{a:'om',b:'pos',both:1,t:'reserve',lx:34},
+t6:{a:'om',b:'seq',o:-8},t7:{a:'seq',b:'me',o:-8,t:'#1042',ly:-12},r7:{a:'me',b:'seq',o:-8},r6:{a:'seq',b:'om',o:-8},r3:{a:'om',b:'gw',o:-8,t:'fill',ly:12},r2:{a:'gw',b:'broker',o:-8},
+m1:{a:'me',b:'mdp',t:'executions',lx:44},m2:{a:'mdp',b:'feed',t:'L1/L2',lx:28},p1:{a:'seq',b:'rep',t:'events',lx:-30},p2:{a:'rep',b:'db',t:'persist',lx:-32}},
+steps:[{e:['t1','t2'],t:'The trader places an order',d:'Buy 100 ACME at 100.10, sent by the broker over FIX, the standard protocol between brokers and exchanges.',p:'order'},
+{e:['t3'],t:'Client gateway',d:'Authenticates the broker, validates fields, applies rate limits and converts FIX into the exchange\'s compact internal format.',p:'order'},
+{e:['t4','t5'],t:'The critical path starts',d:'The order reaches the order manager. This is where the post\'s critical path begins. The mandatory risk checks run in memory: price bands, size limits, and the position keeper reserves 100 × 100.10 from available cash.',p:'check'},
+{e:['t6','t7'],t:'Sequencer stamps it',d:'The order gets sequence number #1042 and is appended to the event log. Everything downstream sees the same order of events.',p:'#1042'},
+{e:[],n:['me'],t:'Matching engine matches',d:'Price-time priority against the book. A match produces two executions, one for the buyer and one for the seller, also sequenced.'},
+{e:['r7','r6','r3','r2'],t:'The execution comes back out',d:'Fills go back through the order manager, which updates positions. The critical path ends when the execution leaves the order manager. The gateway passes it to the broker.',p:'fill'},
+{e:['m1','m2'],t:'Market data is published',d:'The publisher updates the order book and candlesticks and multicasts them to every subscriber at the same moment.',p:'L2'},
+{e:['p1','p2'],t:'The reporter records everything',d:'Off the critical path, orders and executions are written to a database for compliance, clearing and statements. This is the only place a disk is involved.',p:'event'}],
+cap:'The shaded region runs on one server. Market data and reporting read the same sequenced events but never slow down matching.'});
+
+Flow($('#f-loop'),{w:920,h:400,minw:720,manual:true,label:'Application loops sharing a memory-mapped event bus on one server',
+regions:[{x:20,y:20,w:880,h:365,t:'Single physical server'}],
+nodes:{om:{x:170,y:90,w:170,t:'Order manager',s:'loop · core 1'},me:{x:460,y:90,w:170,k:'dark',t:'Matching engine',s:'loop · core 2'},mdp:{x:750,y:90,w:170,t:'Market data publisher',s:'loop · core 3'},
+log:{x:460,y:210,w:840,h:50,k:'queue',t:'mmap event bus · seq 1040 1041 1042 1043 …'},
+rep:{x:130,y:330,w:150,t:'Reporter'},lg:{x:330,y:330,w:150,t:'Logging'},ar:{x:560,y:330,w:170,t:'Aggregated risk check'},pk:{x:790,y:330,w:150,t:'Position keeper'}},
+edges:{a1:{a:'om',b:'log',ap:[150,116],bp:[150,184],t:'NewOrder',lx:-46},a2:{a:'log',b:'me',ap:[445,184],bp:[445,116]},a3:{a:'me',b:'log',ap:[475,116],bp:[475,184],t:'Fill ×2',lx:38},a4:{a:'log',b:'om',ap:[190,184],bp:[190,116],t:'Fill',lx:24},a5:{a:'log',b:'mdp',ap:[750,184],bp:[750,116]},a6:{a:'log',b:'rep',ap:[130,236],bp:[130,304]},a7:{a:'log',b:'lg',ap:[330,236],bp:[330,304]},a8:{a:'log',b:'ar',ap:[560,236],bp:[560,304]},a9:{a:'log',b:'pk',ap:[790,236],bp:[790,304]}},
+steps:[{e:['a1'],t:'Order manager writes',d:'An order arrives from the gateway. The order manager\'s loop runs the mandatory risk checks on in-memory state and appends the accepted order to the bus. That is a memory write: no system call, no network, no disk.',p:'order'},
+{e:['a2','a3'],t:'Matching engine reads and matches',d:'Its loop spins on the bus\'s write cursor, sees the new order, matches it against the book and appends two Fill events, one for each side.',p:'Fill'},
+{e:['a4'],t:'The execution goes back out',d:'The order manager reads the fills and sends the execution report out. This is where the critical path ends.',p:'Fill'},
+{e:['a5','a6','a7','a8','a9'],t:'Everyone else reacts',d:'The market data publisher, reporter, logging, aggregated risk check and position keeper each keep their own read position on the bus. A slow reporter never holds up matching.',p:'read'}],
+cap:'Press Play. The layout follows the post\'s diagram: two loops on the critical path, everything else reading the same bus.'});
+
+/* order book */
+let seq=0,book,logEl=$('#ob-log');
+const P=c=>(c/100).toFixed(2);
+function reset(){seq=0;book={bids:[],asks:[]};
+  [[10010,1000],[10010,800],[10010,500],[10011,600],[10011,400],[10012,900],[10013,1200]].forEach(([p,q])=>add('asks',p,q));
+  [[10009,500],[10009,300],[10008,1100],[10007,700],[10005,1500]].forEach(([p,q])=>add('bids',p,q));logEl.innerHTML='<span class="d">Book loaded. Send an order.</span>\n';render()}
+function add(side,p,q){const o={id:++seq,p,q};const a=book[side];a.push(o);a.sort((x,y)=>side==='bids'?(y.p-x.p||x.id-y.id):(x.p-y.p||x.id-y.id));return o}
+function lvls(a){const m=new Map();a.forEach(o=>{const l=m.get(o.p)||{p:o.p,q:0,n:0};l.q+=o.q;l.n++;m.set(o.p,l)});return[...m.values()]}
+function render(){const A=lvls(book.asks).slice(0,6),Bd=lvls(book.bids).slice(0,6),mx=Math.max(1,...A.map(l=>l.q),...Bd.map(l=>l.q));
+  const row=(l,c)=>`<div class="row"><span style="font-family:var(--fm)">${P(l.p)}</span><span class="tr"><span class="fill ${c}" style="width:${l.q/mx*100}%"></span></span><span class="v">${l.q} · ${l.n}</span></div>`;
+  $('#ob-asks').innerHTML=A.slice().reverse().map(l=>row(l,'r')).join('')||'<p class="muted">No sellers</p>';
+  $('#ob-bids').innerHTML=Bd.map(l=>row(l,'g')).join('')||'<p class="muted">No buyers</p>';
+  const ba=book.asks[0],bb=book.bids[0];$('#ob-spr').textContent=ba&&bb?`Spread ${P(ba.p-bb.p)} · mid ${P((ba.p+bb.p)/2)}`:'One side is empty';
+  $('#ob-h').textContent=`${book.bids.length+book.asks.length} resting orders`}
+function send(side,type,p,q){const id=++seq,opp=side==='buy'?book.asks:book.bids;let left=q,filled=0;
+  logEl.innerHTML+=`<span class="b">#${id}</span> ${side.toUpperCase()} ${type} ${q}${type==='limit'?' @ '+P(p):''}\n`;
+  while(left>0&&opp.length&&(type==='market'||(side==='buy'?opp[0].p<=p:opp[0].p>=p))){const r=opp[0],n=Math.min(left,r.q);
+    logEl.innerHTML+=`  <span class="g">FILL ${n} @ ${P(r.p)}</span> <span class="d">against #${r.id} (resting)</span>\n`;left-=n;r.q-=n;filled+=n;if(!r.q)opp.shift()}
+  if(left>0){if(type==='limit'){const o={id,p,q:left};const a=side==='buy'?book.bids:book.asks;a.push(o);a.sort((x,y)=>side==='buy'?(y.p-x.p||x.id-y.id):(x.p-y.p||x.id-y.id));logEl.innerHTML+=`  <span class="y">REST ${left} @ ${P(p)}</span> on the ${side==='buy'?'bid':'ask'} side\n`}
+    else logEl.innerHTML+=`  <span class="r">CANCEL ${left}</span> <span class="d">no more liquidity</span>\n`}
+  logEl.scrollTop=1e6;render()}
+$('#ob-go').addEventListener('click',()=>{const q=Math.max(1,Math.round(+$('#ob-q').value||0)),p=Math.round((+$('#ob-px').value||0)*100);send($('#ob-side').value,$('#ob-type').value,p,q)});
+$('#ob-type').addEventListener('change',()=>{$('#ob-px').disabled=$('#ob-type').value==='market'});
+$('#ob-rnd').addEventListener('click',()=>{const side=Math.random()<.5?'buy':'sell',mid=book.asks[0]&&book.bids[0]?(book.asks[0].p+book.bids[0].p)/2:10000,mk=Math.random()<.15;
+  const p=Math.round(mid+(side==='buy'?-1:1)*(Math.floor(Math.random()*6)-2));send(side,mk?'market':'limit',p,(1+Math.floor(Math.random()*6))*100)});
+$('#ob-rst').addEventListener('click',reset);reset();
+
+/* latency budget */
+const T=[['nic','Kernel-bypass network card'],['one','One server, mmap between loops'],['mem','Risk state in memory'],['gc','Pre-allocated, no GC'],['pin','Threads pinned to cores']];
+$('#lt-t').innerHTML=T.map(([k,l])=>`<label class="chk"><input type="checkbox" data-k="${k}"> ${l}</label>`).join('');
+function lat(){const on=new Set($$('#lt-t input:checked').map(i=>i.dataset.k));
+  const hop=on.has('one')?0.3:60,ctx=on.has('pin')?0:8;
+  const rows=[['Network in and out',on.has('nic')?4:40,on.has('nic')?8:120],['Gateway → order manager',hop+ctx,on.has('one')?1:300],['Risk and funds check',on.has('mem')?1:400,on.has('mem')?3:2500],['Order manager → sequencer → engine',2*hop+ctx,on.has('one')?2:800],['Matching',3,on.has('gc')?6:2000],['Response back to gateway',2*hop+ctx,on.has('one')?2:600]];
+  const p50=rows.reduce((s,r)=>s+r[1],0),p99=rows.reduce((s,r)=>s+Math.max(r[1],r[2]),0),mx=Math.max(...rows.map(r=>r[1]));
+  $('#lt-bars').innerHTML=rows.map(([l,v])=>`<div class="row"><span>${l}</span><span class="tr"><span class="fill ${v<5?'g':v<100?'':'r'}" style="width:${Math.max(.6,v/mx*100)}%"></span></span><span class="v">${v<10?v.toFixed(1):Math.round(v)} µs</span></div>`).join('');
+  const f=v=>v>=1000?(v/1000).toFixed(1)+' ms':(v<10?v.toFixed(1):Math.round(v))+' µs';
+  $('#lt-kv').innerHTML=[[f(p50),'Typical (p50)'],[f(p99),'Tail (p99)'],[Math.round(1e6/Math.max(p50,1)).toLocaleString(),'Orders/s, one book']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#lt-h').textContent=on.size===5?'Fully tuned':on.size?`${on.size} of 5 techniques`:'Microservice baseline'}
+$('#lt-t').addEventListener('change',lat);lat();
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:560,minw:900,label:{aws:'Low-latency exchange on AWS',az:'Low-latency exchange on Azure'},
+regions:[{x:340,y:40,w:560,h:330,t:{aws:'Cluster placement group',az:'Proximity placement group'}}],
+nodes:{broker:{x:70,y:200,w:120,k:'ext',any:['Broker','FIX session','Broker FIX session']},
+conn:{x:230,y:200,w:130,k:'svc',aws:['Direct Connect','private line','AWS Direct Connect'],az:['ExpressRoute','private line','Azure ExpressRoute'],r:'Broker connection',n:'Private line; no public internet.'},
+gw:{x:430,y:200,w:130,k:'svc',aws:['EC2','client gateway','Amazon EC2 instance running the client gateway'],az:['VM','client gateway','Azure VM running the client gateway'],r:'Client gateway',n:'FIX in, compact internal format out.'},
+srv:{x:680,y:200,w:220,h:70,k:'dark',aws:['EC2 bare metal','order manager + matching engine','Amazon EC2 bare-metal instance'],az:['VM on Dedicated Host','order manager + matching engine','Azure VM on an Azure Dedicated Host, accelerated networking'],r:'Single physical server',n:'Both loops pinned to cores; mmap event bus.'},
+sb:{x:680,y:330,w:220,k:'svc',aws:['EC2 bare metal','hot standby','Second Amazon EC2 bare-metal instance'],az:['VM on Dedicated Host','hot standby','Second Azure VM on a Dedicated Host'],r:'Hot standby',n:'Replays the same events; takes over on failure.'},
+mdp:{x:680,y:90,w:220,k:'svc',aws:['EC2','market data publisher','Amazon EC2 instance running the publisher'],az:['VM','market data publisher','Azure VM running the publisher'],r:'Market data publisher',n:'Reads the bus, builds L1/L2 and candlesticks.'},
+mc:{x:990,y:90,w:150,k:'svc',aws:['TGW multicast','same packet to all','AWS Transit Gateway multicast'],az:['Unicast fan-out','one copy each','Unicast fan-out (Azure VNets have no multicast)'],r:'Market data delivery',n:'Fairness: everyone gets the data at the same time.'},
+subs:{x:990,y:220,w:150,k:'ext',any:['Subscribers','brokers, vendors','Market data subscribers']},
+rep:{x:430,y:460,w:150,k:'queue',aws:['MSK','reporting events','Amazon MSK (Kafka)'],az:['Event Hubs','reporting events','Azure Event Hubs (Kafka API)'],r:'Reporter feed',n:'Off the critical path only.'},
+db:{x:680,y:460,w:220,k:'db',aws:['Aurora + S3','reports · Object Lock','Amazon Aurora PostgreSQL and S3 with Object Lock'],az:['SQL + Blob','reports · immutable','Azure SQL Database and immutable Blob Storage'],r:'Reporting database',n:'Compliance, clearing, statements; kept unchangeable.'},
+mon:{x:990,y:460,w:150,k:'svc',aws:['CloudWatch','latency metrics','Amazon CloudWatch'],az:['Azure Monitor','latency metrics','Azure Monitor'],r:'Monitoring',n:'Reads from the reporting side, never the hot path.'}},
+edges:{x1:{a:'broker',b:'conn',t:'FIX',ly:-12},x2:{a:'conn',b:'gw'},x3:{a:'gw',b:'srv',o:-8,t:'order',ly:-12},x4:{a:'srv',b:'gw',o:-8,t:'execution',lx:-6,ly:14},
+x5:{a:'srv',b:'sb',t:'replicate',lx:44},x6:{a:'srv',b:'mdp',t:'events',lx:34},x7:{a:'mdp',b:'mc',ly:-12},x8:{a:'mc',b:'subs',t:{aws:'multicast',az:'unicast'},lx:40},
+x9:{a:'srv',b:'rep',via:[[600,275],[530,275],[530,400],[430,400]],ap:[600,236],bp:[430,435],t:'events',lx:-36,ly:0},x10:{a:'rep',b:'db',t:'persist',ly:-12},x11:{a:'db',b:'mon',ly:-12}},
+extra:[['Running in the exchange\'s own data center','AWS Outposts','Azure Local','Nasdaq runs some of its markets on Outposts in its own data center.'],['Clock sync for timestamps','Amazon Time Sync Service (PTP hardware clock)','Azure host time over PTP','Execution timestamps need microsecond accuracy.']],
+steps:[{e:['x1','x2'],t:'1. The broker sends the order',d:'A broker sends "market buy 2,700 ACME" over its FIX session, on a private line through {conn}.',p:'2,700'},
+{e:['x3'],t:'2. One network hop',d:'{gw} checks the session and the fields, converts FIX into the internal format and sends it to the exchange server. Both sit in the same placement group, so this is the only network hop on the path.',p:'order'},
+{e:[],n:['srv'],t:'3. Risk checks, then matching',d:'Inside {srv}, the order manager runs the risk checks and writes the order to shared memory. The matching engine takes every sell order at 100.10 (2,300 shares) and 400 from the first order at 100.11. The best ask is now 100.11.'},
+{e:['x4'],t:'4. The execution comes back',d:'The order manager reads the fills and sends the execution report out through {gw} to the broker. That ends the critical path. No disk and no other server were involved.',p:'fill'},
+{e:['x5'],t:'5. The standby keeps up',d:'The same events are sent to {sb}, which replays them and holds an identical book, ready to take over if the primary fails.',p:'replay'},
+{e:['x6','x7','x8'],t:'6. Market data goes out',d:'{mdp} reads the fills from the bus and publishes the new best ask, 100.11, through {mc} to {subs}.',p:'100.11'},
+{e:['x9','x10','x11'],t:'7. Reporting, off the path',d:'A reporter process copies the events to {rep}. From there they are written to {db} for compliance and statements, and latency numbers go to {mon}.',p:'event'}]});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

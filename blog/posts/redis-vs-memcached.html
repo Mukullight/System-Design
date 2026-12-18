@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redis vs Memcached</title>
+<meta name="description" content="The post's comparison table row by row, the four jobs where Redis data structures win, RDB and AOF, and a console to try both caches.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+</style>
+</head>
+<body data-root="../" data-post="redis-vs-memcached">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>42</span></nav>
+<h1>Redis vs Memcached</h1>
+<p class="lead">"What are the differences between Redis and Memcached?" is a popular interview question. The original post answers with a table: Memcached stores plain string values on a multi-threaded server; Redis adds data structures, atomic operations, persistence, pub/sub, geospatial indexes, Lua scripts, eight eviction policies and replication. The post then lists four jobs where Redis's data structures make it the better choice. This page animates the comparison, goes through those four jobs with real commands, lets you run them in a small console against either cache, and builds a news site on AWS and Azure that uses both.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Two-cache console</span><a class="chip" href="https://blog.bytebytego.com/p/redis-vs-memcached">Original post · Mar 14, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="table"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The comparison</p>
+<h2 id="rows" data-toc="The post's table, row by row">The post's table, row by row</h2>
+<p class="lead">Nine rows, and Memcached has a mark in only two of them. That doesn't make it the worse cache: it does one job, and does it with very little overhead.</p>
+<table class="stack">
+<thead><tr><th>Row</th><th>Memcached</th><th>Redis</th><th>What it means in practice</th></tr></thead>
+<tbody>
+<tr><td><b>Data structure</b></td><td>Plain string values</td><td>Lists, sets, sorted sets, hashes, bit arrays, HyperLogLogs</td><td>Redis can change part of a value on the server. Memcached apps read, change and rewrite the whole value.</td></tr>
+<tr><td><b>Architecture</b></td><td>Multi-threaded</td><td>Single thread for reading and writing keys</td><td>One Memcached process uses every core. Redis scales out with more shards, one core of command work each.</td></tr>
+<tr><td><b>Transaction</b></td><td>No</td><td>Atomic operations</td><td><code>MULTI</code>/<code>EXEC</code> and every single command run without interleaving. Memcached has atomic increment and check-and-set on one key, but no multi-key transactions.</td></tr>
+<tr><td><b>Snapshots and persistence</b></td><td>No</td><td>Keeps data on disk with RDB and AOF</td><td>Redis can restart with its data. A Memcached restart starts empty.</td></tr>
+<tr><td><b>Pub/sub</b></td><td>No</td><td>Pub/sub with pattern matching</td><td>Enough to build a high-performance chat room, as the diagram notes.</td></tr>
+<tr><td><b>Geospatial</b></td><td>No</td><td>Indexes that store longitude and latitude</td><td>Distance between two members; every member within a radius of a point.</td></tr>
+<tr><td><b>Server-side scripts</b></td><td>No</td><td>Lua scripts run inside Redis</td><td>Several steps run as one atomic unit, with no round trips in between.</td></tr>
+<tr><td><b>Eviction</b></td><td>LRU</td><td><code>noeviction</code>, <code>allkeys-lru</code>, <code>allkeys-lfu</code>, <code>allkeys-random</code>, <code>volatile-lru</code>, <code>volatile-lfu</code>, <code>volatile-random</code>, <code>volatile-ttl</code></td><td>Redis can evict only keys with a TTL (<code>volatile-*</code>), keeping permanent keys safe, or refuse writes instead of evicting.</td></tr>
+<tr><td><b>Replication</b></td><td>No</td><td>Leader-follower replication</td><td>A Redis follower can take over when the leader fails. Losing a Memcached node loses its share of the cache.</td></tr>
+</tbody>
+</table>
+<div class="callout"><span class="label">When Memcached is the right call</span><p>A pure look-aside cache of rendered pages, session blobs or query results, where every value can be rebuilt from the database, needs none of Redis's extras. Memcached's threads let one large node use all its cores, and its slab allocator keeps memory fragmentation predictable. Facebook famously ran Memcached at enormous scale for exactly this job.</p></div>
+</div></section>
+
+<section class="sec soft" id="types"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The data structures</p>
+<h2 id="redis-types" data-toc="Redis data types">One key, many kinds of value</h2>
+<p>The right side of the post's diagram shows one key pointing at ten kinds of value, taken from Redis's own documentation. In Memcached every one of these would be a string the application has to parse.</p>
+<p>Each type comes with commands that work on it in place. That is the real difference: not that Redis can <i>store</i> a list, since anyone can serialize a list into a string, but that it can push onto one, pop from one, or trim one with a single command that runs on the server.</p>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Type</th><th>Example value</th><th>Typical command</th></tr></thead>
+<tbody>
+<tr><td><b>String</b></td><td>"I'm a plain text string!"</td><td><code>SET</code>, <code>INCR</code></td></tr>
+<tr><td><b>Bitmap</b></td><td>0011010101100111…</td><td><code>SETBIT</code>, <code>BITCOUNT</code></td></tr>
+<tr><td><b>Bit field</b></td><td>{23334}{112345569}…</td><td><code>BITFIELD</code></td></tr>
+<tr><td><b>Hash</b></td><td>{A: "foo", B: "bar"}</td><td><code>HSET</code>, <code>HINCRBY</code></td></tr>
+<tr><td><b>List</b></td><td>[A → B → C → D]</td><td><code>LPUSH</code>, <code>LRANGE</code></td></tr>
+<tr><td><b>Set</b></td><td>{A, B, C, D}</td><td><code>SADD</code>, <code>SINTER</code></td></tr>
+<tr><td><b>Sorted set</b></td><td>{A: 0.1, B: 0.3, C: 100}</td><td><code>ZADD</code>, <code>ZRANGE</code></td></tr>
+<tr><td><b>Geospatial index</b></td><td>{A: (51.5, 0.12)}</td><td><code>GEOADD</code>, <code>GEOSEARCH</code></td></tr>
+<tr><td><b>HyperLogLog</b></td><td>00110101 11001110…</td><td><code>PFADD</code>, <code>PFCOUNT</code></td></tr>
+<tr><td><b>Stream</b></td><td>{id1=time1.seq1(A:"xyz")…}</td><td><code>XADD</code>, <code>XREADGROUP</code></td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="sec" id="uses"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The post's four jobs</p>
+<h2 id="jobs" data-toc="Four jobs for Redis">Four jobs where the data structures win</h2>
+<div class="cols">
+<div class="prose">
+<h3 style="margin-top:0">1. Clicks and comments per post: hash</h3>
+<p>One hash per post, one field per counter. Incrementing is a single atomic command, so two servers counting the same click can't overwrite each other.</p>
+<pre class="code">HINCRBY post:42 clicks 1
+HINCRBY post:42 comments 1
+HGETALL post:42        <span class="c"># clicks 1803, comments 57</span></pre>
+<h3>2. Sort and dedupe commenters: sorted set</h3>
+<p>A member can appear only once in a sorted set, so adding the same user again just updates the score. Use the time of the latest comment as the score and the set is both deduplicated and ordered.</p>
+<pre class="code">ZADD post:42:commenters 1797500000 user:7
+ZADD post:42:commenters 1797500420 user:7   <span class="c"># same user: score updated</span>
+ZREVRANGE post:42:commenters 0 9            <span class="c"># latest 10 people</span></pre>
+</div>
+<div class="prose">
+<h3 style="margin-top:0">3. Behavior history and abuse filtering: sorted set and hash</h3>
+<p>Record each action with its timestamp as the score, drop entries older than a window, and count what is left. A hash holds the flags the filter sets.</p>
+<pre class="code">ZADD user:7:actions 1797500420 comment:9913
+ZREMRANGEBYSCORE user:7:actions 0 1797500360  <span class="c"># older than 60 s</span>
+ZCOUNT user:7:actions 1797500360 +inf         <span class="c"># 23 in the last minute</span>
+HSET user:7:flags spam_suspect 1</pre>
+<h3>4. Booleans for huge sets: bitmap</h3>
+<p>One bit per user ID. Logged in today, member or not, opted in or not. 100 million users fit in 12.5 MB, and counting the ones takes one command.</p>
+<pre class="code">SETBIT login:2026-12-17 81234567 1
+GETBIT login:2026-12-17 81234567    <span class="c"># 1</span>
+BITCOUNT login:2026-12-17           <span class="c"># daily actives</span></pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="persist"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Persistence</p>
+<h2 id="rdb-aof" data-toc="RDB and AOF">RDB and AOF</h2>
+<p>The diagram's note on persistence gives the two mechanisms:</p>
+<ul>
+<li><b>RDB (Redis Database Backup)</b> is a compact, point-in-time snapshot of the dataset. Redis forks a child process that writes it while the parent keeps serving. A restart from RDB loses whatever changed since the last snapshot.</li>
+<li><b>AOF (Append Only File)</b> records every write command as it runs. After a crash, Redis replays the commands to get the data back. With <code>appendfsync everysec</code>, at most about a second of writes is lost; <code>always</code> loses none but costs a disk sync per write.</li>
+</ul>
+<p>Most deployments use both: AOF for little data loss, RDB for fast restarts and backups. Recent versions start the AOF with an RDB snapshot so a restart loads the snapshot and replays only the tail.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Pub/sub and geo</p>
+<h2 id="pubsub" data-toc="Pub/sub and geospatial">Pub/sub and geospatial</h2>
+<p>The diagram's other two notes give one use each. Pub/sub can <b>build a high-performance chat room</b>: every chat server subscribes to the room's channel, and a message published once reaches all of them. Delivery is fire and forget: a subscriber that is offline misses the message. For a history that clients can catch up on, use a stream instead.</p>
+<p>Geospatial indexes can <b>find the distance between two elements</b>, people or places, and <b>find all elements within a given distance of a point</b>:</p>
+<pre class="code">GEOADD places 13.361389 38.115556 Palermo
+GEOADD places 15.087269 37.502669 Catania
+GEODIST places Palermo Catania km           <span class="c"># 166.2742</span>
+GEOSEARCH places FROMLONLAT 15 37 BYRADIUS 200 km</pre>
+</div>
+</div></section>
+
+<section class="sec" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="console" data-toc="Two-cache console">Two-cache console</h2>
+<p class="lead">A small in-page imitation of both caches. Run one of the post's jobs, or type your own commands, then switch to Memcached and run the same job to see which steps it can't do and what the application would have to do instead.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Console</span><span id="c-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" id="c-mode"><span class="label">Cache</span><button type="button" class="tb" data-c="redis" aria-pressed="true">Redis</button><button type="button" class="tb" data-c="mc" aria-pressed="false">Memcached</button></div>
+<div class="ctl" id="c-pre"><span class="label">Jobs</span><button type="button" class="tb" data-p="hash">Post counters</button><button type="button" class="tb" data-p="zset">Commenters</button><button type="button" class="tb" data-p="abuse">Abuse filter</button><button type="button" class="tb" data-p="bits">Login bitmap</button><button type="button" class="tb" data-p="geo">Distance</button></div>
+<div class="ctl"><label for="c-in" class="label">Command</label><input type="text" id="c-in" value="HINCRBY post:42 clicks 1" style="flex:1;min-width:220px" autocomplete="off" spellcheck="false"><button type="button" class="tb pri" id="c-run">Run</button><button type="button" class="tb" id="c-clear">Flush all</button></div>
+<div class="kv" id="c-kv"></div>
+<div class="log" id="c-log" aria-live="polite"></div>
+<p class="muted">Supported: SET, GET, DEL, INCR, HSET, HINCRBY, HGET, HGETALL, ZADD, ZREVRANGE, ZCARD, ZCOUNT, ZREMRANGEBYSCORE, SETBIT, GETBIT, BITCOUNT, GEOADD, GEODIST. Memcached mode accepts set, get, delete, incr and decr.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">A news site uses each cache for what it does best: a plain, throwaway cache for rendered page fragments, and a Redis-compatible cache for the post's four jobs plus live comments over pub/sub. Felix reads an article, comments on it, and other readers see his comment appear. The same design is shown on AWS and on Azure.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Azure has no managed Memcached.</b> AWS offers ElastiCache for Memcached next to ElastiCache for Valkey and Redis OSS. On Azure, the fragment cache is a second Azure Managed Redis instance with persistence off, used as a plain string cache. The design is the same: a cache that can be lost without harm.</li>
+<li><b>Durability differs.</b> ElastiCache protects the data with replicas in other zones and snapshots; it doesn't offer AOF on current engine versions. Azure Managed Redis can persist with RDB or AOF. For a primary database with the Redis API and a durable transaction log, AWS offers MemoryDB.</li>
+<li><b>Counters are not the source of truth.</b> Clicks and comment counts live in the cache and are copied to the database every minute. Losing a few seconds of clicks is fine; losing a comment is not, so comments are written to the database first.</li>
+<li><b>Valkey or Redis.</b> ElastiCache now leads with Valkey, the open-source fork of Redis. Every command on this page works the same on both.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">Walk the table, then argue for a choice with the workload in mind.</p></div>
+<ol class="steps">
+<li><p>Values: strings only versus server-side data structures.</p></li>
+<li><p>Threads: Memcached uses all cores; Redis executes commands on one thread and scales by sharding.</p></li>
+<li><p>Atomicity: single commands, MULTI/EXEC and Lua in Redis; CAS and incr in Memcached.</p></li>
+<li><p>Durability: RDB snapshots and AOF in Redis; none in Memcached.</p></li>
+<li><p>Extras: pub/sub, geospatial, streams, eviction policies, replication.</p></li>
+<li><p>Pick Memcached for a simple, rebuildable cache; Redis when the value has structure.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Two app servers count a click on the same post at the same moment. What goes wrong with Memcached storing a JSON object, and how does Redis avoid it?</summary><div><p>Both read the JSON, add one, and write it back; one increment is lost. Redis's HINCRBY changes the field on the server in one atomic step. With Memcached you would need a separate counter key with incr, or a check-and-set retry loop.</p></div></details>
+<details class="qa"><summary>Why does a sorted set dedupe commenters automatically?</summary><div><p>A member appears at most once. Adding user:7 again updates its score instead of adding a second entry.</p></div></details>
+<details class="qa"><summary>How much memory does a daily login bitmap need for user IDs up to 100 million?</summary><div><p>One bit each: 100,000,000 / 8 = 12.5 MB per day.</p></div></details>
+<details class="qa"><summary>RDB or AOF: which loses less data in a crash, and why keep the other?</summary><div><p>AOF, because it logs every write. RDB is kept for compact backups and faster restarts.</p></div></details>
+<details class="qa"><summary>Your Redis holds both cached pages and permanent config keys. Which eviction policy keeps the config safe?</summary><div><p>A volatile policy such as volatile-lru: it only evicts keys with a TTL. Give cached pages a TTL and config keys none.</p></div></details>
+<details class="qa"><summary>Name a case where Memcached is the better choice.</summary><div><p>A large look-aside cache of rebuildable strings, such as rendered fragments, where multi-threading lets one big node use all its cores and none of Redis's features are needed.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/redis-vs-memcached">“Redis vs Memcached”</a> (Mar 14, 2022) by Alex Xu, ByteByteGo newsletter. The data type examples follow the Redis documentation the post cites. Diagrams, examples and the console drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the table's rows as one walk through both caches */
+Flow($('#f-main'),{w:1080,h:500,minw:820,label:'Memcached and Redis side by side: strings and threads against data structures, persistence, replication and pub/sub',
+regions:[{x:20,y:30,w:330,h:450,t:'Memcached'},{x:380,y:30,w:680,h:450,t:'Redis',fill:1}],
+nodes:{a1:{x:185,y:110,k:'app',w:150,t:'App server'},mc:{x:185,y:300,w:230,h:66,t:'Memcached',s:'strings · threads on every core'},
+a2:{x:540,y:110,k:'app',w:150,t:'App server'},rd:{x:540,y:300,w:230,h:66,t:'Redis',s:'data types · one command thread'},
+disk:{x:540,y:430,k:'doc',w:170,t:'RDB + AOF',s:'on disk'},rep:{x:900,y:410,k:'db',w:160,t:'Follower',s:'replica'},
+chat:{x:900,y:130,k:'app',w:170,t:'Chat servers',s:'subscribers'}},
+edges:{m1:{a:'a1',b:'mc',o:10,t:'get / set string',lx:-62},m2:{a:'mc',b:'a1',o:10,t:'whole value',lx:52},
+r1:{a:'a2',b:'rd',o:10,t:'HINCRBY, ZADD…',lx:-66},r2:{a:'rd',b:'a2',o:10,t:'reply',lx:34},
+d1:{a:'rd',b:'disk',t:'snapshot, append',lx:72},rp:{a:'rd',b:'rep',t:'replicate',lx:20,ly:20},ps:{a:'rd',b:'chat',t:'PUBLISH room:7',lx:30,ly:16}},
+steps:[{e:['m1','m2'],t:'Memcached: one string per key',d:'The app stores a post\'s stats as one serialized string. To count a click it gets the whole value, changes it in code, and sets it back.',p:'get'},
+{e:['r1','r2'],t:'Redis: change a field in place',d:'With a hash, HINCRBY post:42 clicks 1 changes one field on the server, atomically, and returns the new count.',p:'HINCRBY'},
+{e:['m1','r1'],t:'Threads',d:'Memcached serves requests on many threads and uses every core of a large node. Redis runs commands on a single thread, which makes each one atomic, and scales by adding shards.',p:'…'},
+{e:['d1'],t:'Persistence',d:'Redis writes RDB snapshots and an append-only file of commands to disk, so it can restart with its data. Memcached keeps nothing on disk; a restart starts empty.',p:'AOF'},
+{e:['rp'],t:'Replication',d:'A Redis follower receives every write and can take over if the leader fails. Memcached has no replication, so a lost node loses its share of the keys.',p:'repl'},
+{e:['ps'],t:'Pub/sub',d:'PUBLISH room:7 sends a message to every subscribed chat server at once: the post\'s example of a high-performance chat room.',p:'msg'},
+{e:['r1','r2'],t:'Geospatial and scripts',d:'GEOSEARCH finds every member within a radius of a point, and a Lua script runs several steps as one atomic unit. Both run on the server.',p:'GEO'},
+{e:[],n:['mc','rd'],t:'When memory is full',d:'Memcached evicts the least recently used items. Redis offers eight policies: LRU, LFU or random over all keys or only keys with a TTL, evict by nearest expiry, or refuse new writes.'}],
+cap:'The post\'s table as one walk: the two rows where both caches play, then the rows only Redis fills.'});
+
+/* two-cache console */
+{
+const R=new Map(),M=new Map();let mode='redis',cmds=0,lastNote='';
+const logEl=$('#c-log');const out=h=>{logEl.innerHTML+=(logEl.innerHTML?'\n':'')+h;logEl.scrollTop=logEl.scrollHeight};
+const toks=s=>[...s.matchAll(/"([^"]*)"|(\S+)/g)].map(m=>m[1]??m[2]);
+const q=v=>`"${esc(String(v))}"`,I=n=>`(integer) ${n}`,E=m=>`<span class="r">(error) ${esc(m)}</span>`,NIL='(nil)';
+const arr=a=>a.length?a.map((v,i)=>`${i+1}) ${v}`).join('\n'):'(empty array)';
+const num=s=>{if(s==='+inf')return Infinity;if(s==='-inf')return -Infinity;const v=Number(s);return Number.isFinite(v)?v:NaN};
+const get=(k,t)=>{const e=R.get(k);if(!e)return null;if(e.t!==t)throw 'WRONGTYPE Operation against a key holding the wrong kind of value';return e.v};
+const mk=(k,t,v)=>{let e=R.get(k);if(!e){e={t,v};R.set(k,e)}else if(e.t!==t)throw 'WRONGTYPE Operation against a key holding the wrong kind of value';return e.v};
+const gq=(v,lo,hi)=>{const n=2**26,i=Math.floor((v-lo)/(hi-lo)*n);return lo+(hi-lo)*(i+.5)/n};
+const fmtN=v=>String(Math.round(v*1e4)/1e4);
+const hav=(a,b)=>{const r=Math.PI/180,dl=(b[1]-a[1])*r,dn=(b[0]-a[0])*r,h=Math.sin(dl/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dn/2)**2;return 2*6372797.560856*Math.asin(Math.sqrt(h))};
+function redis(a){const c=a[0].toUpperCase(),k=a[1];const need=n=>{if(a.length<n)throw `ERR wrong number of arguments for '${a[0].toLowerCase()}' command`};
+  switch(c){
+  case 'SET':need(3);R.set(k,{t:'str',v:a[2]});return 'OK';
+  case 'GET':need(2);{const v=get(k,'str');return v==null?NIL:q(v)}
+  case 'DEL':need(2);{let n=0;a.slice(1).forEach(x=>{if(R.delete(x))n++});return I(n)}
+  case 'INCR':need(2);{const v=get(k,'str')??'0';if(!/^-?\d+$/.test(v))throw 'ERR value is not an integer or out of range';const n=+v+1;R.set(k,{t:'str',v:String(n)});return I(n)}
+  case 'HSET':need(4);{const h=mk(k,'hash',new Map());let n=0;for(let i=2;i+1<a.length;i+=2){if(!h.has(a[i]))n++;h.set(a[i],a[i+1])}return I(n)}
+  case 'HINCRBY':need(4);{const h=mk(k,'hash',new Map()),d=Number(a[3]);if(!Number.isInteger(d))throw 'ERR value is not an integer or out of range';const n=Number(h.get(a[2])||0)+d;h.set(a[2],String(n));return I(n)}
+  case 'HGET':need(3);{const h=get(k,'hash');const v=h&&h.get(a[2]);return v==null?NIL:q(v)}
+  case 'HGETALL':need(2);{const h=get(k,'hash');return arr(h?[...h].flatMap(([f,v])=>[q(f),q(v)]):[])}
+  case 'ZADD':need(4);{const z=mk(k,'zset',new Map());let n=0;for(let i=2;i+1<a.length;i+=2){const s=num(a[i]);if(isNaN(s))throw 'ERR value is not a valid float';if(!z.has(a[i+1]))n++;z.set(a[i+1],s)}return I(n)}
+  case 'ZCARD':need(2);{const z=get(k,'zset');return I(z?z.size:0)}
+  case 'ZREVRANGE':need(4);{const z=get(k,'zset');if(!z)return arr([]);const s=[...z].sort((x,y)=>y[1]-x[1]||(x[0]<y[0]?1:-1));let b=+a[2],e=+a[3];if(b<0)b+=s.length;if(e<0)e+=s.length;const w=(a[4]||'').toUpperCase()==='WITHSCORES';return arr(s.slice(Math.max(0,b),e+1).flatMap(([m,sc])=>w?[q(m),q(sc)]:[q(m)]))}
+  case 'ZCOUNT':need(4);{const z=get(k,'zset'),lo=num(a[2]),hi=num(a[3]);return I(z?[...z.values()].filter(s=>s>=lo&&s<=hi).length:0)}
+  case 'ZREMRANGEBYSCORE':need(4);{const z=get(k,'zset'),lo=num(a[2]),hi=num(a[3]);let n=0;if(z)for(const [m,s] of [...z])if(s>=lo&&s<=hi){z.delete(m);n++}return I(n)}
+  case 'SETBIT':need(4);{const o=Number(a[2]);if(!Number.isInteger(o)||o<0||o>=2**32)throw 'ERR bit offset is not an integer or out of range';if(a[3]!=='0'&&a[3]!=='1')throw 'ERR bit is not an integer or out of range';const b=mk(k,'bits',new Set()),old=b.has(o)?1:0;a[3]==='1'?b.add(o):b.delete(o);return I(old)}
+  case 'GETBIT':need(3);{const b=get(k,'bits');return I(b&&b.has(Number(a[2]))?1:0)}
+  case 'BITCOUNT':need(2);{const b=get(k,'bits');return I(b?b.size:0)}
+  case 'GEOADD':need(5);{const g=mk(k,'geo',new Map());let n=0;for(let i=2;i+2<a.length;i+=3){const lo=+a[i],la=+a[i+1];if(!(Math.abs(lo)<=180&&Math.abs(la)<=85.05112878))throw 'ERR invalid longitude,latitude pair';if(!g.has(a[i+2]))n++;g.set(a[i+2],[gq(lo,-180,180),gq(la,-85.05112878,85.05112878)])}return I(n)}
+  case 'GEODIST':need(4);{const g=get(k,'geo');if(!g||!g.has(a[2])||!g.has(a[3]))return NIL;const u={m:1,km:1000,mi:1609.34,ft:0.3048}[(a[4]||'m').toLowerCase()];if(!u)throw 'ERR unsupported unit provided. please use M, KM, FT, MI';return q(fmtN(hav(g.get(a[2]),g.get(a[3]))/u))}
+  default:throw `ERR unknown command '${a[0]}', with args beginning with: ${a.slice(1,3).map(x=>`'${x}'`).join(' ')}`}}
+const MCNOTE=[[/^H/,'No hashes in Memcached. The app gets the whole object, changes one field in code and sets it back, using gets and cas to catch a concurrent writer.'],
+[/^Z/,'No sorted sets in Memcached. The app keeps the list in one string, sorts and dedupes it in code, and writes the whole list back.'],
+[/BIT/,'No bitmaps in Memcached. As one string, the app must fetch and rewrite the whole value to change one bit; as one key per user, it needs millions of items.'],
+[/^GEO/,'No geospatial index in Memcached. Distances must be computed in the app or in a database.']];
+function mc(a){const c=a[0].toLowerCase(),k=a[1];
+  switch(c){
+  case 'set':if(a.length<3)return 'ERROR';M.set(k,a[2]);return 'STORED';
+  case 'get':{const ks=a.slice(1);if(!ks.length)return 'ERROR';return ks.filter(x=>M.has(x)).map(x=>`VALUE ${esc(x)} 0 ${M.get(x).length}\n${esc(M.get(x))}`).concat(['END']).join('\n')}
+  case 'delete':return M.delete(k)?'DELETED':'NOT_FOUND';
+  case 'incr':case 'decr':{if(!M.has(k))return 'NOT_FOUND';const v=M.get(k),d=Number(a[2]||1);if(!/^\d+$/.test(v))return 'CLIENT_ERROR cannot increment or decrement non-numeric value';const n=Math.max(0,+v+(c==='incr'?d:-d));M.set(k,String(n));return String(n)}
+  default:{const u=a[0].toUpperCase(),n=MCNOTE.find(([r])=>r.test(u));const show=n&&n[1]!==lastNote;if(n)lastNote=n[1];return `<span class="r">ERROR</span>${show?`\n<span class="y"># ${n[1]}</span>`:''}`}}}
+function run(line){line=line.trim();if(!line)return;const a=toks(line);cmds++;
+  const shown=mode==='mc'?esc(line.replace(/^\S+/,w=>w.toLowerCase())):esc(line);
+  let r;try{r=mode==='redis'?redis(a):mc(a)}catch(e){r=E(e)}
+  out(`<span class="b">${mode==='redis'?'redis&gt;':'memcached&gt;'}</span> ${shown}\n${r}`);stat()}
+function stat(){let bits=0;R.forEach(e=>{if(e.t==='bits'&&e.v.size)bits=Math.max(bits,Math.max(...e.v)+1)});
+  $('#c-kv').innerHTML=[[mode==='redis'?R.size:M.size,'Keys'],[cmds,'Commands, one round trip each'],[mode==='redis'?(bits?(Math.ceil(bits/8)/1e6).toFixed(2)+' MB':'none'):'n/a','Largest bitmap']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#c-st');st.className='st ok';st.textContent=mode==='redis'?'Redis mode':'Memcached mode'}
+const PRE={hash:['HINCRBY post:42 clicks 1','HINCRBY post:42 clicks 1','HINCRBY post:42 comments 1','HGETALL post:42'],
+zset:['ZADD post:42:commenters 1797500000 user:7','ZADD post:42:commenters 1797500100 user:9','ZADD post:42:commenters 1797500420 user:7','ZCARD post:42:commenters','ZREVRANGE post:42:commenters 0 9 WITHSCORES'],
+abuse:['ZADD user:7:actions 1797500300 comment:9901','ZADD user:7:actions 1797500380 comment:9907','ZADD user:7:actions 1797500420 comment:9913','ZREMRANGEBYSCORE user:7:actions 0 1797500360','ZCOUNT user:7:actions 1797500360 +inf','HSET user:7:flags checked 1'],
+bits:['SETBIT login:2026-12-17 81234567 1','SETBIT login:2026-12-17 42 1','GETBIT login:2026-12-17 81234567','GETBIT login:2026-12-17 43','BITCOUNT login:2026-12-17'],
+geo:['GEOADD places 13.361389 38.115556 Palermo','GEOADD places 15.087269 37.502669 Catania','GEODIST places Palermo Catania km']};
+$('#c-pre').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;lastNote='';out(`<span class="d"># job: ${esc(t.textContent)}</span>`);PRE[t.dataset.p].forEach(run);$('#c-in').value=PRE[t.dataset.p].slice(-1)[0]});
+$('#c-mode').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;$$('#c-mode .tb').forEach(x=>x.setAttribute('aria-pressed',String(x===t)));mode=t.dataset.c;out(`<span class="d"># switched to ${mode==='redis'?'Redis':'Memcached'}</span>`);stat()});
+$('#c-run').addEventListener('click',()=>run($('#c-in').value));
+$('#c-in').addEventListener('keydown',e=>{if(e.key==='Enter')run($('#c-in').value)});
+$('#c-clear').addEventListener('click',()=>{R.clear();M.clear();cmds=0;logEl.innerHTML='';out('<span class="d"># all keys flushed</span>');stat()});
+out('<span class="d"># pick a job above, or type a command</span>');PRE.hash.forEach(run);
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1160,h:520,minw:920,label:{aws:'News site on AWS with ElastiCache for Memcached and ElastiCache for Valkey',az:'News site on Azure with two Azure Managed Redis instances'},
+nodes:{felix:{x:70,y:250,k:'user',any:['Felix','reader']},
+api:{x:285,y:250,w:150,k:'svc',aws:['Web and API','ECS','Amazon ECS on AWS Fargate'],az:['Web and API','Container Apps','Azure Container Apps'],r:'Web and API',n:'Renders pages and runs the four jobs.'},
+frag:{x:560,y:80,w:210,k:'db',aws:['Fragment cache','Memcached','Amazon ElastiCache for Memcached'],az:['Fragment cache','Redis, no persistence','Azure Managed Redis (second instance, persistence off)'],r:'Plain string cache',n:'Rendered fragments; all rebuildable.'},
+rd:{x:560,y:250,w:210,k:'db',aws:['Main cache','Valkey','Amazon ElastiCache for Valkey'],az:['Main cache','Redis','Azure Managed Redis'],r:'Data structure cache',n:'Hashes, sorted sets, bitmaps, pub/sub.'},
+db:{x:560,y:430,w:210,k:'db',aws:['Articles, comments','Aurora','Amazon Aurora PostgreSQL'],az:['Articles, comments','Azure SQL','Azure SQL Database'],r:'Source of truth',n:'Comments are written here first.'},
+rep:{x:840,y:250,w:170,k:'db',aws:['Replica','other zone','ElastiCache replica in another zone'],az:['Replica','other zone','Azure Managed Redis high-availability replica'],r:'Failover',n:'Takes over if the primary fails.'},
+snap:{x:1070,y:250,w:150,k:'svc',aws:['Snapshots','S3','ElastiCache snapshots in Amazon S3'],az:['Persistence','RDB or AOF','Azure Managed Redis data persistence'],r:'Durability'},
+ws:{x:840,y:430,w:170,k:'svc',aws:['Live servers','WebSockets','WebSocket servers on Amazon ECS'],az:['Live servers','WebSockets','WebSocket servers on Azure Container Apps'],r:'Live comments',n:'Subscribe to article channels.'},
+readers:{x:1070,y:420,k:'user',any:['Readers','same article']}},
+edges:{f1:{a:'felix',b:'api',t:'GET article',ly:-14},c1:{a:'api',b:'frag',t:'get fragments',lx:-50,ly:-8},c2:{a:'api',b:'rd',t:'HINCRBY, ZADD…',ly:-14},
+c3:{a:'api',b:'db',t:'INSERT comment',lx:-54,ly:8},r1:{a:'rd',b:'rep',t:'replicate',ly:-14},s1:{a:'rep',b:'snap',t:'snapshot',ly:-14},
+p1:{a:'rd',b:'ws',t:'PUBLISH',lx:34,ly:-6},w1:{a:'ws',b:'readers',t:'push',ly:-14}},
+steps:[{e:['f1','c1','-c1'],t:'Felix opens an article',d:'The {api} builds the page from fragments in the {frag}: header, article body, related links. Each is a plain string that can be rebuilt from the database if it is evicted.',p:'HTML'},
+{e:['c2','-c2'],t:'Count the view',d:'HINCRBY article:42 views 1 on the {rd}. HGETALL returns views, clicks and comment count for the page in one round trip.',p:'HINCRBY'},
+{e:['f1','c3'],t:'Felix posts a comment',d:'The comment goes to {db} first. It is content, and the database is its home.',p:'INSERT'},
+{e:['c2'],t:'Dedupe commenters, check for abuse',d:'ZADD article:42:commenters adds Felix with the current time; another comment would only move him to the top. His actions sorted set is trimmed to the last minute and counted: 2 comments, under the limit of 20.',p:'ZADD'},
+{e:['p1','w1'],t:'Readers see it live',d:'The API publishes the comment on the article\'s channel. Every live server subscribed to it pushes the comment to its open browser connections.',p:'PUBLISH'},
+{e:['c2'],t:'Mark Felix active today',d:'SETBIT active:2026-12-17 with Felix\'s numeric user ID. BITCOUNT on that key gives the day\'s active readers for the newsroom dashboard.',p:'SETBIT'},
+{e:['r1','s1'],t:'Keep the data safe',d:{aws:'The replica in another zone receives every write and takes over if the primary fails, and snapshots are saved to S3.',az:'The replica in another zone receives every write and takes over if the primary fails, and persistence writes RDB snapshots or an AOF.'},p:'repl'},
+{e:['c1'],t:'The fragment cache fills up',d:'The fragment cache evicts the least recently used fragments. Nothing is lost: the next request rebuilds them from the database.',p:'LRU'}],
+extra:[['Counter sync','Scheduled task on ECS every minute','Container Apps job every minute','Copies counters from the cache to the database.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

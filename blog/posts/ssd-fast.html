@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why is a solid-state drive (SSD) fast?</title>
+<meta name="description" content="The SSD controller, embedded RAM and flash channels, pages and blocks, the logical-to-physical mapping, and SSD storage choices on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.dies{display:grid;gap:4px;margin:14px 0}
+.dies .row{display:grid;grid-template-columns:76px repeat(var(--d),1fr);gap:4px;align-items:center}
+.dies .lab{font:500 11px var(--fm);color:var(--muted)}
+.dies .cell{position:relative;height:26px;border:1px solid var(--rule-strong);background:#fff;overflow:hidden}
+.dies .cell i{position:absolute;left:0;top:0;bottom:0;background:var(--tint);border-right:2px solid var(--blue)}
+.dies .cell b{position:relative;font:500 11px var(--fm);padding:0 6px;line-height:24px;color:var(--ink)}
+.lba{display:grid;grid-template-columns:repeat(16,1fr);gap:4px}
+.lba .lb{font:500 12px var(--fm);height:34px;border:1px solid var(--rule-strong);cursor:pointer;color:var(--ink);padding:0;background:#fff}
+.lba .lb.un{color:var(--muted)}
+.lba .lb:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.blks{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.blk{border:1.5px solid var(--rule-strong);padding:6px;display:grid;gap:4px;background:#fff}
+.blk.open{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+.blk>span{font:500 11px/1.3 var(--fm);color:var(--muted)}
+.pg{display:block;height:30px;border:1px solid var(--rule-strong);font:500 12px/28px var(--fm);font-style:normal;text-align:center;color:var(--ink)}
+.pg.free{background:#fff}
+.pg.stale{background:repeating-linear-gradient(135deg,#f0f0f0 0 6px,#d9d9d9 6px 8px);color:var(--muted);text-decoration:line-through}
+.pg.rd{outline:3px solid var(--ink);outline-offset:-1px}
+@media (max-width:640px){.lba{grid-template-columns:repeat(8,1fr)}.blks{grid-template-columns:repeat(3,1fr)}}
+</style>
+</head>
+<body data-root="../" data-post="ssd-fast">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Storage and data</span><span>/</span><span>34</span></nav>
+<h1>Why is a solid-state drive (SSD) fast?</h1>
+<p class="lead">A hard drive has one set of heads that must move to the right track and wait for the platter to come around. An SSD has no moving parts. It has a controller that spreads reads and writes across many flash chips at once, and a table that maps every logical page to wherever its data lives right now. The original post walks through that architecture in four steps. This page animates it, explains the pages and blocks underneath, and lets you write data across channels and watch the mapping table and garbage collection at work.</p>
+<div class="meta"><span class="chip">15 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Two simulators</span><a class="chip" href="https://blog.bytebytego.com/p/why-is-a-solid-state-drive-ssd-fast">Original post · Apr 6, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="why"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The claim</p>
+<h2 id="faster" data-toc="Faster than a hard drive">Faster than a hard drive</h2>
+<p>The post opens with a quote from AVG: "A solid state drive reads up to 10 times faster and writes up to 20 times faster than a hard disk drive." Then a definition from the "Coding for SSDs" series: an SSD is a flash-memory based storage device. Bits are stored in cells made of floating-gate transistors, and there are no moving or mechanical parts.</p>
+<p>The moving parts are where a hard drive loses time. To read a random block, the arm seeks to the right track and then waits for the sector to rotate under the head. That costs milliseconds, and with a single head assembly it happens one request at a time. A flash read takes tens of microseconds, and many can run at once.</p>
+</div>
+<div>
+<table class="stack">
+<thead><tr><th>Operation</th><th>SLC</th><th>MLC</th><th>TLC</th><th>HDD</th></tr></thead>
+<tbody>
+<tr><td><b>Bits per cell</b></td><td>1</td><td>2</td><td>3</td><td>n/a</td></tr>
+<tr><td><b>Read</b></td><td>25 µs</td><td>50 µs</td><td>100 µs</td><td>2,000–7,000 µs</td></tr>
+<tr><td><b>Write</b></td><td>250 µs</td><td>900 µs</td><td>1,500 µs</td><td>2,000–7,000 µs</td></tr>
+<tr><td><b>Erase</b></td><td>1,500 µs</td><td>3,000 µs</td><td>5,000 µs</td><td>n/a</td></tr>
+<tr><td><b>Seek</b></td><td>n/a</td><td>n/a</td><td>n/a</td><td>9,000 µs</td></tr>
+<tr><td><b>Program/erase cycles</b></td><td>100k</td><td>10k</td><td>5k</td><td>n/a</td></tr>
+</tbody>
+</table>
+<p class="muted">From Table 1 of "Coding for SSDs, Part 2", the post's second source. More bits per cell means cheaper storage, but slower writes and fewer erase cycles.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="arch"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The four steps</p>
+<h2 id="inside" data-toc="Inside the drive">Inside the drive</h2>
+<ol>
+<li><b>Host interface.</b> Commands come from the user through the host interface. That interface can be Serial ATA (SATA) or PCI Express (PCIe).</li>
+<li><b>Processor.</b> The processor in the SSD controller takes the commands and passes them to the flash controller.</li>
+<li><b>Embedded RAM.</b> SSDs also have embedded RAM, generally used for caching and to store the mapping information.</li>
+<li><b>Channels.</b> The packages of NAND flash memory are organized in gangs, over multiple channels.</li>
+</ol>
+<p>The interface can be the bottleneck. "Coding for SSDs" notes that SATA 3.0 transfers up to 6 Gbit/s, which works out to about 550 MB/s in practice, and that most recent SSDs are fast enough internally to reach that limit. PCIe 3.0 with four lanes offers about 4 GB/s, which is why fast drives moved to PCIe and the NVMe protocol.</p>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Cells to blocks</p>
+<h2 id="pages" data-toc="Pages and blocks">Pages and blocks</h2>
+<p>Flash has a layout that shapes everything the controller does:</p>
+<ul>
+<li><b>Page.</b> The smallest unit that can be read or written: 2, 4, 8 or 16 KB on most drives.</li>
+<li><b>Block.</b> A group of pages, usually 128 or 256, so 256 KB to 4 MB. The Samsung 840 EVO, for example, has 256 pages of 8 KB per block.</li>
+<li><b>Plane, die, package.</b> Blocks are grouped into planes, planes into dies, and dies are stacked in the packages that sit on the channels.</li>
+</ul>
+<p>The awkward rule is that a page can only be written when it is free, and pages can't be erased one at a time, only whole blocks. So the drive never overwrites data in place. An update goes to a free page somewhere else, the mapping table is changed to point there, and the old page is marked stale. Later, garbage collection copies the still-valid pages out of a block and erases it. The second simulator shows this.</p>
+</div>
+</div></section>
+
+<section class="sec" id="lab1"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="parallel" data-toc="Parallel write lab">Parallel write lab</h2>
+<p class="lead">The post: "When we need to write more than one page, the SSD controller can write them in parallel, whereas the HDD has a single head." Spread a write across channels and flash dies and see how the time changes. Each channel moves one page at a time over its bus; each die then programs its page on its own, so the dies on a channel overlap.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Write <span id="p-what"></span></span><span id="p-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="cols3">
+<div><label class="rng" for="p-ch">Channels <b id="p-chv"></b><input type="range" id="p-ch" min="1" max="16" value="4"></label></div>
+<div><label class="rng" for="p-die">Dies per channel <b id="p-diev"></b><input type="range" id="p-die" min="1" max="8" value="2"></label></div>
+<div><label class="rng" for="p-size">Data to write <b id="p-sizev"></b><input type="range" id="p-size" min="4" max="12" value="8"></label></div>
+</div>
+<div class="ctl" role="group" aria-label="Flash type"><button type="button" class="tb" data-nand="250">SLC</button><button type="button" class="tb" data-nand="900" aria-pressed="true">MLC</button><button type="button" class="tb" data-nand="1500">TLC</button>
+<span class="muted" style="margin:0 6px 0 14px">Interface</span><button type="button" class="tb" data-if="550" aria-pressed="true">SATA 3.0</button><button type="button" class="tb" data-if="4000">PCIe 3.0 x4</button>
+<button type="button" class="tb pri" id="p-play">Play the write</button></div>
+<div id="p-grid" class="dies"></div>
+<div class="bars" id="p-bars"></div>
+<div class="kv" id="p-kv"></div>
+<p class="muted" id="p-note"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab2"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="mapping" data-toc="Mapping lab">Logical to physical mapping</h2>
+<p class="lead">The post's second diagram: "Every time a host page is written, the SSD controller finds a physical page to write the data and this mapping is recorded." This toy drive has 16 logical pages and 6 blocks of 4 physical pages, so a third of its flash is spare. Write, overwrite and delete, then click a logical page to read it through the mapping table.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Flash translation layer</span><span id="m-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl"><button type="button" class="tb pri" id="m-fill">Write all 16</button><button type="button" class="tb" id="m-one">Overwrite 1 random</button><button type="button" class="tb" id="m-many">Overwrite 20 random</button><button type="button" class="tb" id="m-hot">Overwrite pages 0–3</button><button type="button" class="tb" id="m-trim">Delete pages 8–11 (TRIM)</button><button type="button" class="tb" id="m-reset">Reset</button></div>
+<p class="muted" style="margin:10px 0 4px">Logical pages (what the operating system sees). Click one to read it.</p>
+<div id="m-lba" class="lba"></div>
+<p class="muted" style="margin:14px 0 4px">Physical NAND pages. Colored: valid. Gray with a slash: stale. White: free.</p>
+<div id="m-blk" class="blks"></div>
+<div class="kv" id="m-kv"></div>
+<div class="log" id="m-log" aria-live="polite"></div>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">In the cloud you rarely touch an SSD directly, but you choose between two kinds. A network-attached volume is backed by SSDs in the provider's storage fleet and survives the server. A local NVMe drive sits inside the host, with no network hop, and is wiped when the VM moves. Lucia runs PostgreSQL for an online shop and uses both.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Durable data on the volume.</b> Data files and the write-ahead log live on the network-attached volume, which the provider replicates and which can be snapshotted. Commit latency depends on that volume, so it gets the low-latency tier.</li>
+<li><b>Disposable data on local NVMe.</b> Sort spills and temporary tables can be rebuilt, so they go on the local SSD, which has the lowest latency and doesn't use the volume's provisioned IOPS.</li>
+<li><b>Queue depth is parallelism.</b> A single synchronous reader issues one I/O at a time and sees latency. Parallel workers keep many requests in flight, and that is what lets the channels and dies inside the SSDs work at once.</li>
+<li><b>TRIM.</b> On the local NVMe file system, a periodic <code>fstrim</code> tells the drive which pages are free, the same effect as the delete button in the mapping lab.</li>
+</ul>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">What to say when storage comes up.</p></div>
+<ol class="steps">
+<li><p>No seek or rotation: flash reads in tens of microseconds, disks in milliseconds.</p></li>
+<li><p>Host interface, controller processor, embedded RAM, flash controller, channels.</p></li>
+<li><p>Parallelism across channels and dies is where the bandwidth comes from.</p></li>
+<li><p>Read and write by page, erase by block; no overwrite in place.</p></li>
+<li><p>The mapping table, stale pages, garbage collection and write amplification.</p></li>
+<li><p>SATA caps near 550 MB/s; PCIe and NVMe remove that ceiling.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Why is a random read so much slower on a hard drive than on an SSD?</summary><div><p>The disk has to move its head to the right track (around 9 ms) and wait for the sector to rotate under it. Flash has no moving parts; a page read takes 25 to 100 µs depending on the cell type.</p></div></details>
+<details class="qa"><summary>What is the embedded RAM in an SSD used for?</summary><div><p>Caching, and holding the mapping from logical pages to physical pages so the controller can find any page without first reading flash.</p></div></details>
+<details class="qa"><summary>An application rewrites the same 4 KB page over and over. Does the SSD rewrite the same physical page?</summary><div><p>No. Each write goes to a free page, the mapping is updated, and the previous copy is marked stale. Garbage collection reclaims stale pages later by erasing whole blocks.</p></div></details>
+<details class="qa"><summary>What is write amplification?</summary><div><p>The ratio of bytes written to flash to bytes the host asked to write. Garbage collection adds writes when it copies valid pages out of a block before erasing it.</p></div></details>
+<details class="qa"><summary>Why does TRIM help?</summary><div><p>Without it, the drive doesn't know that pages of a deleted file are free and keeps copying them during garbage collection. TRIM marks them stale, so there is less to copy.</p></div></details>
+<details class="qa"><summary>A new SSD on a SATA 3.0 port tops out at about 550 MB/s. What is the limit?</summary><div><p>The interface. SATA 3.0's 6 Gbit/s works out to roughly 550 MB/s in practice; the flash behind it could go faster over PCIe.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/why-is-a-solid-state-drive-ssd-fast">“Why is a solid-state drive (SSD) fast”</a> (Apr 6, 2022) by Alex Xu, ByteByteGo newsletter, also included in <a href="https://blog.bytebytego.com/p/large-scale-deduplication-system">Episode 2</a> (Apr 9, 2022). Latency figures, page and block sizes and interface speeds are from <a href="https://codecapsule.com/2014/02/12/coding-for-ssds-part-2-architecture-of-an-ssd-and-benchmarking/">“Coding for SSDs, Part 2”</a> on codecapsule.com, one of the post’s sources. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: SSD architecture, steps 1 to 4 */
+Flow($('#f-main'),{w:1000,h:520,minw:800,label:'SSD architecture: host interface, controller with processor and buffer manager, RAM buffer, flash controller and four flash packages on two channels',
+regions:[{x:315,y:140,w:350,h:250,t:'SSD controller'}],
+nodes:{host:{x:70,y:265,k:'app',w:100,t:'Host',s:'OS'},
+hil:{x:215,y:265,w:120,h:150,t:'Host\ninterface',s:'SATA or PCIe'},
+proc:{x:420,y:210,w:150,t:'Processor'},
+buf:{x:420,y:330,w:150,t:'Buffer manager'},
+ram:{x:420,y:70,k:'db',w:150,t:'RAM buffer',s:'cache · mapping'},
+fc:{x:595,y:270,w:110,h:160,t:'Flash\ncontroller'},
+p0:{x:790,y:90,k:'dark',w:120,t:'Package 0'},p1:{x:930,y:90,k:'dark',w:120,t:'Package 1'},
+p2:{x:790,y:450,k:'dark',w:120,t:'Package 2'},p3:{x:930,y:450,k:'dark',w:120,t:'Package 3'}},
+edges:{h1:{a:'host',b:'hil',both:true},
+h2:{a:'hil',b:'proc',ap:[278,210],t:'1',ly:-10},
+h3:{a:'hil',b:'buf',ap:[278,330]},
+pr:{a:'proc',b:'fc',ap:[498,210],bp:[537,210],t:'2',ly:-10},
+bf:{a:'buf',b:'fc',ap:[498,330],bp:[537,330]},
+pb:{a:'proc',b:'buf',both:true},
+rm:{a:'proc',b:'ram',both:true,t:'3',lx:14},
+c0:{a:'fc',b:'p0',ap:[653,230],via:[[790,230]],bp:[790,119],t:'channel 0',lx:-62,ly:-9},
+c1:{a:'fc',b:'p1',ap:[653,230],via:[[930,230]],bp:[930,119],t:'4',lx:-70,ly:-9},
+c2:{a:'fc',b:'p2',ap:[653,310],via:[[790,310]],bp:[790,421],t:'channel 1',lx:-62,ly:16},
+c3:{a:'fc',b:'p3',ap:[653,310],via:[[930,310]],bp:[930,421]}},
+notes:[{x:860,y:500,t:'inside a package: dies → planes → blocks → pages',c:'m'}],
+steps:[{e:['h1','h2'],t:'1. Commands through the host interface',d:'Commands come from the operating system through the host interface, over Serial ATA or PCI Express.',p:'write'},
+{e:['pr'],t:'2. Processor to flash controller',d:'The processor in the SSD controller takes each command and passes it to the flash controller.',p:'cmd'},
+{e:['rm','-rm'],t:'3. Embedded RAM',d:'RAM in the drive caches data and holds the mapping from logical to physical pages. The processor picks a free physical page for each logical page being written and records the choice.',p:'map'},
+{e:['h3','bf'],t:'Data through the buffer',d:'The data itself is staged by the buffer manager on its way to the flash controller.',p:'4 pages'},
+{e:['c0','c1','c2','c3'],t:'4. Channels and packages, in parallel',d:'Packages of NAND flash are organized in gangs over several channels. Four pages go to four packages at the same time instead of one after another.',p:'page'},
+{e:['h1','h2','rm','pr','c2','-c2','-bf','-h3','-h1'],n:['p2'],t:'A read',d:'To read, the controller looks the logical page up in the mapping table, reads that physical page from its package, and returns it. Nothing has to seek or rotate.',p:'read'}],
+cap:'Redrawn from the post\'s first diagram. The circled numbers in the original match steps 1 to 4 here.'});
+
+/* parallel write lab */
+{
+const PG=16,CHB=400,tX=PG*1024/(CHB*1e6)*1e6;
+let tP=900,IF=550,anim=0,last=null;
+const fmtT=us=>us>=1e6?(us/1e6).toFixed(2)+' s':us>=1000?(us/1000).toFixed(us>=1e4?0:1)+' ms':Math.round(us)+' µs';
+const fmtS=kb=>kb>=1024?(kb/1024)+' MB':kb+' KB';
+function sched(C,D,N){const bus=new Array(C).fill(0),die=Array.from({length:C},()=>new Array(D).fill(0)),done=[];
+  for(let i=0;i<N;i++){const c=i%C,d=Math.floor(i/C)%D,s=Math.max(bus[c],die[c][d]);bus[c]=s+tX;die[c][d]=s+tX+tP;done.push([c,d,die[c][d]])}
+  return{done,T:Math.max(...done.map(x=>x[2]))}}
+function grid(at){const {C,D,N,done}=last,per=Math.ceil(N/(C*D)),cnt=Array.from({length:C},()=>new Array(D).fill(0));
+  done.forEach(([c,d,t])=>{if(t<=at)cnt[c][d]++});
+  $('#p-grid').style.setProperty('--d',D);
+  $('#p-grid').innerHTML=cnt.map((r,c)=>`<div class="row"><span class="lab">channel ${c}</span>${r.map(n=>`<span class="cell"><i style="width:${n/per*100}%"></i><b>${n}</b></span>`).join('')}</div>`).join('')}
+function run(){
+  const C=+$('#p-ch').value,D=+$('#p-die').value,N=2**+$('#p-size').value,kb=N*PG;
+  $('#p-chv').textContent=C;$('#p-diev').textContent=D;$('#p-sizev').textContent=`${fmtS(kb)} · ${N.toLocaleString('en-US')} pages`;$('#p-what').textContent=fmtS(kb);
+  const s=sched(C,D,N),tIF=kb*1024/(IF*1e6)*1e6,T=Math.max(s.T,tIF),one=sched(1,1,N).T,hdd=N*9000;
+  last={C,D,N,done:s.done,T};cancelAnimationFrame(anim);grid(Infinity);
+  const mbs=kb/1024/(T/1e6),busM=C*CHB,dieM=C*D*PG/1024/((tX+tP)/1e6),lim=Math.min(busM,dieM,IF);
+  const why=lim===IF?'the host interface':lim===busM?'the channel buses':'flash programming on the dies';
+  const V=[['This layout',T],['1 channel, 1 die',Math.max(one,tIF)],['Hard drive, random',hdd]],lg=v=>Math.log10(v),lo=lg(100),hi=lg(Math.max(...V.map(v=>v[1])))+.2;
+  $('#p-bars').innerHTML=V.map((v,i)=>`<div class="row"><span>${v[0]}</span><span class="tr"><span class="fill ${i===0?'g':i===2?'r':''}" style="width:${Math.max(2,(lg(v[1])-lo)/(hi-lo)*100)}%"></span></span><span class="v">${fmtT(v[1])}</span></div>`).join('')+'<p class="muted" style="margin:4px 0 0">Log scale. The hard drive bar counts only its 9 ms seek per page.</p>';
+  $('#p-kv').innerHTML=[[fmtT(T),'Time to write'],[Math.round(mbs).toLocaleString('en-US')+' MB/s','Throughput'],[C*D,'Dies working'],[Math.round(hdd/T).toLocaleString('en-US')+'×','Faster than random HDD writes']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#p-st');st.className='st ok';st.textContent=`limit: ${why}`;
+  $('#p-note').textContent=`Each page crosses a channel in ${tX.toFixed(0)} µs (a 400 MB/s bus, assumed) and takes ${tP} µs to program. With ${C} channel${C>1?'s':''} and ${D} die${D>1?'s':''} on each, flash can absorb about ${Math.round(dieM).toLocaleString('en-US')} MB/s, the buses ${busM.toLocaleString('en-US')} MB/s and the interface ${IF.toLocaleString('en-US')} MB/s, so ${why} set${lim===busM?'':'s'} the pace.`+(N<C*D?' This write is smaller than one page per die, so some dies sit idle.':'')+' Real drives also write to several planes at once and use a fast SLC cache, which push these numbers higher.'}
+function play(){const {T}=last,t0=performance.now(),dur=2200;cancelAnimationFrame(anim);
+  const f=now=>{const k=Math.min(1,(now-t0)/dur);grid(k*T);$('#p-st').textContent=`${fmtT(k*T)} of ${fmtT(T)}`;if(k<1)anim=requestAnimationFrame(f);else run()};anim=requestAnimationFrame(f)}
+['#p-ch','#p-die','#p-size'].forEach(s=>$(s).addEventListener('input',run));
+$$('[data-nand]').forEach(b=>b.addEventListener('click',()=>{tP=+b.dataset.nand;$$('[data-nand]').forEach(x=>x.setAttribute('aria-pressed',x===b));run()}));
+$$('[data-if]').forEach(b=>b.addEventListener('click',()=>{IF=+b.dataset.if;$$('[data-if]').forEach(x=>x.setAttribute('aria-pressed',x===b));run()}));
+$('#p-play').addEventListener('click',play);run();
+}
+
+/* mapping lab: a toy flash translation layer */
+{
+const NB=6,PP=4,NL=16;
+let blk,map,open,host,nand,erases,seed;
+const col=l=>`hsl(${Math.round(l*360/NL)},70%,78%)`;
+const rnd=()=>{seed=(seed*48271)%2147483647;return seed/2147483647};
+const log=(t,c)=>{const el=$('#m-log');el.insertAdjacentHTML('afterbegin',`<div class="${c||''}">${t}</div>`);while(el.children.length>40)el.lastChild.remove()};
+function reset(){blk=Array.from({length:NB},()=>Array.from({length:PP},()=>({s:'free',l:-1})));map=new Array(NL).fill(null);open=null;host=0;nand=0;erases=new Array(NB).fill(0);seed=7;$('#m-log').innerHTML='';log('Empty drive: every page free, nothing mapped.','d');draw()}
+const freeBlocks=()=>blk.filter((b,i)=>i!==open?.b&&b.every(p=>p.s==='free')).length;
+function takeFree(){const i=blk.findIndex((b,i)=>i!==open?.b&&b.every(p=>p.s==='free'));open={b:i,n:0}}
+function gc(){let v=-1,best=-1;blk.forEach((b,i)=>{if(i===open.b)return;const st=b.filter(p=>p.s==='stale').length;if(st>best){best=st;v=i}});
+  const valid=blk[v].filter(p=>p.s==='valid');
+  log(`No spare block left. Garbage collection picks block ${v} (${best} stale, ${valid.length} valid), copies ${valid.length} valid page${valid.length===1?'':'s'} to block ${open.b} and erases block ${v}.`,'y');
+  valid.forEach(p=>{const l=p.l,q=blk[open.b][open.n];q.s='valid';q.l=l;map[l]=[open.b,open.n];open.n++;nand++});
+  blk[v].forEach(p=>{p.s='free';p.l=-1});erases[v]++}
+function alloc(){if(!open||open.n===PP){takeFree();if(freeBlocks()===0)gc()}const r=[open.b,open.n];open.n++;return r}
+function write(l,quiet){host++;const old=map[l];if(old){const p=blk[old[0]][old[1]];p.s='stale'}
+  const [b,n]=alloc();const p=blk[b][n];p.s='valid';p.l=l;map[l]=[b,n];nand++;
+  if(!quiet)log(`Write page ${l} → block ${b}, page ${n}.`+(old?` The old copy in block ${old[0]}, page ${old[1]} is now stale.`:''),'b')}
+function trim(ls){let k=0;ls.forEach(l=>{const m=map[l];if(m){blk[m[0]][m[1]].s='stale';map[l]=null;k++}});log(k?`TRIM: the file system says pages ${ls[0]}–${ls[ls.length-1]} are deleted. ${k} physical page${k===1?' is':'s are'} marked stale; garbage collection won't copy them.`:'TRIM: those pages hold no data, nothing to do.','g')}
+function draw(rd){
+  $('#m-lba').innerHTML=map.map((m,l)=>`<button type="button" class="lb${m?'':' un'}" data-l="${l}" style="${m?`background:${col(l)}`:''}" aria-label="Read logical page ${l}">${l}</button>`).join('');
+  $('#m-blk').innerHTML=blk.map((b,i)=>`<div class="blk${open&&open.b===i?' open':''}"><span>block ${i}<br>erased ${erases[i]}×</span>${b.map((p,j)=>`<i class="pg ${p.s}${rd&&rd[0]===i&&rd[1]===j?' rd':''}" style="${p.s==='valid'?`background:${col(p.l)}`:''}">${p.l<0?'':p.l}</i>`).join('')}</div>`).join('');
+  const wa=host?nand/host:1,free=blk.flat().filter(p=>p.s==='free').length;
+  $('#m-kv').innerHTML=[[host,'Host page writes'],[nand,'Flash page writes'],[wa.toFixed(2),'Write amplification'],[`${Math.min(...erases)}–${Math.max(...erases)}`,'Erases per block'],[free,'Free pages']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  const st=$('#m-st');st.className='st '+(wa>1.5?'bad':wa>1?'wait':'ok');st.textContent=`write amplification ${wa.toFixed(2)}`;
+  $$('#m-lba .lb').forEach(b=>b.addEventListener('click',()=>{const l=+b.dataset.l,m=map[l];
+    if(m){log(`Read page ${l}: the mapping table in RAM says block ${m[0]}, page ${m[1]}. One flash read, no search.`,'g');draw(m)}
+    else{log(`Read page ${l}: not mapped, so there is no flash page to read.`,'d');draw()}}))}
+$('#m-fill').addEventListener('click',()=>{for(let l=0;l<NL;l++)write(l,true);log('Wrote pages 0–15 in order. They fill blocks one page at a time.','b');draw()});
+$('#m-one').addEventListener('click',()=>{write(Math.floor(rnd()*NL));draw()});
+$('#m-many').addEventListener('click',()=>{const h0=host,n0=nand;for(let i=0;i<20;i++)write(Math.floor(rnd()*NL),true);log(`20 random overwrites: ${host-h0} host writes became ${nand-n0} flash writes.`,'b');draw()});
+$('#m-hot').addEventListener('click',()=>{const h0=host,n0=nand;[0,1,2,3].forEach(l=>write(l,true));log(`Overwrote pages 0–3 together: ${host-h0} host writes, ${nand-n0} flash writes. Data that changes together tends to go stale together.`,'b');draw()});
+$('#m-trim').addEventListener('click',()=>{trim([8,9,10,11]);draw()});
+$('#m-reset').addEventListener('click',reset);reset();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:460,minw:880,label:{aws:'PostgreSQL on EC2 with an EBS io2 volume for data and instance store NVMe for temporary files',az:'PostgreSQL on an Azure VM with a Premium SSD v2 disk for data and local NVMe for temporary files'},
+nodes:{app:{x:90,y:110,w:150,k:'svc',any:['Shop API','app servers','the shop\'s API servers']},
+lucia:{x:90,y:320,k:'user',any:['Lucia','analyst']},
+vm:{x:370,y:220,w:180,k:'svc',aws:['EC2 instance','PostgreSQL','the Amazon EC2 instance running PostgreSQL'],az:['Azure VM','PostgreSQL','the Azure virtual machine running PostgreSQL'],r:'Database server'},
+vol:{x:680,y:110,w:180,k:'db',aws:['EBS io2','data and WAL','an Amazon EBS io2 Block Express volume'],az:['Premium SSD v2','data and WAL','an Azure Premium SSD v2 disk'],r:'Durable SSD volume',n:'Network-attached, replicated within the zone, survives the server.'},
+nvme:{x:680,y:340,w:180,k:'db',aws:['Instance store','local NVMe','the instance store NVMe SSD'],az:['Local NVMe','temp disk','the VM\'s local NVMe disk'],r:'Local SSD',n:'Inside the host. Lowest latency; erased when the VM moves.'},
+snap:{x:960,y:110,w:170,k:'db',aws:['Snapshots','stored in S3','EBS snapshots, stored in Amazon S3'],az:['Snapshots','incremental','incremental disk snapshots'],r:'Backups'},
+mon:{x:960,y:340,w:170,k:'svc',aws:['CloudWatch','volume metrics','Amazon CloudWatch'],az:['Azure Monitor','disk metrics','Azure Monitor'],r:'Monitoring'}},
+edges:{o1:{a:'app',b:'vm',t:'INSERT order',lx:-20,ly:-12},r1:{a:'lucia',b:'vm',t:'monthly report',lx:-10,ly:16},
+w1:{a:'vm',b:'vol',t:'WAL fsync, reads',lx:-14,ly:-12},t1:{a:'vm',b:'nvme',t:'sort spill',lx:-10,ly:16},
+s1:{a:'vol',b:'snap',t:'nightly',ly:-12},m1:{a:'vol',b:'mon',t:'queue depth, IOPS',lx:52,ly:-4}},
+steps:[{e:['o1','w1','-w1','-o1'],t:'Commit an order',d:'A customer places an order. PostgreSQL writes the WAL record and waits for the fsync on {vol} before confirming. The provider keeps copies of the volume within the zone, so a failed drive under it loses nothing.',p:'COMMIT'},
+{e:['r1','t1','-t1','-r1'],t:'A report that spills',d:'Lucia runs the monthly sales report. Its sort doesn\'t fit in memory, so PostgreSQL writes temporary files. temp_tablespaces points at {nvme}, so the spill goes to an SSD in the same host and doesn\'t compete with commits for the volume\'s IOPS.',p:'sort'},
+{e:['r1','w1','-w1'],t:'Many reads in flight',d:'The report uses parallel workers that read different parts of the table, so dozens of requests are queued at once. That lets the SSDs underneath use many channels and dies together. The volume\'s provisioned IOPS and throughput set the ceiling.',p:'I/O'},
+{e:['m1'],t:'Watch the queue',d:{aws:'{mon} graphs VolumeQueueLength and the read and write operation counts. If the queue stays long while operations sit at the provisioned figure, the volume is the limit, not PostgreSQL.',az:'{mon} shows Data Disk IOPS Consumed Percentage and Data Disk Queue Depth. A disk held at 100% of its provisioned IOPS is the limit, not PostgreSQL.'},p:'metrics'},
+{e:['s1'],t:'Nightly snapshot',d:{aws:'Each night an EBS snapshot saves only the blocks that changed since the previous one, into {snap}.',az:'Each night an incremental snapshot saves only the changes since the previous one.'},p:'changed'},
+{e:['t1'],n:['nvme'],t:'The server moves',d:'Lucia stops the server for maintenance and it starts on a different host. {nvme} comes back empty, while {vol} reattaches with all its data. Only temporary files lived on the local SSD, so nothing is lost.',p:'empty'}],
+extra:[['Durable SSD tiers','gp3 (3,000 IOPS baseline) or io2 Block Express','Premium SSD, Premium SSD v2 (3,000 IOPS baseline) or Ultra Disk','All SSD-backed; they differ in latency and how IOPS are provisioned.'],
+['Free pages for the drive','fstrim on the instance store file system','fstrim on the local NVMe file system','TRIM, as in the mapping lab.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

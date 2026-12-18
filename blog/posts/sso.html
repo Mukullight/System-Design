@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What is SSO (single sign-on)?</title>
+<meta name="description" content="The post's fourteen SSO steps animated, a session lab with global and local sessions, logout and expiry, who manages what in IaaS, PaaS and SaaS, and SSO for three internal apps on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+.ssog{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:12px 0 0}
+.ssog>div{border:1.5px solid var(--rule-strong);background:#fff;padding:10px 12px;transition:background .25s,border-color .25s}
+.ssog b{display:block;font:600 15px var(--fb)}
+.ssog span{display:block;font:500 12px var(--fm);color:var(--muted);margin-top:2px}
+.ssog>div.on{background:#E3FFE5;border-color:var(--green-deep)}
+.ssog>div.srv{background:var(--tint);border-color:var(--blue)}
+.ssog>div.srv.on{background:#E3FFE5;border-color:var(--green-deep)}
+pre.code.wrap{white-space:pre-wrap;font-size:12.5px;min-height:1.6em}
+table.mgr{width:100%;border-collapse:collapse;font-size:14px}
+table.mgr th,table.mgr td{padding:6px 8px;border:1px solid #fff;text-align:center}
+table.mgr th{font:500 11px var(--fm);text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+table.mgr td:first-child{text-align:left;background:transparent}
+table.mgr td.you{background:#CFF5E6;color:#0b5b3a}
+table.mgr td.pro{background:#DADDFF;color:var(--blue-deep)}
+table.mgr td.sel,table.mgr th.sel{outline:2px solid var(--ink);outline-offset:-2px;font-weight:700}
+</style>
+</head>
+<body data-root="../" data-post="sso">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Security</span><span>/</span><span>68</span></nav>
+<h1>What is SSO (single sign-on)?</h1>
+<p class="lead">Being signed out of every site at once means digging up forgotten passwords and answering questions about childhood pets. Single sign-on (SSO) is an authentication scheme that lets one login cover many systems. Episode 7 walks through it in fourteen steps, with Gmail and YouTube sharing one authentication server. This page animates those steps, lets you move between apps, log out and let sessions expire in an SSO lab, and builds SSO for three internal apps on AWS and Azure. The issue's items on IaaS, PaaS and SaaS, the future of payments, and programming languages are summarized at the end.</p>
+<div class="meta"><span class="chip">16 min read</span><span class="chip">Animated walkthrough</span><span class="chip">SSO session lab</span><a class="chip" href="https://blog.bytebytego.com/p/what-is-sso-episode-7">Original post · May 14, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="steps"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The first app</p>
+<h2 id="first" data-toc="Logging in once">Logging in once</h2>
+<ol>
+<li><b>Step 1.</b> A user visits Gmail. Gmail finds the user isn't logged in and redirects them to the SSO authentication server, which finds the same. The user is sent to the SSO login page and enters their credentials.</li>
+<li><b>Steps 2 and 3.</b> The SSO authentication server validates the credentials, creates a global session for the user, and creates a token.</li>
+<li><b>Steps 4 to 7.</b> Gmail validates the token with the SSO server. The server registers the Gmail system and returns "valid". Gmail returns the protected resource.</li>
+</ol>
+</div>
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>The second app</p>
+<h2 id="second" data-toc="No second password">No second password</h2>
+<ol start="4">
+<li><b>Step 8.</b> From Gmail, the user goes to another Google site, YouTube.</li>
+<li><b>Steps 9 and 10.</b> YouTube finds the user isn't logged in and asks for authentication. The SSO server finds the user already logged in and returns the token.</li>
+<li><b>Steps 11 to 14.</b> YouTube validates the token with the SSO server, which registers YouTube and returns "valid". YouTube returns the protected resource.</li>
+</ol>
+<p>Two kinds of session are at work. The <b>global session</b> lives at the SSO server and is what makes step 10 possible. Each app then keeps its own <b>local session</b>, so it doesn't ask the server on every page. Registering each system gives the server a list of where the user is signed in, which is what a single logout needs.</p>
+</div>
+</div></section>
+
+<section class="sec soft" id="lab"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="ssolab" data-toc="SSO session lab">SSO session lab</h2>
+<p class="lead">Open apps in any order, log out of one or all, or let the global session expire, and watch which steps run and when a password is needed. Step numbers in the log keep counting, like the post's.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">One SSO server, three apps</span><span id="o-st" class="st wait"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Visit"><span class="muted">Visit</span><button type="button" class="tb pri" data-go="Gmail">Gmail</button><button type="button" class="tb pri" data-go="YouTube">YouTube</button><button type="button" class="tb pri" data-go="Drive">Drive</button></div>
+<div class="ctl" role="group" aria-label="Log out"><span class="muted">Log out of</span><button type="button" class="tb" data-out="Gmail">Gmail only</button><button type="button" class="tb" data-out="*">everything</button><span class="gap"></span><button type="button" class="tb" id="o-exp">8 hours pass</button><button type="button" class="tb" id="o-reset">Reset</button></div>
+<label class="chk"><input type="checkbox" id="o-slo" checked> Apps accept logout notices from the SSO server</label>
+<div class="ssog" id="o-grid"></div>
+<div class="kv" id="o-kv"></div>
+<pre class="code wrap" id="o-log"></pre>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Ilse's team runs three internal apps for a design studio: a wiki, expenses and an HR portal. Everyone should sign in once a day, and leaving the company should cut access to all three at once. Neither app's code handles passwords.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>The platform does the protocol.</b> The load balancer or the app platform handles the redirect, the code exchange and token checks, so each app receives the user's identity in a header and only has to decide what that user may do.</li>
+<li><b>Local sessions outlive logout.</b> Ending the global session doesn't reach into each app's cookie. Keep app session lifetimes short, or have the apps sign out too.</li>
+<li><b>One place to switch someone off.</b> Disabling the account at the identity provider stops every new sign-in everywhere, which is a large part of why companies adopt SSO.</li>
+</ul>
+</div></section>
+
+<section class="sec soft" id="also"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Also in this issue</p>
+<h2 id="cloudmodels" data-toc="IaaS, PaaS and SaaS">IaaS, PaaS and SaaS: who manages what</h2>
+<div class="cols">
+<div class="prose">
+<p>A non-cloud application is <b>on-premises</b>: we own and manage all the hardware and software. Cloud vendors offer three models.</p>
+<ul>
+<li><b>IaaS</b> gives access to the vendor's infrastructure: servers, storage and networking. We install and manage the supporting software for our application on it.</li>
+<li><b>PaaS</b> goes further, with middleware, frameworks and tools to build on. We focus on the application and its data.</li>
+<li><b>SaaS</b> runs the whole application in the cloud, for a monthly or annual fee.</li>
+</ul>
+<p>Pick a model to see the split.</p>
+<div class="ctl" role="group" aria-label="Model"><button type="button" class="tb" data-cm="0" aria-pressed="false">On-premises</button><button type="button" class="tb" data-cm="1" aria-pressed="true">IaaS</button><button type="button" class="tb" data-cm="2" aria-pressed="false">PaaS</button><button type="button" class="tb" data-cm="3" aria-pressed="false">SaaS</button></div>
+<p id="cm-ex" class="muted"></p>
+</div>
+<div><table class="mgr" id="cm-tab"></table></div>
+</div>
+<div class="cols">
+<div class="prose">
+<h3>The future of online payments</h3>
+<p>The author doesn't know the answer but names blockchain as one candidate, and recommends <i>Mastering Bitcoin</i> by Andreas M. Antonopoulos for its clear explanation of Bitcoin. Three takeaways: a Bitcoin wallet's balance is calculated on the fly, while a traditional wallet stores it in a database; the blockchain is both the source of truth and the journal, much like a wallet built with event sourcing; and Bitcoin, like Ethereum, has a small virtual machine whose bytecode handles tasks such as validation. For how a traditional payment system is built, see <a href="payment-system.html">the payment system walkthrough</a>.</p>
+</div>
+<div class="prose">
+<h3>The 38 most used programming languages</h3>
+<p>The issue's third item is a chart of the 38 most commonly used programming languages from the Stack Overflow developer survey, placed by the year each first appeared. Some have stood the test of time, some have faded, and some are rising fast. It asks which language readers learned first.</p>
+<p class="muted">The issue closes with links to the author's books, which are promotional and left out here.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "how does SSO work?"</p></div>
+<ol class="steps">
+<li><p>Apps redirect unauthenticated users to one identity provider.</p></li>
+<li><p>The provider keeps a global session; apps keep local sessions.</p></li>
+<li><p>A second app gets a token without a password prompt.</p></li>
+<li><p>Apps validate tokens; registration enables single logout.</p></li>
+<li><p>Standards: SAML, OpenID Connect on top of OAuth 2.0.</p></li>
+<li><p>SSO is authentication; each app still authorizes.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>Where does the user type the password in the post's flow?</summary><div><p>On the SSO login page, served by the SSO authentication server, not on Gmail or YouTube.</p></div></details>
+<details class="qa"><summary>Why doesn't YouTube ask for a password in step 10?</summary><div><p>The SSO server already has a global session for the user, so it returns a token straight away.</p></div></details>
+<details class="qa"><summary>What is the difference between the global session and a local session?</summary><div><p>The global session lives at the SSO server and spans all apps. A local session belongs to one app, so it doesn't need to ask the server on every request.</p></div></details>
+<details class="qa"><summary>A user logs out of everything, but one app still shows them signed in. Why?</summary><div><p>That app's local session wasn't ended. Single logout needs the server to notify each registered app, and the app to act on it.</p></div></details>
+<details class="qa"><summary>In PaaS, who manages the runtime and the operating system?</summary><div><p>The provider. The customer manages the application and its data.</p></div></details>
+<details class="qa"><summary>Does SSO decide what a user may do in each app?</summary><div><p>No. It establishes who the user is. Each app still checks permissions, often from group claims in the token.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/what-is-sso-episode-7">“What is SSO (Episode 7)”</a> (May 14, 2022) by Alex Xu, ByteByteGo newsletter, including its items on the future of online payments, the most used programming languages, and IaaS, PaaS and SaaS. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+
+/* hero: the post's fourteen steps */
+{
+const gx=545,sx=755,h=(a,b,y,t,rev)=>rev?{a:b,b:a,ap:[sx,y],bp:[gx,y],t,ly:-7}:{a,b,ap:[gx,y],bp:[sx,y],t,ly:-7};
+Flow($('#f-main'),{w:1000,h:610,minw:860,label:'A user, Gmail with the SSO login page, YouTube, and the SSO authentication server, with numbered steps',
+regions:[{x:345,y:40,w:200,h:240,t:'Gmail · domain 1'},{x:345,y:330,w:200,h:240,t:'YouTube · domain 2'}],
+nodes:{usr:{x:110,y:300,k:'user',t:'User'},login:{x:445,y:115,w:160,h:46,t:'SSO login page'},gm:{x:445,y:220,w:160,t:'Gmail'},yt:{x:445,y:470,w:160,t:'YouTube'},
+sso:{x:860,y:305,w:180,h:520,k:'dark',t:'SSO authentication\nserver'}},
+edges:{u1:{a:'usr',b:'login',t:'1',lx:-8,ly:-10},
+g2:h('gm','sso',80,'2 · request authentication'),g3:h('gm','sso',130,'3 · token, global session',1),g4:h('gm','sso',190,'4 · authenticate with token'),g6:h('gm','sso',250,'6 · token validated',1),
+g7:{a:'gm',b:'usr',t:'7',lx:6,ly:12},u8:{a:'usr',b:'yt',t:'8',lx:-8,ly:-6},
+y9:h('yt','sso',370,'9 · request authentication'),y10:h('yt','sso',420,'10 · already logged in',1),y11:h('yt','sso',480,'11 · authenticate with token'),y13:h('yt','sso',540,'13 · token validated',1),
+y14:{a:'yt',b:'usr',t:'14',lx:8,ly:12}},
+steps:[{e:['u1'],t:'Step 1 · Not logged in anywhere',d:'The user visits Gmail. Gmail sees no login and redirects to the SSO authentication server, which sees none either, so the user lands on the SSO login page and enters their credentials.',p:'password'},
+{e:['g2','g3'],t:'Steps 2 and 3 · Global session and token',d:'The SSO server validates the credentials, creates a global session for the user and creates a token.',p:'token'},
+{e:['g4'],n:['sso'],t:'Steps 4 and 5 · Validate and register',d:'Gmail asks the SSO server whether the token is good. The server registers Gmail as a system this user is signed in to.',p:'token?'},
+{e:['g6','g7'],t:'Steps 6 and 7 · Valid',d:'The server answers "valid". Gmail creates its own local session and returns the protected resource.',p:'valid'},
+{e:['u8'],t:'Step 8 · On to YouTube',d:'From Gmail, the user goes to YouTube, another site on another domain.',p:'visit'},
+{e:['y9','y10'],t:'Steps 9 and 10 · Already logged in',d:'YouTube finds no login of its own and asks the SSO server. The server finds the global session and returns a token at once. No login page, no password.',p:'token'},
+{e:['y11'],n:['sso'],t:'Steps 11 and 12 · Validate and register',d:'YouTube validates the token with the SSO server, which registers YouTube too.',p:'token?'},
+{e:['y13','y14'],t:'Steps 13 and 14 · Valid',d:'The server answers "valid", and YouTube returns the protected resource. One login covered both sites.',p:'valid'}],
+cap:'An original drawing of the flow in the post. Steps 5 and 12 happen inside the SSO server.'});
+}
+
+/* SSO session lab */
+{
+const APPS=['Gmail','YouTube','Drive'];let S,n,lines;
+function reset(){S={global:false,local:{Gmail:false,YouTube:false,Drive:false},reg:new Set(),pw:0,red:0};n=0;lines=[];draw();say('Ready. Nobody is signed in.','wait')}
+const step=t=>{n++;lines.push(`${String(n).padStart(2)}  ${t}`)};
+function say(t,c){const st=$('#o-st');st.className='st '+(c||'ok');st.textContent=t}
+function visit(a){lines.push(`# visit ${a}`);
+  if(S.local[a]){step(`${a} finds its local session and shows the page. No redirect.`);say(`${a}: local session`,'ok');return done()}
+  step(`${a} finds no login and redirects to the SSO server`);S.red++;let usedPw=false;
+  if(S.global){step('SSO server finds the global session: already logged in, returns a token')}
+  else{step('SSO server finds no session either: shows the SSO login page');step('user enters credentials; SSO server validates them');S.pw++;usedPw=true;step('SSO server creates the global session and a token');S.global=true}
+  S.red++;step(`${a} authenticates with the token at the SSO server`);step(`SSO server registers ${a}`);S.reg.add(a);step('SSO server: token validated');S.local[a]=true;step(`${a} creates a local session and returns the protected resource`);
+  say(usedPw?`${a}: signed in with a password`:`${a}: signed in without a password`,'ok');done()}
+function logout(a){if(a==='*'){lines.push('# log out of everything');
+    if(!S.global&&!Object.values(S.local).some(Boolean)){step('nothing to log out of');return done()}
+    step('SSO server ends the global session');S.global=false;
+    const slo=$('#o-slo').checked;[...S.reg].forEach(x=>{if(slo){step(`SSO server tells ${x} to end its local session`);S.local[x]=false}});
+    if(!slo){const left=APPS.filter(x=>S.local[x]);if(left.length){step(`no logout notices sent: ${left.join(', ')} still show the user signed in`);say(`Still signed in to ${left.join(', ')}`,'bad')}else say('Logged out','ok')}else say('Logged out everywhere','ok');
+    S.reg.clear();return done()}
+  lines.push(`# log out of ${a} only`);step(`${a} ends its local session; the global session is untouched`);S.local[a]=false;say(`Logged out of ${a} only`,'wait');done()}
+function expire(){lines.push('# 8 hours pass');if(S.global){step('the global session times out at the SSO server');S.global=false;S.reg.clear()}else step('no global session to expire');
+  const left=APPS.filter(x=>S.local[x]);if(left.length)step(`local sessions at ${left.join(', ')} last until their own timeouts`);say('Global session expired','wait');done()}
+function done(){draw()}
+function draw(){
+  $('#o-grid').innerHTML=APPS.map(a=>`<div class="${S.local[a]?'on':''}"><b>${a}</b><span>${S.local[a]?'local session':'not signed in'}</span></div>`).join('')+`<div class="srv ${S.global?'on':''}"><b>SSO server</b><span>${S.global?'global session':'no global session'}</span><span>registered: ${S.reg.size?[...S.reg].join(', '):'none'}</span></div>`;
+  $('#o-kv').innerHTML=[[S.pw,'Password prompts'],[S.red,'Redirects'],[n,'Steps']].map(([v,l])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#o-log').textContent=lines.slice(-14).join('\n')||'Visit an app to start.'}
+$$('[data-go]').forEach(b=>b.addEventListener('click',()=>visit(b.dataset.go)));
+$$('[data-out]').forEach(b=>b.addEventListener('click',()=>logout(b.dataset.out)));
+$('#o-exp').addEventListener('click',expire);$('#o-reset').addEventListener('click',reset);
+reset();
+window.__sso={get S(){return S},get lines(){return lines}};
+}
+
+/* who manages what */
+{
+const L=['Applications','Data','Runtime','Middleware','OS','Virtualization','Servers','Storage','Networking'],YOU=[9,4,2,0],N=['On-premises','IaaS','PaaS','SaaS'];
+const EX=['Your own servers in your own data center or a colocation facility.','Examples: Amazon EC2, Azure Virtual Machines.','Examples: AWS Elastic Beanstalk, Azure App Service.','Examples: Gmail, Microsoft 365, Salesforce.'];
+let m=1;
+function draw(){$('#cm-tab').innerHTML=`<thead><tr><th>Layer</th>${N.map((x,i)=>`<th class="${i===m?'sel':''}">${x}</th>`).join('')}</tr></thead><tbody>${L.map((l,r)=>`<tr><td><b>${l}</b></td>${N.map((x,i)=>`<td class="${r<YOU[i]?'you':'pro'}${i===m?' sel':''}">${r<YOU[i]?'you':'provider'}</td>`).join('')}</tr>`).join('')}</tbody>`;
+  $('#cm-ex').textContent=`${N[m]}: you manage ${YOU[m]} of 9 layers. ${EX[m]}`}
+$$('[data-cm]').forEach(b=>b.addEventListener('click',()=>{m=+b.dataset.cm;$$('[data-cm]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));draw()}));
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:900,h:470,minw:760,label:{aws:'SSO for three internal apps on AWS: an ALB with authenticate-cognito rules and an Amazon Cognito user pool',az:'SSO for three internal apps on Azure: App Service Authentication on each app and Microsoft Entra ID'},
+nodes:{usr:{x:60,y:270,k:'user',any:['Employee','browser']},
+idp:{x:300,y:80,w:220,k:'dark',aws:['Cognito','user pool, managed login','Amazon Cognito'],az:['Entra ID','workforce tenant','Microsoft Entra ID'],r:'SSO authentication server',n:'Holds the global session and issues tokens.'},
+gate:{x:300,y:270,w:220,k:'svc',aws:['ALB','authenticate-cognito rules','the Application Load Balancer'],az:['App Service auth','built in, per app','App Service Authentication'],r:'Token check in front of each app',n:'Exchanges the code, checks tokens, keeps the local session cookie.'},
+wiki:{x:640,y:130,w:180,k:'svc',aws:['ECS','wiki','the wiki service'],az:['App Service','wiki','the wiki app'],r:'App 1'},
+exp:{x:640,y:270,w:180,k:'svc',aws:['ECS','expenses','the expenses service'],az:['App Service','expenses','the expenses app'],r:'App 2'},
+hr:{x:640,y:410,w:180,k:'svc',aws:['ECS','HR portal','the HR portal service'],az:['App Service','HR portal','the HR portal app'],r:'App 3'}},
+edges:{a1:{a:'usr',b:'gate',t:'GET /',ly:-12},r1:{a:'gate',b:'idp',t:'redirect · code · tokens',lx:-104},w1:{a:'gate',b:'wiki',t:'claims',ly:-10},e1:{a:'gate',b:'exp',t:'claims',ly:-12},h1:{a:'gate',b:'hr',t:'claims',ly:12}},
+steps:[{e:['a1','r1'],t:'First visit, no session',d:{aws:'An employee opens the wiki. The ALB rule for the wiki has an authenticate-cognito action and finds no session cookie, so it redirects the browser to {idp}\'s managed login page.',az:'An employee opens the wiki. App Service Authentication finds no session and redirects the browser to {idp}\'s sign-in page.'},p:'redirect'},
+{e:[],n:['idp'],t:'Sign in once',d:'The employee signs in with a password and a second factor. {idp} keeps its own session, the global session, as a cookie on its domain, and redirects back with an authorization code.',p:''},
+{e:['-r1','w1'],t:'Check the tokens, start a local session',d:{aws:'The ALB exchanges the code for tokens at {idp}\'s token endpoint, checks them, sets its own session cookie for the wiki and forwards the request with the user\'s claims in the x-amzn-oidc-data header.',az:'App Service exchanges the code for tokens, checks them, sets its AppServiceAuthSession cookie and passes the user\'s claims to the wiki in X-MS-CLIENT-PRINCIPAL headers.'},p:'claims'},
+{e:['a1','r1','-r1','e1'],t:'The second app: no password',d:'Later the employee opens expenses. There is no local session for it yet, so the browser goes to {idp}, which finds its global session and sends a code straight back. These are steps 9 and 10 of the post.',p:'code'},
+{e:[],n:['exp'],t:'Each app still authorizes',d:'{exp} reads the group claim, finance, to decide what the employee may approve. SSO says who the user is; each app decides what they may do.',p:''},
+{e:['h1'],t:'The third app, the same way',d:'Opening the HR portal repeats the silent round trip. One password covered all three apps.',p:'claims'},
+{e:['r1'],n:['gate'],t:'Logging out',d:{aws:'Signing out sends the browser to {idp}\'s logout endpoint, which ends the global session. Each app\'s ALB session cookie lasts until it expires, so its session timeout should be set well below the 7-day default.',az:'Signing out of {idp} ends the global session. Each app\'s own session lasts until it expires or the app signs the user out, so app session lifetimes should be kept short.'},p:'logout'},
+{e:[],n:['idp'],t:'Leaving the company',d:'When someone leaves, disabling their account in {idp} stops every new sign-in to all three apps at once.',p:''}],
+extra:[['Protocol','OpenID Connect between the ALB and Cognito','OpenID Connect between App Service and Entra ID','Both platforms can also federate to a company directory over SAML.']]});
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

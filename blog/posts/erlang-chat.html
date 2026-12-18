@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What do WhatsApp, Discord, and Facebook Messenger have in common?</title>
+<meta name="description" content="Why Erlang/OTP powers chat services: lightweight isolated processes and supervisor trees, with a memory calculator and a supervisor lab, plus the ELK Stack, how companies ship to production, Linux file permissions, and a driver chat service on AWS and Azure.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,300..500;1,6..72,300..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+#s-svg,#b-svg,#r-svg{width:100%;height:auto;display:block;margin:12px 0 4px}
+#s-log{min-height:9.5em;font-size:12px;margin-top:8px}
+#c-grid table td,#c-grid table th{text-align:center}
+#c-grid table td:first-child,#c-grid table th:first-child{text-align:left}
+#c-oct[aria-invalid="true"]{border-color:var(--red)!important}
+</style>
+</head>
+<body data-root="../" data-post="erlang-chat">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topnav"><div class="topnav-in"><button class="menu-btn" id="menu" type="button" aria-expanded="false" aria-controls="side">Contents</button><a class="brand" href="../index.html"><span class="brand-mark">MN</span><span class="brand-label">System design notes</span></a><nav class="nav-links" aria-label="Primary"><a href="../index.html">All posts</a><a class="cta" href="https://mukullight.github.io/exa_application/">Portfolio</a></nav></div><div class="prog"></div></header>
+<div class="shell"><aside class="side" id="side" aria-label="All posts"></aside><div class="scrim" id="scrim"></div>
+<main id="main">
+
+<header class="hero">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">All posts</a><span>/</span><span>Architecture case studies</span><span>/</span><span>62</span></nav>
+<h1>What do WhatsApp, Discord, and Facebook Messenger have in common?</h1>
+<p class="lead">They are all powered by Erlang. Episode 10 explains what makes the Erlang/OTP runtime the choice behind these chat services, and covers three more topics: the ELK Stack for logs, how companies ship code to production, and Linux file permissions. This page animates each diagram. It sizes a machine full of Erlang processes and runs a supervisor lab where you crash processes and watch them restart. There is a log-burst lab for ELK, a staged rollout lab and a chmod lab. Then it builds a driver chat service on AWS and Azure that uses all of it.</p>
+<div class="meta"><span class="chip">17 min read</span><span class="chip">Animated walkthrough</span><span class="chip">Supervisor lab</span><a class="chip" href="https://blog.bytebytego.com/p/what-do-whatsapp-discord-and-facebook">Original post · Jun 4, 2022</a></div>
+<figure class="hero-fig" id="f-main"></figure>
+</header>
+
+<section class="sec" id="erlang"><div class="in">
+<p class="eyebrow"><span class="tri"></span>The common thread</p>
+<h2 id="erlang-h" data-toc="Erlang/OTP">Erlang/OTP</h2>
+<div class="cols">
+<div class="prose">
+<p>Ericsson developed Erlang in the 1980s for telecom switches, which had to be extremely reliable. The modern chat services were built on that foundation.</p>
+<p>When people talk about Erlang, they usually mean the whole ecosystem, Erlang/OTP. It has three parts that work together to make a highly fault-tolerant programming environment:</p>
+<ul>
+<li><b>The virtual machine, BEAM.</b> It runs the compiled code and schedules the processes.</li>
+<li><b>The runtime environment, OTP.</b> Libraries and design patterns such as supervisors, which every serious Erlang application uses.</li>
+<li><b>The language itself.</b></li>
+</ul>
+<p>There are now newer languages built on the Erlang/OTP foundation. They improve the developer experience and keep the fault-tolerant base. Elixir is the best known: Discord built its first prototype in Elixir, and that became the foundation of its infrastructure.</p>
+</div>
+<div class="prose">
+<h3>Three ingredients</h3>
+<ol>
+<li><b>Processes are extremely lightweight.</b> Creating one is fast and cheap, and a big machine can run millions of them. These are not operating system processes or threads; BEAM schedules them itself.</li>
+<li><b>Processes are isolated.</b> They share no memory and communicate only through messages. Sending a message to a process on another machine works the same way as on the same machine, so an application can scale horizontally by adding machines or vertically by adding cores.</li>
+<li><b>"Let it crash."</b> Erlang's designers treated software and hardware faults as inevitable. Instead of guarding against every error inside a process, Erlang uses supervisor trees: a supervisor monitors its child processes and decides how to recover when one fails. This is central to any well-designed Erlang application.</li>
+</ol>
+<div class="callout"><b>Other well-known Erlang applications.</b> The post asks for more. RabbitMQ, CouchDB and the ejabberd XMPP server are written in Erlang.</div>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="processes"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Ingredients 1 and 2</p>
+<h2 id="proc-h" data-toc="Processes and messages">Processes and messages</h2>
+<p class="lead">In a chat server, each connected user gets a process of their own, and a room or channel is a process too. A message is copied from one process's memory to another's mailbox. The send looks the same whether the other process is on the same node or on another machine in the cluster.</p>
+<figure id="f-msg"></figure>
+</div></section>
+
+<section class="sec" id="memory"><div class="in cols">
+<div class="prose">
+<p class="eyebrow"><span class="tri"></span>Calculator</p>
+<h2 id="mem-h" data-toc="Millions of processes">Millions of processes</h2>
+<p>Erlang's efficiency guide says a newly spawned process uses 327 words of memory, which includes 233 words of heap and stack. On a 64-bit machine a word is 8 bytes, so that is 2,616 bytes. The heap grows only when the process needs more.</p>
+<p>In January 2012 WhatsApp reported pushing a single server past 2 million TCP connections. The server had 24 logical CPUs and about 96 GiB of RAM, and ran FreeBSD 8.2 with Erlang R14B03.</p>
+<p>An operating system thread is heavier. On most Linux systems each thread reserves 8 MiB of address space for its stack. Only the pages it touches use RAM, but every thread is also something the kernel has to schedule.</p>
+</div>
+<div class="sim">
+<div class="sim-h"><span class="label">Memory for idle connections</span><span id="p-st" class="st ok"></span></div>
+<div class="sim-b">
+<label class="rng"><span>Connections <b id="p-nv">2,000,000</b></span><input type="range" id="p-n" min="0" max="9" value="7"></label>
+<label class="rng"><span>Processes per connection <b id="p-kv2">1</b></span><input type="range" id="p-k" min="1" max="4" value="1"></label>
+<label class="rng"><span>Extra state per process <b id="p-sv">0 KiB</b></span><input type="range" id="p-s" min="0" max="32" value="0"></label>
+<label class="rng"><span>Assumed stack a thread actually uses <b id="p-tv">64 KiB</b></span><input type="range" id="p-t" min="0" max="5" value="3"></label>
+<div class="kv" id="p-kv"></div>
+<p class="muted" id="p-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec soft" id="crash"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Ingredient 3</p>
+<h2 id="crash-h" data-toc="Supervisor lab">Let it crash: a supervisor lab</h2>
+<p class="lead">The supervisor <code>chat_sup</code> starts four children in order: a database pool, a message router that needs the pool, the user sessions that need the router, and a push notifier. Crash any of them and watch the supervisor apply its strategy. If restarts come faster than its limit allows, it gives up, stops its children and exits, and its own supervisor deals with it.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">app_sup → chat_sup → 4 children</span><span id="s-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Restart strategy"><span class="muted">Strategy</span><button type="button" class="tb" data-ss="one_for_one" aria-pressed="true">one_for_one</button><button type="button" class="tb" data-ss="one_for_all" aria-pressed="false">one_for_all</button><button type="button" class="tb" data-ss="rest_for_one" aria-pressed="false">rest_for_one</button></div>
+<div class="cols">
+<label class="rng"><span>Intensity: restarts allowed <b id="s-iv">1</b></span><input type="range" id="s-i" min="0" max="5" value="1"></label>
+<label class="rng"><span>Period <b id="s-pv">5 s</b></span><input type="range" id="s-p" min="1" max="30" value="5"></label>
+</div>
+<div class="ctl" role="group" aria-label="Crash a child"><span class="muted">Crash</span><button type="button" class="tb" data-sc="db">db_pool</button><button type="button" class="tb" data-sc="router">router</button><button type="button" class="tb" data-sc="sessions">sessions</button><button type="button" class="tb" data-sc="push">push</button><button type="button" class="tb pri" id="s-storm">Crash router 3 times, 1 s apart</button></div>
+<div class="ctl" role="group" aria-label="Restart type of push"><span class="muted">push is</span><button type="button" class="tb" data-st="permanent" aria-pressed="true">permanent</button><button type="button" class="tb" data-st="transient" aria-pressed="false">transient</button><button type="button" class="tb" data-st="temporary" aria-pressed="false">temporary</button><button type="button" class="tb" id="s-normal">push exits normally</button><button type="button" class="tb" id="s-reset">Reset</button></div>
+<svg id="s-svg" viewBox="0 0 1000 330" role="img" aria-label="Supervision tree: app_sup supervises chat_sup and web; chat_sup supervises db_pool, router, sessions and push"></svg>
+<pre class="code" id="s-log" aria-live="polite"></pre>
+</div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>The strategies</h3>
+<ul>
+<li><b>one_for_one</b> (the default): only the child that died is restarted.</li>
+<li><b>one_for_all</b>: all the other children are stopped, then all are restarted. Use it when the children can't work without each other.</li>
+<li><b>rest_for_one</b>: the children started after the failed one are stopped, then the failed child and those after it are restarted. Use it when later children depend on earlier ones, as the router depends on the pool here.</li>
+<li><b>simple_one_for_one</b>: a one_for_one supervisor whose children are all dynamically added instances of the same process, such as one session per connection.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>Limits and restart types</h3>
+<p>Intensity and period default to 1 and 5: if more than one restart happens within 5 seconds, the supervisor stops all its children and then itself. The failure moves up the tree, where a broader restart may fix what a narrow one could not.</p>
+<p>Each child also has a restart type. A <b>permanent</b> child is always restarted. A <b>transient</b> child is restarted only if it exits abnormally, with a reason other than <code>normal</code> or <code>shutdown</code>. A <b>temporary</b> child is never restarted.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="elk"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Log management</p>
+<h2 id="elk-h" data-toc="ELK Stack">ELK Stack</h2>
+<div class="cols">
+<div class="prose">
+<p>The ELK Stack is popular for log management. It is made of three open-source products: Elasticsearch, Logstash and Kibana.</p>
+<ul>
+<li><b>Elasticsearch</b> is a full-text search and analysis engine built on the Apache Lucene search engine.</li>
+<li><b>Logstash</b> collects data from all kinds of edge collectors, transforms it and sends it to destinations for further processing or visualization.</li>
+<li><b>Kibana</b> is the visualization layer where users analyze and visualize the data.</li>
+</ul>
+<p>To scale ingestion at the edge, Elastic later added <b>Beats</b>, lightweight agents installed on edge hosts that collect logs and ship them to Logstash.</p>
+</div>
+<div class="prose">
+<h3>How it works</h3>
+<ol>
+<li>Beats collect data from many sources. Filebeat and Winlogbeat work with logs, and Packetbeat works with network traffic.</li>
+<li>Beats send the data to Logstash for aggregation and transformation. With massive data, a message queue such as Kafka decouples the producers from the consumers.</li>
+<li>Logstash writes the data into Elasticsearch for indexing and storage.</li>
+<li>Kibana is built on Elasticsearch and gives users search tools and dashboards to visualize the data.</li>
+</ol>
+<p>The stack is convenient for troubleshooting and monitoring, and became popular by offering a simple, dependable log analytics suite at a reasonable price.</p>
+</div>
+</div>
+<figure id="f-elk" style="margin-top:28px"></figure>
+</div></section>
+
+<section class="sec soft" id="burst"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="burst-h" data-toc="Log burst lab">Log burst lab: where does the backlog go?</h2>
+<p class="lead">An incident is exactly when services log the most and when you need the logs fastest. Here Elasticsearch can index a fixed number of events per second. During a burst the backlog piles up somewhere: in Kafka, in a Logstash persistent queue, or, once those are full, in the log files on each host, where log rotation eventually deletes what was never read.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Backlog and freshness during an incident</span><span id="b-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Buffer"><span class="muted">Buffer</span><button type="button" class="tb" data-bb="none" aria-pressed="false">Memory queue only</button><button type="button" class="tb" data-bb="pq" aria-pressed="false">Persistent queue</button><button type="button" class="tb" data-bb="kafka" aria-pressed="true">Kafka</button></div>
+<div class="cols">
+<label class="rng"><span>Burst size <b id="b-mv">×5</b></span><input type="range" id="b-m" min="1" max="10" value="5"></label>
+<label class="rng"><span>Burst length <b id="b-dv">30 min</b></span><input type="range" id="b-d" min="5" max="90" step="5" value="30"></label>
+<label class="rng"><span>Buffer size <b id="b-gv">100 GB</b></span><input type="range" id="b-g" min="0" max="8" value="6"></label>
+<label class="rng"><span>Hosts keep unread log files for <b id="b-hv">10 min</b></span><input type="range" id="b-h" min="5" max="120" step="5" value="10"></label>
+</div>
+<svg id="b-svg" viewBox="0 0 1000 300" role="img" aria-label="Backlog over time, split into buffered events and events waiting in host log files, with the freshness lag of the newest searchable log"></svg>
+<div class="kv" id="b-kv"></div>
+<p class="muted" id="b-txt"></p>
+<p class="muted">Assumed: 20,000 events a second normally, Elasticsearch indexes 50,000 a second, 500 bytes an event, and each host keeps its own share of the backlog in its files.</p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="ship"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Releases</p>
+<h2 id="ship-h" data-toc="Shipping to production">How do companies ship code to production?</h2>
+<p class="lead">Gergely Orosz wrote about this in The Pragmatic Engineer, and the post shares excerpts. The article's diagram, redrawn below, is in Orosz's words an admittedly imperfect attempt to show the differences between four kinds of company.</p>
+<div class="cols">
+<div class="prose">
+<ol>
+<li><b>Startups</b> typically do fewer quality checks than other companies. They prioritize moving fast and iterating, often without much of a safety net, which makes sense if they don't have customers yet. As users arrive, the team has to stop shipping regressions and bugs, and there are two paths: hire QA, or invest in automation.</li>
+<li><b>Traditional companies</b> rely more heavily on QA teams. Automation is sometimes present, but large QA teams verify what is built. Working on branches is common, and trunk-based development is rare.</li>
+</ol>
+</div>
+<div class="prose">
+<ol start="3">
+<li><b>Large tech companies</b> invest heavily in infrastructure and automation for shipping with confidence: automated tests that run quickly and give rapid feedback, canarying, feature flags and staged rollouts.</li>
+<li><b>Facebook's core product</b> has fewer automated tests than many would assume, but an exceptional automated canary. Code rolls out through 4 environments: a testing environment with automation, one that all employees use, a test market in a smaller region, and then all users. At every stage, if the metrics are off, the rollout halts automatically.</li>
+</ol>
+</div>
+</div>
+<figure id="f-ship" style="margin-top:28px"></figure>
+</div></section>
+
+<section class="sec soft" id="rollout"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Simulator</p>
+<h2 id="roll-h" data-toc="Staged rollout lab">Staged rollout lab</h2>
+<p class="lead">A new build has a bug that a share of sessions will hit. Each stage's metrics flag the bug once enough users hit it, and the automated canary halts within 5 minutes. The alternative pushes to everyone at once with the same alarm, but a person rolls back. Stage sizes are assumed for illustration, and every user is assumed to open the app once a day at a random time.</p>
+<div class="sim">
+<div class="sim-h"><span class="label">Users who hit the bug</span><span id="r-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Bug rate"><span class="muted">Sessions that hit the bug</span><button type="button" class="tb" data-br="0.0001" aria-pressed="false">0.01%</button><button type="button" class="tb" data-br="0.001" aria-pressed="false">0.1%</button><button type="button" class="tb" data-br="0.01" aria-pressed="true">1%</button><button type="button" class="tb" data-br="0.1" aria-pressed="false">10%</button></div>
+<div class="cols">
+<label class="rng"><span>Alarm fires after <b id="r-av">100 users</b></span><input type="range" id="r-a" min="10" max="1000" step="10" value="100"></label>
+<label class="rng"><span>Manual rollback takes <b id="r-mv">30 min</b></span><input type="range" id="r-m" min="10" max="240" step="10" value="30"></label>
+</div>
+<label class="chk"><input type="checkbox" id="r-t"> The automated tests cover the broken code path</label>
+<svg id="r-svg" viewBox="0 0 1000 250" role="img" aria-label="Four rollout stages with the users exposed and the users who hit the bug at each stage"></svg>
+<div class="kv" id="r-kv"></div>
+<p class="muted" id="r-txt"></p>
+</div>
+</div>
+</div></section>
+
+<section class="sec" id="cloud"><div class="in">
+<p class="eyebrow"><span class="tri"></span>On AWS and Azure</p>
+<h2 id="cloud-h" data-toc="AWS and Azure build">AWS and Azure build</h2>
+<p class="lead">Tomasz's team runs chat for a delivery company: 120,000 drivers and their dispatchers are connected during the day. The backend is written in Elixir, so it runs on BEAM with supervisors and one process per connection. Logs flow through an ELK-style pipeline, and releases go out in stages that halt on their own.</p>
+<div id="cl-main"></div>
+<h3>Notes on the build</h3>
+<ul>
+<li><b>Let it crash, all the way up.</b> A crashed session restarts under its supervisor. If a whole node dies, Kubernetes restarts the pod, and if a machine dies, the cluster reschedules the pod. Each level handles what the level below could not.</li>
+<li><b>Long-lived connections.</b> The load balancer works at the TCP level, so WebSocket connections stay open for hours. A release replaces pods gradually, and the apps reconnect to another node.</li>
+<li><b>Same Kafka client on both clouds.</b> Event Hubs speaks the Kafka protocol on port 9093 in the Standard, Premium and Dedicated tiers, not Basic, so Filebeat's Kafka output and Logstash's Kafka input work unchanged.</li>
+<li><b>Persistent queues on.</b> Elastic's deployment guide says that when Logstash consumes from Kafka, its persistent queues should be enabled.</li>
+</ul>
+</div></section>
+
+<section class="sec soft" id="perm"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Linux</p>
+<h2 id="perm-h" data-toc="Linux file permissions">Linux file permissions</h2>
+<div class="cols">
+<div class="prose">
+<p>To understand Linux file permissions, you need two ideas: ownership and permission.</p>
+<h3>Ownership</h3>
+<p>Every file or directory has three kinds of owner.</p>
+<ul>
+<li><b>Owner</b>: the user who created the file or directory.</li>
+<li><b>Group</b>: a group can have many users, and all of them have the same permissions on the file.</li>
+<li><b>Other</b>: everyone who is neither the owner nor in the group.</li>
+</ul>
+<h3>Permission</h3>
+<p>There are only three permissions. <b>Read (r)</b> lets the user read a file. <b>Write (w)</b> lets the user change its content. <b>Execute (x)</b> lets the file be executed. Each is one bit, worth 4, 2 and 1, so one octal digit describes a class: <code>rw-</code> is 4 + 2 + 0 = 6.</p>
+</div>
+<table class="stack">
+<thead><tr><th>Binary</th><th>Octal</th><th>String</th><th>Permissions</th></tr></thead>
+<tbody>
+<tr><td>000</td><td>0 (0+0+0)</td><td><code>---</code></td><td>No permission</td></tr>
+<tr><td>001</td><td>1 (0+0+1)</td><td><code>--x</code></td><td>Execute</td></tr>
+<tr><td>010</td><td>2 (0+2+0)</td><td><code>-w-</code></td><td>Write</td></tr>
+<tr><td>011</td><td>3 (0+2+1)</td><td><code>-wx</code></td><td>Write + execute</td></tr>
+<tr><td>100</td><td>4 (4+0+0)</td><td><code>r--</code></td><td>Read</td></tr>
+<tr><td>101</td><td>5 (4+0+1)</td><td><code>r-x</code></td><td>Read + execute</td></tr>
+<tr><td>110</td><td>6 (4+2+0)</td><td><code>rw-</code></td><td>Read + write</td></tr>
+<tr><td>111</td><td>7 (4+2+1)</td><td><code>rwx</code></td><td>Read + write + execute</td></tr>
+</tbody>
+</table>
+</div>
+<div class="sim" style="margin-top:28px">
+<div class="sim-h"><span class="label">chmod lab</span><span id="c-st" class="st ok"></span></div>
+<div class="sim-b">
+<div class="ctl" role="group" aria-label="Kind"><span class="muted">It's a</span><button type="button" class="tb" data-ck="file" aria-pressed="true">file</button><button type="button" class="tb" data-ck="dir" aria-pressed="false">directory</button><label class="rng" style="flex:0 1 160px"><span>Octal</span><input type="text" id="c-oct" value="765" maxlength="3" inputmode="numeric" aria-label="Octal mode" style="font:600 20px var(--fm);width:6ch;padding:4px 8px;border:1px solid var(--rule-strong)"></label></div>
+<div id="c-grid"></div>
+<div class="ctl" role="group" aria-label="Who is asking"><span class="muted">You are</span><button type="button" class="tb" data-cw="u" aria-pressed="true">the owner</button><button type="button" class="tb" data-cw="g" aria-pressed="false">in the group</button><button type="button" class="tb" data-cw="o" aria-pressed="false">anyone else</button><button type="button" class="tb" data-cw="root" aria-pressed="false">root</button></div>
+<div class="kv" id="c-kv"></div>
+<pre class="code" id="c-cmd"></pre>
+<p class="muted" id="c-txt"></p>
+</div>
+</div>
+<div class="cols" style="margin-top:28px">
+<div class="prose">
+<h3>Commands that change permissions</h3>
+<p>The post asks which commands are used most. These cover nearly everything:</p>
+<ul>
+<li><code>chmod 640 report.csv</code> sets all three classes in octal; <code>chmod g+w,o-r report.csv</code> changes single bits.</li>
+<li><code>chown deploy:analysts report.csv</code> changes the owner and group; <code>chgrp</code> changes only the group.</li>
+<li><code>umask 022</code> sets which bits new files leave out. New files start from 666 and directories from 777, so 022 gives 644 and 755.</li>
+<li><code>ls -l</code> shows the mode string, and <code>stat -c %a</code> prints it in octal.</li>
+</ul>
+</div>
+<div class="prose">
+<h3>Two details that catch people</h3>
+<ul>
+<li><b>Only one class applies.</b> Linux checks whether you are the owner first, then the group, then other, and uses the first class that matches. With mode 077 the owner can't read the file, even though everyone else can.</li>
+<li><b>Directories read the bits differently.</b> Read lists the names, write creates, deletes and renames entries (together with execute), and execute lets you enter the directory and reach the files inside.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="sec blue" id="interview"><div class="in cols">
+<div><p class="eyebrow"><span class="tri"></span>Interview</p><h2 id="interview-h" data-toc="Interview checklist">Interview checklist</h2><p class="lead">For "design the backend of a chat service" and its operations.</p></div>
+<ol class="steps">
+<li><p>One lightweight process or actor per connection, and one per room, holding that connection's state.</p></li>
+<li><p>Messages between processes instead of shared memory, so the same code scales across cores and machines.</p></li>
+<li><p>Supervisors with a restart strategy and a restart limit, so failures stay small or escalate on purpose.</p></li>
+<li><p>Logs shipped by an agent on every host, through a queue, to a search index with dashboards.</p></li>
+<li><p>Staged rollouts with automatic halts on metrics, since one bad release reaches every connection.</p></li>
+<li><p>Least-privilege file permissions on hosts: secrets at 600, nothing world-writable.</p></li>
+</ol>
+</div></section>
+
+<section class="sec" id="quiz"><div class="in">
+<p class="eyebrow"><span class="tri"></span>Check yourself</p>
+<h2 id="check" data-toc="Check yourself">Check yourself</h2>
+<details class="qa"><summary>What three parts make up Erlang/OTP?</summary><div><p>The virtual machine (BEAM), the runtime environment (OTP) and the language itself.</p></div></details>
+<details class="qa"><summary>Why does process isolation make an Erlang application easy to scale across machines?</summary><div><p>Processes share nothing and talk only through messages, and sending to a process on another machine looks the same as sending locally. Adding cores or machines doesn't change the code.</p></div></details>
+<details class="qa"><summary>The router crashes under a rest_for_one supervisor with children db_pool, router, sessions, push. What restarts?</summary><div><p>The router and everything started after it: sessions and push. db_pool keeps running.</p></div></details>
+<details class="qa"><summary>With the default intensity and period, a child crashes twice in 3 seconds. What happens?</summary><div><p>The defaults allow 1 restart in 5 seconds. The second crash exceeds that, so the supervisor stops all its children and exits, and its own supervisor decides what to do.</p></div></details>
+<details class="qa"><summary>What does Kafka add between Beats and Logstash?</summary><div><p>It decouples the producers from the consumers. During a burst the backlog waits in Kafka instead of in the hosts' log files, and Logstash can be restarted or scaled without losing events.</p></div></details>
+<details class="qa"><summary>What makes Facebook core's way of shipping unusual, according to the post?</summary><div><p>It has fewer automated tests than you'd expect, but an automated canary through 4 environments: automation, employees, a test market in a smaller region, then all users. The rollout halts automatically when metrics are off.</p></div></details>
+<details class="qa"><summary>A file is <code>-rwxrw-r-x</code>. What is it in octal, and can the group run it?</summary><div><p>765. The group has rw-, so it can read and write but not execute.</p></div></details>
+<details class="qa"><summary>A file has mode 077 and you own it. Can you read it?</summary><div><p>No. Linux uses only the owner class for the owner, and it is 0. You can chmod it, though, because the owner may always change the mode.</p></div></details>
+</div></section>
+
+<section class="sec blue"><div class="in"><p class="eyebrow"><span class="tri"></span>Keep reading</p><div class="pn" id="pn"></div></div></section>
+<footer class="foot-base"><span>Based on <a href="https://blog.bytebytego.com/p/what-do-whatsapp-discord-and-facebook">“EP10: What do WhatsApp, Discord, and Facebook Messenger have in common?”</a> (Jun 4, 2022), ByteByteGo newsletter, with the Erlang item by Sahn Lam and the items on the ELK Stack, how companies ship code to production (excerpts from Gergely Orosz's <a href="https://newsletter.pragmaticengineer.com/p/shipping-to-production">Shipping to Production</a>) and Linux file permissions. Also used: Elastic's <a href="https://www.elastic.co/guide/en/logstash/current/deploying-and-scaling.html">Deploying and scaling Logstash</a>, the Erlang <a href="https://www.erlang.org/doc/system/eff_guide_processes.html">efficiency guide</a> and <a href="https://www.erlang.org/doc/apps/stdlib/supervisor.html">supervisor</a> docs, WhatsApp's <a href="https://blog.whatsapp.com/1-million-is-so-2011">1 million is so 2011</a> and Discord's <a href="https://discord.com/blog/how-discord-scaled-elixir-to-5-000-000-concurrent-users">How Discord scaled Elixir</a>. Diagrams, examples and the simulators drawn for this blog.</span><a href="#main">Back to top ↑</a></footer>
+</main></div>
+<script src="../assets/posts.js"></script>
+<script src="../assets/blog.js"></script>
+<script>
+{
+const {$,$$,esc}=B;
+const T=(x,y,t,st,a)=>'<text x="'+x+'" y="'+y+'"'+(a?' text-anchor="'+a+'"':'')+' style="'+st+'">'+t+'</text>';
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const press=(sel,bt)=>$$(sel).forEach(y=>y.setAttribute('aria-pressed',y===bt));
+
+/* hero: the post's mind map */
+Flow($('#f-main'),{w:1000,h:420,minw:820,label:'WhatsApp, Discord and Facebook Messenger use Erlang/OTP, which consists of the BEAM virtual machine, the OTP runtime and the language, and whose processes are lightweight, isolated and built to let it crash',
+nodes:{wa:{x:110,y:90,w:180,h:44,k:'app',t:'WhatsApp'},dc:{x:110,y:210,w:180,h:44,k:'app',t:'Discord'},fm:{x:110,y:330,w:180,h:44,k:'app',t:'Facebook Messenger'},
+er:{x:400,y:210,w:170,h:60,k:'dark',t:'Erlang/OTP'},co:{x:640,y:110,w:150,h:46,k:'svc',t:'Consists of'},pr:{x:640,y:310,w:150,h:46,k:'svc',t:'Properties'},
+c1:{x:880,y:60,w:220,h:36,t:'Virtual machine (BEAM)'},c2:{x:880,y:110,w:220,h:36,t:'Runtime environment (OTP)'},c3:{x:880,y:160,w:220,h:36,t:'The language itself'},
+p1:{x:880,y:260,w:220,h:36,t:'Extremely lightweight'},p2:{x:880,y:310,w:220,h:36,t:'Isolated, message passing'},p3:{x:880,y:360,w:220,h:36,t:'"Let it crash"'}},
+edges:{u1:{a:'wa',b:'er',t:'uses',lx:-6,ly:-14},u2:{a:'dc',b:'er',t:'uses',ly:-10},u3:{a:'fm',b:'er',t:'uses',lx:-6,ly:14},k1:{a:'er',b:'co'},k2:{a:'er',b:'pr'},
+a1:{a:'co',b:'c1'},a2:{a:'co',b:'c2'},a3:{a:'co',b:'c3'},b1:{a:'pr',b:'p1'},b2:{a:'pr',b:'p2'},b3:{a:'pr',b:'p3'}},
+steps:[{e:['u1','u2','u3'],n:['er'],t:'Three chat services, one runtime',d:'WhatsApp, Discord and Facebook Messenger are all powered by Erlang. The post asks what is so special about it that it became the technology behind these popular chat services.',p:'uses'},
+{e:['k1','a1','a2','a3'],n:['co','c1','c2','c3'],t:'More than a language',d:'Erlang usually means the whole ecosystem, Erlang/OTP: the BEAM virtual machine, the OTP runtime environment and the language itself. Together they make a highly fault-tolerant environment, built on Ericsson\'s 1980s work for telecom switches.',p:'OTP'},
+{e:['k2','b1'],n:['pr','p1'],t:'Lightweight processes',d:'An Erlang process is fast and cheap to create and starts at a few kilobytes, so a big machine can run millions of them. One process per connection is normal.',p:'spawn'},
+{e:['b2'],n:['p2'],t:'Isolated, talking through messages',d:'Processes share no memory and only send each other messages, on the same machine or another one. That makes it easy to scale horizontally with more machines or vertically with more cores.',p:'message'},
+{e:['b3'],n:['p3'],t:'Let it crash',d:'Faults are treated as inevitable. A supervisor tree watches the processes and restarts the ones that fail, quickly and reliably.',p:'restart'}]});
+
+/* processes and messages across two nodes */
+Flow($('#f-msg'),{w:1000,h:400,minw:820,label:'A chat room process on node a forwards a message from Driver 1\'s session to sessions on the same node and on node b',
+regions:[{x:20,y:100,w:440,h:280,t:'node a@chat-1'},{x:540,y:100,w:440,h:280,t:'node b@chat-2'}],
+nodes:{ph1:{x:130,y:45,w:170,h:38,k:'app',t:'Driver 1 app'},ph3:{x:870,y:45,w:170,h:38,k:'app',t:'Driver 3 app'},
+s1:{x:130,y:175,w:170,h:50,k:'svc',t:'session\nDriver 1'},s2:{x:130,y:310,w:170,h:50,k:'svc',t:'session\nDriver 2'},rm:{x:360,y:240,w:150,h:56,k:'dark',t:'room\n#dispatch'},
+s3:{x:870,y:175,w:170,h:50,k:'svc',t:'session\nDriver 3'},s4:{x:870,y:310,w:170,h:50,k:'svc',t:'session\nDriver 4'}},
+edges:{a:{a:'ph1',b:'s1',t:'WebSocket',lx:44,ly:-20},b:{a:'s1',b:'rm',t:'send',lx:14,ly:-12},c:{a:'rm',b:'s2'},d:{a:'rm',b:'s3',t:'remote send',lx:20,ly:-12},e:{a:'rm',b:'s4'},f:{a:'s3',b:'ph3',t:'push',lx:26,ly:-20}},
+steps:[{e:['a'],n:['s1','s2','s3','s4'],t:'One process per connection',d:'Each driver\'s app keeps a WebSocket open, and the server gives each connection its own Erlang process. It holds that driver\'s state and nothing else. A node with 100,000 drivers runs 100,000 of these.',p:'connect'},
+{e:['a','b'],n:['rm'],t:'A message is a message',d:'Driver 1 posts to #dispatch. The session process sends the text to the room process, and the runtime copies it into the room\'s mailbox. No memory is shared and nothing is locked; the room handles its mailbox one message at a time.',p:'on my way'},
+{e:['c','d','e'],n:['s2','s3','s4'],t:'The same send, local or remote',d:'The room sends the message to every member. Driver 2 is on the same node; drivers 3 and 4 are on node b, and the send looks exactly the same. The runtime carries it across the network between the nodes.',p:'fan-out'},
+{e:['f'],n:['ph3'],t:'Delivered',d:'Driver 3\'s session pushes the message down its WebSocket. Adding a node adds capacity without changing any of this code.',p:'push'},
+{e:['c'],n:['s2'],t:'Isolated failure',d:'Suppose a malformed message crashes Driver 2\'s session. Only that process dies, along with its own memory. The room and the other sessions carry on, and the app reconnects to a fresh session process.',p:'crash'}]});
+
+/* memory calculator */
+{
+const NS=[1e4,2e4,5e4,1e5,2e5,5e5,1e6,2e6,5e6,1e7],ST=[8,16,32,64,128,256];
+const GiB=2**30,gib=b=>b>=GiB*1024?(b/GiB/1024).toFixed(1)+' TiB':b>=GiB*10?fmt(b/GiB)+' GiB':(b/GiB).toFixed(2)+' GiB';
+function draw(){
+  const n=NS[+$('#p-n').value],k=+$('#p-k').value,x=+$('#p-s').value,s=ST[+$('#p-t').value];
+  $('#p-nv').textContent=fmt(n);$('#p-kv2').textContent=k;$('#p-sv').textContent=x+' KiB';$('#p-tv').textContent=s+' KiB';
+  const pb=327*8+x*1024,erl=n*k*pb,thr=n*s*1024,vas=n*8*2**20,share=erl/(96*GiB)*100;
+  $('#p-kv').innerHTML='<div><b>'+gib(erl)+'</b><span>Erlang processes</span></div><div><b>'+fmt(pb)+' B</b><span>each process</span></div><div><b>'+gib(thr)+'</b><span>one OS thread per connection</span></div>';
+  const st=$('#p-st');st.className='st '+(share<50?'ok':share<100?'wait':'bad');st.textContent=share<1?'under 1% of 96 GiB':share.toFixed(0)+'% of 96 GiB';
+  $('#p-txt').textContent=fmt(n)+' connections with '+k+(k>1?' processes':' process')+' each need '+gib(erl)+' for the processes, '+(share<1?'under 1%':share.toFixed(0)+'%')+' of the 96 GiB in WhatsApp\'s 2012 server. As OS threads, the same connections would reserve '+gib(vas)+' of address space for stacks and, at '+s+' KiB of stack actually used each, need '+gib(thr)+' of RAM. Both counts leave out socket buffers in the kernel.'}
+['#p-n','#p-k','#p-s','#p-t'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* supervisor lab */
+{
+const svg=$('#s-svg'),order=['db','router','sessions','push'],NM={db:'db_pool',router:'router',sessions:'sessions',push:'push'};
+const KX={db:140,router:300,sessions:460,push:620};
+let S,t0=performance.now();
+const now=()=>(performance.now()-t0)/1000;
+function fresh(){t0=performance.now();S={str:S?S.str:'one_for_one',I:S?S.I:1,P:S?S.P:5,pt:S?S.pt:'permanent',pid:120,kids:{},supH:[],appH:[],supUp:true,pending:false,dead:false,fx:{},log:[]};
+  S.supPid=pid();S.appPid=pid();S.webPid=pid();order.forEach(k=>S.kids[k]={pid:pid(),up:true,gone:false});lg('app_sup started chat_sup and web; chat_sup started db_pool, router, sessions, push')}
+function pid(){return '&lt;0.'+(S.pid++)+'.0&gt;'}
+function fx(k,v){S.fx[k]={v,t:now()}}
+function lg(m){S.log.push('t='+now().toFixed(1)+'s  '+m);if(S.log.length>9)S.log.shift();$('#s-log').innerHTML=S.log.join('\n')}
+const typ=k=>k==='push'?S.pt:'permanent';
+function start(k){S.kids[k]={pid:pid(),up:true,gone:false};fx(k,'restart')}
+function exitKid(k,reason){
+  if(S.dead||S.pending||!S.kids[k].up)return;
+  const t=now(),tp=typ(k),old=S.kids[k].pid;
+  S.kids[k].up=false;fx(k,reason==='crash'?'crash':'stop');
+  lg(NM[k]+' '+old+(reason==='crash'?' crashed: badarith':' exited: normal'));
+  const again=tp==='permanent'||(tp==='transient'&&reason==='crash');
+  if(!again){if(tp==='temporary')S.kids[k].gone=true;lg('chat_sup: '+NM[k]+' is '+tp+', so it is not restarted');render();return}
+  S.supH=S.supH.filter(x=>x>t-S.P);S.supH.push(t);
+  if(S.supH.length>S.I){giveUp();return}
+  const i=order.indexOf(k),aff=S.str==='one_for_one'?[k]:S.str==='one_for_all'?order.slice():order.slice(i);
+  aff.filter(x=>x!==k).reverse().forEach(x=>{if(S.kids[x].up){S.kids[x].up=false;fx(x,'stop');lg('chat_sup: stopping '+NM[x]+' ('+S.str+')')}});
+  aff.forEach(x=>{if(x!==k&&(S.kids[x].gone||typ(x)==='temporary')){if(!S.kids[x].gone)lg('chat_sup: '+NM[x]+' is temporary: stopped, not restarted');S.kids[x].gone=true;return}start(x);lg('chat_sup: restarted '+NM[x]+' as '+S.kids[x].pid)});
+  render()}
+function giveUp(){
+  lg('chat_sup: more than '+S.I+' restart'+(S.I===1?'':'s')+' in '+S.P+' s. Stopping all children, then exiting');
+  order.slice().reverse().forEach(x=>{if(S.kids[x].up){S.kids[x].up=false;fx(x,'stop')}});
+  S.supUp=false;fx('sup','crash');
+  const t=now();S.appH=S.appH.filter(x=>x>t-5);S.appH.push(t);
+  if(S.appH.length>1){S.dead=true;S.webUp=false;fx('app','crash');lg('app_sup: chat_sup failed twice within 5 s, over app_sup\'s own limit. app_sup stops web and exits: the application stops');render();return}
+  S.pending=true;render();
+  setTimeout(()=>{if(!S.pending)return;S.pending=false;S.supUp=true;S.supPid=pid();S.supH=[];fx('sup','restart');order.forEach(start);lg('app_sup: restarted chat_sup as '+S.supPid+', which started all four children again');render()},700)}
+function box(x,y,w,h,name,sub,state,extra){
+  const f=state==='crash'?'var(--red)':state==='stop'?'#d9d9d9':state==='restart'?'var(--green)':state==='down'?'#fff':state==='dark'?'var(--ink)':'var(--tint)';
+  const sk=state==='down'?'var(--rule-strong)':state==='dark'?'var(--ink)':state==='crash'?'var(--red)':'var(--blue)';
+  const tc=state==='crash'||state==='dark'?'#fff':state==='down'?'var(--muted)':'var(--ink)';
+  return '<rect x="'+(x-w/2)+'" y="'+(y-h/2)+'" width="'+w+'" height="'+h+'" style="fill:'+f+';stroke:'+sk+';stroke-width:1.3'+(state==='down'?';stroke-dasharray:5 4':'')+'"/>'+T(x,y-(sub?6:-4),name,'fill:'+tc+';font:600 13px var(--fm)','middle')+(sub?T(x,y+11,sub,'fill:'+tc+';font:500 11px var(--fm);opacity:.85','middle'):'')+(extra||'')}
+function stOf(k,up,dark){const f=S.fx[k],t=now();if(f&&t-f.t<0.9)return f.v;return up?(dark?'dark':'up'):'down'}
+function render(){
+  const t=now();let h='';
+  const ln=(x1,y1,x2,y2)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" style="stroke:var(--rule-strong);stroke-width:1.2"/>';
+  h+=ln(500,60,380,118)+ln(500,60,860,120);order.forEach(k=>h+=ln(380,162,KX[k],232));
+  h+=box(500,40,170,40,'app_sup','one_for_one',stOf('app',!S.dead,true));
+  h+=box(380,140,190,44,'chat_sup',S.supUp?S.supPid+' · '+S.str:(S.pending?'exited, app_sup restarting it':'exited'),stOf('sup',S.supUp,true));
+  h+=box(860,140,150,40,'web',S.dead?'stopped':'',S.dead?'down':'up');
+  order.forEach(k=>{const c=S.kids[k];h+=box(KX[k],260,140,56,NM[k],c.up?c.pid:c.gone?'not running':'stopped',stOf(k,c.up))+T(KX[k],305,typ(k),'fill:var(--muted);font:500 11px var(--fm)','middle')});
+  const n1=S.supH.filter(x=>x>t-S.P).length,n2=S.appH.filter(x=>x>t-5).length;
+  h+=T(486,124,'restarts in the last '+S.P+' s: '+n1+' of '+S.I+' allowed','fill:'+(n1>=S.I?'var(--red)':'var(--muted)')+';font:500 11.5px var(--fm)');
+  h+=T(592,36,'restarts in the last 5 s:','fill:var(--muted);font:500 11.5px var(--fm)')+T(592,52,n2+' of 1 allowed','fill:'+(n2>=1?'var(--red)':'var(--muted)')+';font:500 11.5px var(--fm)');
+  svg.innerHTML=h;
+  const st=$('#s-st');
+  if(S.dead){st.className='st bad';st.textContent='application stopped'}
+  else if(S.pending){st.className='st wait';st.textContent='chat_sup restarting'}
+  else{const up=order.filter(k=>S.kids[k].up).length;st.className='st '+(up===4?'ok':'wait');st.textContent=up+' of 4 children running'}}
+$$('[data-ss]').forEach(bt=>bt.addEventListener('click',()=>{S.str=bt.dataset.ss;press('[data-ss]',bt);lg('chat_sup strategy is now '+S.str);render()}));
+$$('[data-st]').forEach(bt=>bt.addEventListener('click',()=>{S.pt=bt.dataset.st;press('[data-st]',bt);render()}));
+$$('[data-sc]').forEach(bt=>bt.addEventListener('click',()=>exitKid(bt.dataset.sc,'crash')));
+$('#s-normal').addEventListener('click',()=>exitKid('push','normal'));
+$('#s-i').addEventListener('input',e=>{S.I=+e.target.value;$('#s-iv').textContent=S.I;render()});
+$('#s-p').addEventListener('input',e=>{S.P=+e.target.value;$('#s-pv').textContent=S.P+' s';render()});
+$('#s-reset').addEventListener('click',()=>{fresh();render()});
+const storm=$('#s-storm');
+storm.addEventListener('click',()=>{storm.disabled=true;[0,1000,2000].forEach((d,i)=>setTimeout(()=>{exitKid('router','crash');if(i===2)storm.disabled=false},d))});
+fresh();render();setInterval(render,250);
+}
+
+/* ELK, after the post's diagram */
+Flow($('#f-elk'),{w:1100,h:470,minw:900,label:'ELK Stack: Beats and other sources send logs through Kafka or a load balancer to Logstash, which filters them and writes to Elasticsearch; Kibana visualizes them',
+regions:[{x:15,y:40,w:230,h:240,t:'1 · Watch logs'},{x:430,y:40,w:320,h:420,t:'Logstash'},{x:790,y:165,w:295,h:295,t:'3 · Elasticsearch'},{x:790,y:20,w:295,h:125,t:'4 · Visualize logs'}],
+nodes:{bt:{x:130,y:165,w:190,h:150,k:'svc',t:'Beats\nFilebeat\nWinlogbeat\nMetricbeat\nPacketbeat'},
+src:{x:130,y:385,w:210,h:76,k:'doc',t:'Network, security data\nSyslog servers\nInfra, app, IoT data'},
+kf:{x:345,y:165,w:120,h:56,k:'queue',t:'Kafka'},lb:{x:345,y:395,w:120,h:44,k:'svc',t:'Load balancer'},
+i1:{x:510,y:165,w:130,h:44,t:'Kafka input'},i2:{x:510,y:395,w:130,h:44,t:'TCP · UDP · HTTP'},
+fl:{x:670,y:280,w:130,h:170,k:'svc',t:'Filters\nextract fields\ngeo enrich\nlookup enrich\nDNS lookup'},
+ms:{x:937,y:215,w:230,h:34,k:'svc',t:'Master nodes (3)'},ig:{x:937,y:270,w:230,h:34,t:'Ingest nodes'},ht:{x:937,y:325,w:230,h:34,t:'Data nodes · hot'},wm:{x:937,y:380,w:230,h:34,t:'Data nodes · warm'},
+kb:{x:937,y:85,w:200,h:44,k:'app',t:'Kibana'}},
+notes:[{x:345,y:122,t:'2 · catch logs'},{x:590,y:448,t:'persistent queues enabled'}],
+edges:{e1:{a:'bt',b:'kf',t:'ship',lx:12,ly:-10},e2:{a:'src',b:'kf'},e3:{a:'src',b:'lb'},e4:{a:'kf',b:'i1'},e5:{a:'lb',b:'i2'},e6:{a:'i1',b:'fl'},e7:{a:'i2',b:'fl'},
+e8:{a:'fl',b:'ig'},e9:{a:'ig',b:'ht'},e10:{a:'ht',b:'wm',t:'ages to',lx:44},e11:{a:'kb',b:'ms',t:'search',lx:32,ap:[1010,107],bp:[1010,198]}},
+steps:[{e:['e1'],n:['bt'],t:'1 · Watch logs',d:'Beats collect data at the edge. Filebeat and Winlogbeat work with logs, Metricbeat with metrics and Packetbeat with network traffic.',p:'log line'},
+{e:['e1','e2'],n:['kf'],t:'2 · Catch logs',d:'With massive data, a Kafka queue between the producers and Logstash decouples them. Sources without Beats, such as network and security devices, can reach Kafka through a Logstash shipper.',p:'buffer'},
+{e:['e3','e5'],n:['lb','i2'],t:'Or straight in',d:'Other sources send over TCP, UDP or HTTP through a load balancer to Logstash\'s network inputs.',p:'syslog'},
+{e:['e4','e6','e7'],n:['i1','fl'],t:'Aggregate and transform',d:'Logstash reads its inputs and runs filters: extract fields, add geo data, look values up, resolve DNS names. In Elastic\'s reference diagram its persistent queues are enabled.',p:'parse'},
+{e:['e8','e9','e10'],n:['ig','ht','wm'],t:'3 · Write logs',d:'Logstash writes to Elasticsearch, which indexes and stores the data. Ingest nodes process incoming documents, new data lands on hot nodes and moves to warm nodes as it ages, and three master nodes manage the cluster.',p:'index'},
+{e:['e11'],n:['kb'],t:'4 · Visualize logs',d:'Kibana is built on Elasticsearch. Users search the logs and build dashboards to troubleshoot and monitor.',p:'query'}]});
+
+/* log burst lab */
+{
+const svg=$('#b-svg'),GB=[1,2,5,10,20,50,100,200,500],R=20000,C=50000,EB=500;
+let mode='kafka';
+const mM=n=>n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+' M':fmt(n);
+function draw(){
+  const M=+$('#b-m').value,D=+$('#b-d').value,g=GB[+$('#b-g').value],H=+$('#b-h').value;
+  $('#b-mv').textContent='×'+M;$('#b-dv').textContent=D+' min';$('#b-gv').textContent=mode==='none'?'n/a':g+' GB';$('#b-hv').textContent=H+' min';$('#b-g').disabled=mode==='none';
+  const cap=mode==='none'?0:g*1e9/EB,B0=300,B1=300+D*60,HS=H*60;
+  const host=[],buf=[];let hh=0,bh=0,hostN=0,bufN=0,lost=0,maxLag=0,peakBuf=0,endT=null;const out=[];
+  for(let t=0;t<8*3600;t++){
+    const a=t>=B0&&t<B1?M*R:R;host.push([t,a]);hostN+=a;
+    let c=C;
+    while(c>0&&bh<buf.length){const e=buf[bh],k=Math.min(c,e[1]);e[1]-=k;c-=k;bufN-=k;if(e[1]<=0)bh++}
+    while(c>0&&bh>=buf.length&&hh<host.length){const e=host[hh],k=Math.min(c,e[1]);e[1]-=k;c-=k;hostN-=k;if(e[1]<=0)hh++}
+    let sp=cap-bufN;
+    while(sp>0&&hh<host.length){const e=host[hh],k=Math.min(sp,e[1]);buf.push([e[0],k]);e[1]-=k;sp-=k;bufN+=k;hostN-=k;if(e[1]<=0)hh++}
+    while(hh<host.length&&host[hh][0]<t-HS){lost+=host[hh][1];hostN-=host[hh][1];host[hh][1]=0;hh++}
+    const head=bh<buf.length?buf[bh][0]:hh<host.length?host[hh][0]:t,lag=t-head;
+    maxLag=Math.max(maxLag,lag);peakBuf=Math.max(peakBuf,bufN);
+    if(t%10===0)out.push([t,bufN,hostN,lag]);
+    if(t>B1&&bufN+hostN<=0){endT=t;out.push([t,0,0,0]);break}}
+  if(endT===null)endT=8*3600;
+  const X0=60,X1=930,Y0=20,Y1=250,tm=Math.max(endT+300,B1+600),ym=Math.max(1,...out.map(o=>o[1]+o[2]))*1.12,lm=Math.max(HS,maxLag,60)*1.15;
+  const x=t=>X0+(X1-X0)*t/tm,y=v=>Y1-(Y1-Y0)*v/ym,yl=v=>Y1-(Y1-Y0)*v/lm;
+  let h='<rect x="'+x(B0)+'" y="'+Y0+'" width="'+(x(B1)-x(B0))+'" height="'+(Y1-Y0)+'" style="fill:rgba(255,190,0,.12)"/>'+T((x(B0)+x(B1))/2,Y0+14,'burst ×'+M,'fill:var(--muted);font:500 11px var(--fm)','middle');
+  const stepM=tm/60>240?60:tm/60>90?30:15;
+  for(let m=0;m*60<=tm;m+=stepM)h+='<line x1="'+x(m*60)+'" y1="'+Y1+'" x2="'+x(m*60)+'" y2="'+(Y1+5)+'" style="stroke:var(--muted)"/>'+T(x(m*60),Y1+18,m+' min','fill:var(--muted);font:500 10px var(--fm)','middle');
+  h+='<line x1="'+X0+'" y1="'+Y1+'" x2="'+X1+'" y2="'+Y1+'" style="stroke:var(--rule-strong)"/>';
+  const area=(f,g2)=>'M'+out.map(o=>x(o[0]).toFixed(1)+','+y(f(o)).toFixed(1)).join('L')+'L'+out.slice().reverse().map(o=>x(o[0]).toFixed(1)+','+y(g2(o)).toFixed(1)).join('L')+'Z';
+  h+='<path d="'+area(o=>o[1],o=>0)+'" style="fill:rgba(16,24,235,.55)"/><path d="'+area(o=>o[1]+o[2],o=>o[1])+'" style="fill:rgba(255,150,0,.7)"/>';
+  h+='<line x1="'+X0+'" y1="'+yl(HS)+'" x2="'+X1+'" y2="'+yl(HS)+'" style="stroke:var(--red);stroke-dasharray:4 4"/>'+T(X1,yl(HS)-6,'host files rotate after '+H+' min','fill:var(--red);font:500 10.5px var(--fm);paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round','end');
+  h+='<polyline points="'+out.map(o=>x(o[0]).toFixed(1)+','+yl(o[3]).toFixed(1)).join(' ')+'" style="fill:none;stroke:var(--ink);stroke-width:1.8"/>';
+  h+=T(X0-6,Y0+4,mM(ym/1.12),'fill:var(--muted);font:500 10px var(--fm)','end')+T(X0-6,Y1+4,'0','fill:var(--muted);font:500 10px var(--fm)','end')+T(X1+6,Y0+4,Math.round(lm/60)+' min','fill:var(--muted);font:500 10px var(--fm)');
+  h+='<rect x="'+X0+'" y="'+(Y1+30)+'" width="12" height="10" style="fill:rgba(16,24,235,.55)"/>'+T(X0+18,Y1+39,mode==='kafka'?'waiting in Kafka':mode==='pq'?'waiting in the persistent queue':'in the buffer','fill:var(--muted);font:500 11px var(--fm)')+'<rect x="'+(X0+250)+'" y="'+(Y1+30)+'" width="12" height="10" style="fill:rgba(255,150,0,.7)"/>'+T(X0+268,Y1+39,'waiting in host log files','fill:var(--muted);font:500 11px var(--fm)')+'<line x1="'+(X0+480)+'" y1="'+(Y1+35)+'" x2="'+(X0+500)+'" y2="'+(Y1+35)+'" style="stroke:var(--ink);stroke-width:1.8"/>'+T(X0+506,Y1+39,'delay before a log is searchable (right axis)','fill:var(--muted);font:500 11px var(--fm)');
+  svg.innerHTML=h;
+  const cu=endT-B1;
+  $('#b-kv').innerHTML='<div><b>'+(maxLag/60).toFixed(1)+' min</b><span>longest delay to search</span></div><div><b>'+(lost?mM(lost):'0')+'</b><span>events lost to rotation</span></div><div><b>'+(endT>=8*3600?'over 7 h':Math.round(cu/60)+' min')+'</b><span>to catch up after the burst</span></div><div><b>'+(mode==='none'?'n/a':(peakBuf*EB/1e9).toFixed(1)+' GB')+'</b><span>peak in the buffer</span></div>';
+  const st=$('#b-st');
+  if(lost){st.className='st bad';st.textContent=mM(lost)+' events lost'}else if(maxLag>=600){st.className='st wait';st.textContent=Math.round(maxLag/60)+' min behind at worst'}else{st.className='st ok';st.textContent='keeping up'}
+  const net=M*R-C;
+  let txt=net<=0?'At ×'+M+' the burst is '+fmt(M*R)+' events a second, within the '+fmt(C)+' Elasticsearch can index, so nothing piles up. ':'During the burst '+fmt(M*R)+' events arrive each second and '+fmt(C)+' are indexed, so the backlog grows by '+fmt(net)+' a second. ';
+  if(net>0){
+    if(mode==='none')txt+='With only Logstash\'s small memory queue, Logstash pushes back and the Beats stop reading, so the whole backlog stays in the hosts\' log files. ';
+    else if(peakBuf>=cap-1)txt+='The '+(mode==='kafka'?'Kafka topic':'persistent queue')+' fills up at '+g+' GB and the rest waits in the hosts\' log files. ';
+    else txt+='All of it fits in the '+(mode==='kafka'?'Kafka topic':'persistent queue')+', which peaks at '+(peakBuf*EB/1e9).toFixed(1)+' GB. ';
+    txt+=lost?'The oldest unread lines pass the '+H+'-minute limit and are rotated away before anyone reads them: '+mM(lost)+' events gone, from the middle of the incident.':'Nothing is lost'+(maxLag>HS?', because the oldest backlog waits in the buffer instead of the host files,':'')+' but the newest searchable log is up to '+(maxLag/60).toFixed(0)+' minutes old, just when the team needs it.'}
+  $('#b-txt').textContent=txt}
+$$('[data-bb]').forEach(bt=>bt.addEventListener('click',()=>{mode=bt.dataset.bb;press('[data-bb]',bt);draw()}));
+['#b-m','#b-d','#b-g','#b-h'].forEach(q=>$(q).addEventListener('input',draw));
+draw();
+}
+
+/* shipping to production, after Gergely Orosz's diagram */
+{
+const cx=[270,490,710,930],nodes={},edges={},regions=[],steps=[];
+const cols=[['1 · Startup',[['Write the code,\nverify locally',90],['Code review,\nCI checks (tests)',170],['Merge to trunk',365],['Push to prod',450],['Customers send\nbug reports',535,1]]],
+['2 · Traditional',[['Write the code,\nverify locally',90],['QA verifies the branch\nor UAT environment',170],['Fix issues\nfound by QA',300,1],['Merge to the release\ncandidate branch',365],['Ship as part of the\nscheduled rollout',450],['Gather customer\nfeedback',535,1]]],
+['3 · Large tech',[['Write the code,\nverify locally',90],['Code review, CI checks\n(tests, linting)',170],['More expensive\nautomated tests',235],['Resolve merge\nconflicts',300,1],['Merge to trunk',365],['Staged rollout,\ne.g. feature flags',450],['Monitoring, alerting,\non-call',535]]],
+['4 · Facebook core',[['Write the code, verify\non a remote server',90],['Code review, CI checks\n(tests, linting)',170],['Resolve merge\nconflicts',300,1],['Merge to trunk',365],['Automated staged canary\nto ~4 environments',450],['Monitoring, alerting,\non-call',535]]]];
+const say=['Write the code, get a review and CI checks, merge to trunk and push to production. Customers often find the bugs and report them. That is fine before there are many customers; after that, the choice is to hire QA or invest in automation.',
+'QA verifies the branch or a UAT environment, developers fix what QA finds, and the work merges into a release candidate branch that ships with the scheduled rollout. Customer feedback comes afterward. Branches are common and trunk-based development is rare.',
+'CI runs tests and linting, then more expensive automated tests, then the change merges to trunk. Rollout is staged, for example behind feature flags, with monitoring, alerting and on-call watching it.',
+'The code is written and verified on a remote server, reviewed, checked and merged to trunk. The automated canary then rolls it through about 4 environments and halts on its own if the metrics are off.'];
+cols.forEach(([title,list],i)=>{const c=cx[i],ids=[];regions.push({x:c-100,y:30,w:200,h:555,t:title});
+  list.forEach(([t,y,dash],j)=>{const id='n'+i+j;nodes[id]={x:c,y,w:180,h:46,k:dash?'ext':'box',t};ids.push(id);if(j)edges['e'+i+j]={a:'n'+i+(j-1),b:id}});
+  steps.push({e:ids.slice(1).map((_,j)=>'e'+i+(j+1)),n:ids,t:title.slice(4),d:say[i],p:i===3?'canary':'commit'})});
+Flow($('#f-ship'),{w:1060,h:600,minw:900,label:'How four kinds of company ship to production: startup, traditional company, large tech company and Facebook core, from develop through CI/CD and rollout to post-rollout. Dashed boxes mean often, but not always',
+regions,nodes,edges,notes:[{x:82,y:94,t:'Develop'},{x:82,y:270,t:'Deploy, CI/CD'},{x:82,y:454,t:'Rollout'},{x:82,y:539,t:'Post-rollout'}],steps,
+cap:'Dashed boxes mean "often, but not always". Redrawn from Gergely Orosz\'s diagram in The Pragmatic Engineer.'});
+}
+
+/* staged rollout lab */
+{
+const svg=$('#r-svg'),ST=[['Automated tests','test environment',0],['Employees','assumed 20,000',2e4],['Test market','smaller region, assumed 2 M',2e6],['All users','assumed 500 M',5e8]];
+let r=0.01;
+function draw(){
+  const A=+$('#r-a').value,L=+$('#r-m').value,cov=$('#r-t').checked,AUTO=5;
+  $('#r-av').textContent=A+' users';$('#r-mv').textContent=L+' min';
+  const res=[];let total=0,halt=-1;
+  ST.forEach(([n,s,p],i)=>{
+    if(halt>=0){res.push({st:'not reached',hit:0});return}
+    if(i===0){if(cov){halt=0;res.push({st:'caught by tests',hit:0})}else res.push({st:'tests pass',hit:0});return}
+    const day=p*r;
+    if(day>=A){const hit=Math.min(day,A+day/1440*AUTO);total+=hit;halt=i;res.push({st:'halted',hit})}
+    else{total+=day;res.push({st:'passed unnoticed',hit:day})}});
+  const all=ST[3][2]*r,straight=cov?0:all>=A?Math.min(all,A+all/1440*L):all;
+  const W=220,X0=30;let h='';
+  ST.forEach(([n,s,p],i)=>{const x=X0+i*(W+20),o=res[i],c=o.st==='halted'||o.st==='caught by tests'?'var(--green-deep)':o.st==='not reached'?'var(--rule-strong)':'var(--blue)';
+    h+='<rect x="'+x+'" y="20" width="'+W+'" height="150" style="fill:'+(o.st==='not reached'?'#f4f4f4':'#fff')+';stroke:'+c+';stroke-width:'+(o.st==='halted'||o.st==='caught by tests'?2.4:1.2)+'"/>';
+    h+=T(x+12,44,(i+1)+' · '+n,'fill:var(--ink);font:600 13px var(--fm)')+T(x+12,62,s,'fill:var(--muted);font:500 11px var(--fm)');
+    h+=T(x+12,104,o.st==='not reached'||i===0?'-':fmt(o.hit),'fill:'+(o.hit>0?'var(--red)':'var(--muted)')+';font:400 30px var(--fd)')+T(x+12,124,i===0?'':'users hit the bug','fill:var(--muted);font:500 11px var(--fm)');
+    h+=T(x+12,156,o.st,'fill:'+c+';font:600 12px var(--fm)');
+    if(i<3)h+='<path d="M'+(x+W+3)+' 95 l14 0 m-6 -5 l6 5 l-6 5" style="fill:none;stroke:var(--muted);stroke-width:1.4"/>'});
+  h+=T(X0,206,'Straight to all users, with a person rolling back after '+L+' min:','fill:var(--ink);font:500 12px var(--fm)')+T(X0,230,cov?'the tests catch it first, so nobody':fmt(straight)+' users hit the bug','fill:var(--red);font:600 15px var(--fm)');
+  svg.innerHTML=h;
+  $('#r-kv').innerHTML='<div><b>'+fmt(total)+'</b><span>hit it with the staged canary</span></div><div><b>'+fmt(straight)+'</b><span>hit it going straight to all</span></div><div><b>'+(halt<0?'never':halt===0?'stage 1':'stage '+(halt+1))+'</b><span>where the rollout stopped</span></div>';
+  const st=$('#r-st');st.className='st '+(halt<0?'bad':total<straight/10||total<=A*2?'ok':'wait');st.textContent=halt<0?'bug reached everyone':halt===0?'caught by tests':'halted at '+ST[halt][0].toLowerCase();
+  let t=halt===0?'Covered by a test, the bug never leaves the test environment. ':halt<0?'At this rate even 500 million users a day hit it fewer than '+A+' times, so the alarm never fires and the bug ships everywhere. A smaller alarm threshold, or a test, would catch it. ':'The alarm fires during the '+ST[halt][0].toLowerCase()+' stage and the canary halts within '+AUTO+' minutes. ';
+  if(halt>0)t+='Pushing straight to everyone, the same alarm fires within '+Math.max(1,Math.round(A/(all/1440)))+' minute'+(Math.round(A/(all/1440))>1?'s':'')+', but users keep hitting the bug at '+fmt(all/1440)+' a minute until the rollback. ';
+  t+='The price of stages is time: with a day per stage, the build reaches everyone on day 3 instead of at once.';
+  $('#r-txt').textContent=t}
+$$('[data-br]').forEach(bt=>bt.addEventListener('click',()=>{r=+bt.dataset.br;press('[data-br]',bt);draw()}));
+['#r-a','#r-m','#r-t'].forEach(q=>$(q).addEventListener(q==='#r-t'?'change':'input',draw));
+draw();
+}
+
+/* AWS and Azure build */
+Cloud($('#cl-main'),{w:1100,h:540,minw:900,label:{aws:'Driver chat on AWS: a Network Load Balancer in front of Elixir nodes on EKS, DynamoDB for message history, Filebeat shipping logs to Amazon MSK, Logstash writing to Amazon OpenSearch Service, OpenSearch Dashboards, and Argo Rollouts for staged releases',az:'Driver chat on Azure: an Azure Load Balancer in front of Elixir nodes on AKS, Cosmos DB for message history, Filebeat shipping logs to Event Hubs over its Kafka endpoint, Logstash writing to Elastic on Azure, Kibana, and Argo Rollouts for staged releases'},
+nodes:{drv:{x:60,y:120,k:'user',any:['Drivers','phones, WebSocket']},
+lb:{x:225,y:120,w:150,k:'svc',aws:['NLB','TCP, long-lived','a Network Load Balancer'],az:['Load Balancer','TCP, long-lived','an Azure Load Balancer'],r:'Connections',n:'Works at the TCP level, so WebSockets stay open for hours.'},
+bm:{x:490,y:120,w:230,h:64,k:'dark',aws:['EKS','Elixir nodes · BEAM cluster','the Elixir nodes on Amazon EKS'],az:['AKS','Elixir nodes · BEAM cluster','the Elixir nodes on AKS'],r:'Chat servers',n:'One process per connection; supervisors restart what crashes.'},
+db:{x:800,y:120,w:180,k:'db',aws:['DynamoDB','message history','Amazon DynamoDB'],az:['Cosmos DB','message history','Azure Cosmos DB'],r:'Message history'},
+fb:{x:490,y:290,w:200,k:'svc',any:['Filebeat','DaemonSet, every node','Filebeat, running as a DaemonSet on every Kubernetes node'],r:'1 · Watch logs'},
+kq:{x:740,y:290,w:160,k:'queue',aws:['MSK','logs topic','Amazon MSK'],az:['Event Hubs','Kafka endpoint','Event Hubs'],r:'2 · Catch logs',n:'Kafka protocol on both clouds.'},
+ls:{x:975,y:290,w:160,k:'svc',any:['Logstash','persistent queues','Logstash'],r:'Transform'},
+es:{x:975,y:455,w:180,k:'db',aws:['OpenSearch Service','log index','Amazon OpenSearch Service'],az:['Elastic on Azure','log index','Elastic on Azure (Elasticsearch)'],r:'3 · Write logs'},
+kb:{x:740,y:455,w:190,k:'app',aws:['OpenSearch Dashboards','search, dashboards','OpenSearch Dashboards'],az:['Kibana','search, dashboards','Kibana'],r:'4 · Visualize logs'},
+ops:{x:490,y:455,k:'user',any:['On-call','engineer','the on-call engineer']},
+ro:{x:225,y:455,w:170,k:'svc',any:['Argo Rollouts','canary + analysis','Argo Rollouts'],r:'Staged rollout',n:'Analysis reads the crash rate from an in-cluster Prometheus.'}},
+edges:{c1:{a:'drv',b:'lb',t:'WebSocket',lx:-8,ly:-14},c2:{a:'lb',b:'bm',t:'TCP',ly:-12},c3:{a:'bm',b:'db',t:'store',ly:-12},
+l1:{a:'bm',b:'fb',t:'stdout logs',lx:48},l2:{a:'fb',b:'kq',t:'Kafka',ly:-12},l3:{a:'kq',b:'ls',t:'consume',ly:-12},l4:{a:'ls',b:'es',t:'index',lx:30},l5:{a:'kb',b:'es',t:'query',ly:-12},l6:{a:'ops',b:'kb',t:'search',ly:-12},
+d1:{a:'ro',b:'bm',t:'canary pods',lx:-52,ly:10}},
+steps:[{e:['c1','c2'],n:['bm'],t:'Drivers connect',d:'Each driver\'s app opens a WebSocket through {lb} to {bm}, and each connection gets its own Erlang process. The 120,000 sessions take about 300 MiB of bare process memory across four nodes.',p:'connect'},
+{e:['c3'],n:['db'],t:'Messages move as messages',d:'A dispatcher posts to a route\'s room. The room process sends the message to each member\'s session, on the same node or another node of the cluster, and stores it in {db}. The nodes find each other through a headless Kubernetes service and connect as one Erlang cluster.',p:'gate 4'},
+{e:['c2'],n:['bm'],t:'One session crashes',d:'An old app version sends a malformed payload and one session process crashes. Its connection drops and the app reconnects to a new session; the other 119,999 sessions never notice. The crash report goes to standard output like every other log line.',p:'crash'},
+{e:['l1','l2'],n:['fb','kq'],t:'Watch logs, catch logs',d:'{fb} tails the container logs and sends them to {kq} with its Kafka output. During an incident the burst waits there instead of in the nodes\' log files, which the kubelet rotates.',p:'log'},
+{e:['l3','l4'],n:['ls','es'],t:'Transform and write',d:{aws:'{ls} consumes the topic with persistent queues enabled, parses the Elixir log format into fields such as node, driver ID and crash reason, and writes to {es} with the OpenSearch output plugin.',az:'{ls} consumes the topic over the Kafka protocol with persistent queues enabled, parses the Elixir log format into fields such as node, driver ID and crash reason, and writes to {es}.'},p:'fields'},
+{e:['l6','l5'],n:['kb'],t:'Visualize',d:'{ops} searches for the crash reason in {kb}, sees that every crash comes from one old app version, and the team ships a fix that rejects the payload instead of crashing on it.',p:'search'},
+{e:['d1'],n:['ro'],t:'Ship in stages',d:'The fix goes out through {ro}: 5% of pods, then 25%, 50% and 100%, with a pause at each step. At each step an analysis checks the session crash rate and aborts the rollout by itself if it rises, like the automated canary in the post.',p:'v2.4.1'}],
+extra:[['Kafka API','Amazon MSK','Event Hubs Standard, Premium or Dedicated (not Basic), port 9093','Filebeat\'s Kafka output and Logstash\'s Kafka input work with both.'],
+['Search and dashboards','Amazon OpenSearch Service with OpenSearch Dashboards','Elastic on Azure, with Elasticsearch and Kibana','OpenSearch Service runs OpenSearch, or legacy Elasticsearch OSS up to 7.10.'],
+['Staged rollout','Argo Rollouts on EKS','Argo Rollouts on AKS','Without a traffic manager, the canary weight comes from the ratio of old and new pods.']]});
+
+/* chmod lab */
+{
+const CL=[['u','Owner','deploy'],['g','Group','ops'],['o','Other','everyone else']],BIT=[['r',4],['w',2],['x',1]];
+let kind='file',who='u';
+let m=[7,6,5];
+$('#c-grid').innerHTML='<table class="stack"><thead><tr><th>Class</th>'+BIT.map(([b,v])=>'<th>'+b+' ('+v+')</th>').join('')+'<th>Digit</th></tr></thead><tbody>'+CL.map(([c,n,u],i)=>'<tr><td><b>'+n+'</b> <span class="muted">'+u+'</span></td>'+BIT.map(([b,v])=>'<td><label class="chk"><input type="checkbox" data-cb="'+i+b+'" aria-label="'+n+' '+b+'"></label></td>').join('')+'<td id="c-d'+i+'"></td></tr>').join('')+'</tbody></table>';
+const str=d=>(d&4?'r':'-')+(d&2?'w':'-')+(d&1?'x':'-');
+const sym=d=>(d&4?'r':'')+(d&2?'w':'')+(d&1?'x':'');
+function draw(src){
+  if(src!=='oct')$('#c-oct').value=m.join('');
+  CL.forEach((_,i)=>{BIT.forEach(([b,v])=>$('[data-cb="'+i+b+'"]').checked=!!(m[i]&v));$('#c-d'+i).textContent=m[i]});
+  const name=kind==='file'?'deploy.sh':'routes',s=(kind==='file'?'-':'d')+m.map(str).join('');
+  $('#c-kv').innerHTML='<div><b>'+s+'</b><span>ls -l</span></div><div><b>'+m.join('')+'</b><span>octal</span></div><div><b>'+m.map(d=>d.toString(2).padStart(3,'0')).join(' ')+'</b><span>binary</span></div>';
+  $('#c-cmd').textContent='$ chmod '+m.join('')+' '+name+'\n$ chmod u='+sym(m[0])+',g='+sym(m[1])+',o='+sym(m[2])+' '+name+'   # the same, in symbols\n$ ls -ld '+name+'\n'+s+' 1 deploy ops 4096 Jun  4 09:12 '+name;
+  const ci=who==='u'?0:who==='g'?1:2,d=m[ci],root=who==='root';
+  const acts=kind==='file'?[['read its contents',4],['change its contents',2],['run it',1]]:[['list the names inside',4],['create, delete or rename entries',2],['enter it and reach the files inside',1]];
+  const can=acts.map(([a,v])=>{let ok;if(root)ok=kind==='file'&&v===1?(m[0]|m[1]|m[2])&1:true;else if(kind==='dir'&&v===2)ok=(d&2)&&(d&1);else ok=d&v;return [a,!!ok]});
+  const lst=(a,w)=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' '+w+' '+a[a.length-1],and=a=>lst(a,'and');
+  const youAre=root?'root':who==='u'?'the owner, deploy':who==='g'?'in the group ops, not the owner':'neither the owner nor in the group';
+  let t='You are '+youAre+'. '+(root?'Root skips the permission checks, except that a file needs at least one x bit to run. ':'Linux uses only the '+CL[ci][1].toLowerCase()+' class: '+str(d)+'. ')+'You can '+(and(can.filter(c=>c[1]).map(c=>c[0]))||'do none of these')+'.'+(can.some(c=>!c[1])?' You can\'t '+lst(can.filter(c=>!c[1]).map(c=>c[0]),'or')+'.':'');
+  if(!root&&ci===0&&(m[1]>m[0]||m[2]>m[0])&&(m[1]&~m[0]||m[2]&~m[0]))t+=' Others have bits the owner lacks; the owner still gets only the owner bits.';
+  if(kind==='dir'&&!root&&(d&2)&&!(d&1))t+=' Write without execute on a directory is not enough to change its entries.';
+  $('#c-txt').textContent=t;
+  const st=$('#c-st');
+  if(m[2]&2){st.className='st bad';st.textContent='world-writable'}else if((m[1]&~m[0])||(m[2]&~m[0])){st.className='st wait';st.textContent='owner has fewer bits'}else{st.className='st ok';st.textContent=root?'root skips the checks':str(d)+' for '+CL[ci][1].toLowerCase()}}
+$$('[data-cb]').forEach(cb=>cb.addEventListener('change',()=>{const i=+cb.dataset.cb[0],v=BIT.find(b=>b[0]===cb.dataset.cb[1])[1];m[i]=cb.checked?m[i]|v:m[i]&~v;draw()}));
+$('#c-oct').addEventListener('input',e=>{const v=e.target.value.trim();if(/^[0-7]{3}$/.test(v)){m=v.split('').map(Number);e.target.removeAttribute('aria-invalid');draw('oct')}else e.target.setAttribute('aria-invalid','true')});
+$$('[data-ck]').forEach(bt=>bt.addEventListener('click',()=>{kind=bt.dataset.ck;press('[data-ck]',bt);draw()}));
+$$('[data-cw]').forEach(bt=>bt.addEventListener('click',()=>{who=bt.dataset.cw;press('[data-cw]',bt);draw()}));
+draw();
+}
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
